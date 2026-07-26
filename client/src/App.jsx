@@ -40,8 +40,7 @@ async function markGenerationComplete(id) {
   await fetch(`/api/generations/${id}/complete`, { method: 'POST' });
 }
 
-// Mirrors server/lib/stages.js's STAGES — scraping through validation are
-// implemented today; deployment/live are always "pending".
+// Mirrors server/lib/stages.js's STAGES — every stage is implemented.
 const STAGES = [
   { key: 'scraping', label: 'Scraping website' },
   { key: 'prompt_compilation', label: 'Compiling prompt' },
@@ -511,6 +510,18 @@ export default function App() {
                       ))}
                   </ul>
                 )}
+              </div>
+            )}
+            {progress?.liveUrl && (
+              <div className="pt-2 mt-2 border-t">
+                <a
+                  href={progress.liveUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block px-4 py-2 bg-green-600 text-white rounded font-medium"
+                >
+                  Live: {progress.liveUrl}
+                </a>
               </div>
             )}
           </div>

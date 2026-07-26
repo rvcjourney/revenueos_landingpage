@@ -50,3 +50,8 @@ alter table lpb_projects add column if not exists last_pushed_commit text;
 
 -- Added for the validation stage.
 alter table lpb_generations add column if not exists validation_result jsonb;
+
+-- Added for the deployment/live stages.
+alter table lpb_projects add column if not exists live_url text;
+alter table lpb_projects add column if not exists subdomain text;
+alter table lpb_generations add column if not exists deploy_result jsonb;

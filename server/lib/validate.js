@@ -1,6 +1,7 @@
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
 import { GITHUB_API, githubHeaders } from './githubSync.js';
+import { runDeployment } from './deploy.js';
 
 // Split out from githubSync.js for readability, same exception noted for
 // imagePipeline.js in CLAUDE.md §10 — one caller (githubSync.js), but a
@@ -120,7 +121,8 @@ export async function runValidation(generationId, projectId, org, repoName, sha)
   }
 
   await setStage(generationId, 'validation', 'done');
-  // Deployment gate: the deploy stage's trigger call goes here, and only
-  // here — validation having reached 'done' is the sole condition it runs
-  // under. Not implemented yet, see CLAUDE.md §12.
+  // Deployment gate: this is the only place runDeployment() is ever called —
+  // validation having reached 'done' is the sole condition it runs under.
+  // runDeployment() also re-checks this itself, see CLAUDE.md §7.
+  await runDeployment(generationId, projectId, `${org}/${repoName}`);
 }

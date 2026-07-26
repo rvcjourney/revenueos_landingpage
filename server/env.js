@@ -25,3 +25,17 @@ if (missing.length) {
   );
   process.exit(1);
 }
+
+// DEPLOY_SERVICE_URL/DEPLOY_SERVICE_TOKEN are only required when the active
+// deploy provider actually needs them — today that's just 'vps_service'
+// (the default). See CLAUDE.md §4.
+if ((process.env.DEPLOY_PROVIDER || 'vps_service') === 'vps_service') {
+  const missingDeploy = ['DEPLOY_SERVICE_URL', 'DEPLOY_SERVICE_TOKEN'].filter((key) => !process.env[key]);
+  if (missingDeploy.length) {
+    console.error(
+      `Missing required environment variable(s) for DEPLOY_PROVIDER=vps_service: ${missingDeploy.join(', ')}\n` +
+        'Copy .env.example to server/.env and fill them in.'
+    );
+    process.exit(1);
+  }
+}

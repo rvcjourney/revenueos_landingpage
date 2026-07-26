@@ -1,7 +1,6 @@
 import { supabase } from './supabase.js';
 
-// scraping through validation are implemented today; deployment/live
-// are reserved for the future deploy pipeline.
+// Every stage in this list is implemented.
 export const STAGES = [
   'scraping',
   'prompt_compilation',

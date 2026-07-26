@@ -42,6 +42,7 @@ router.get('/:id', async (req, res) => {
     imageManifest: data.image_manifest || null,
     generatedImages: data.generated_images || null,
     githubRepo,
+    validationResult: data.validation_result || null,
   });
 });
 

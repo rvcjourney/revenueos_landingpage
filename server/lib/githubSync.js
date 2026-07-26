@@ -1,6 +1,7 @@
 import { supabase } from './supabase.js';
 import { callBridgeTool } from './mcpBridge.js';
 import { setStage } from './stages.js';
+import { runValidation } from './validate.js';
 
 // Shared by imagePipeline.js (after image_injection settles) and
 // buildPoller.js (when there was no manifest to act on at all) — see
@@ -161,4 +162,8 @@ export async function runGithubSync(generationId, replId) {
   if (updateError) console.error('Supabase update to lpb_projects (github fields) failed:', updateError);
 
   await setStage(generationId, 'github_sync', 'done');
+
+  // validation only ever runs after a confirmed github_sync — see
+  // CLAUDE.md §7 for the full check list.
+  await runValidation(generationId, gen.project_id, org, repoName, pushResult.sha);
 }

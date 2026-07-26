@@ -1,7 +1,7 @@
 import { supabase } from './supabase.js';
 
-// scraping through github_sync are implemented today; validation/
-// deployment/live are reserved for the future pipeline.
+// scraping through validation are implemented today; deployment/live
+// are reserved for the future deploy pipeline.
 export const STAGES = [
   'scraping',
   'prompt_compilation',

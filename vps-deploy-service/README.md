@@ -147,6 +147,16 @@ Copy `.env.example` to `.env` in this folder and fill in:
 | `DOMAIN_SUFFIX` | Subdomains are always `<slug>.<DOMAIN_SUFFIX>`, computed server-side | no — defaults to `b2botix.ai` |
 | `ALLOWED_GITHUB_ORG` | Only `<this>/<repo>` can be deployed — rejects anything else before touching the filesystem | no — defaults to `motm-websites` |
 | `CADDY_TLS_MODE` | `http01` (default, implemented) or `wildcard` (not implemented yet — throws). See "TLS" above | no — defaults to `http01` |
+| `MAX_CONCURRENT_BUILDS` | Caps simultaneous clone+install+build work across all projects. See "Reliability at scale" below | no — defaults to `2` |
+| `MIN_FREE_DISK_MB` | `/deploy` refuses cleanly (`507`) below this much free space on `SITES_ROOT`, rather than starting a build likely to fail partway | no — defaults to `1024` (1GB) |
+
+## Reliability at scale
+
+Three things a single-VPS deploy service hits well before "hundreds of client sites" becomes thousands:
+
+- **Build concurrency is capped globally, not just per-project.** The per-slug `inFlight` lock (see the API section below) only stops the *same* project's deploys from racing each other — nothing else previously stopped twenty *different* projects from all running `npm install`/`npm run build` at once and starving the box's CPU/RAM. `MAX_CONCURRENT_BUILDS` (default 2) caps this globally; requests beyond the cap simply wait for a free slot (logged as `build slot acquired (N/M active)`) rather than being rejected, consistent with `/deploy` already being a single synchronous call the main app awaits.
+- **Clones are shallow (`--depth 1`) and `node_modules` is removed after every successful build.** Only `dist/` is ever served — full git history and a persisted `node_modules` per site were pure disk cost across hundreds of sites' worth of repeated redeploys, for zero benefit. A future deploy just reinstalls; `npm install` is itself idempotent, so this costs nothing beyond the reinstall time.
+- **A disk-space check runs before every deploy starts** (`df -Pk` against `SITES_ROOT`, portable/POSIX-standard — no new dependency). Below `MIN_FREE_DISK_MB`, `/deploy` returns `507` immediately rather than starting a clone/build likely to fail (or corrupt something) partway through from running out of room. If `df` itself fails for some reason, the check is skipped (treated as "unknown," not "no space") rather than blocking every deploy on a monitoring tool's own failure.
 
 ## Install and run under systemd
 
@@ -161,9 +171,11 @@ systemctl status vps-deploy-service
 journalctl -u vps-deploy-service -f
 ```
 
-`curl http://127.0.0.1:4500/health` → `{"ok":true}`. This endpoint is public (no auth), matching the same convention as `replit-mcp-bridge`'s own `/api/health` — but it's still only reachable on loopback/through the `deploy.b2botix.ai` vhost, same as everything else this service serves.
+`curl http://127.0.0.1:4500/health` → `{"ok":true,"caddyAdmin":true,"diskFreeMb":48213}` when healthy, `503` with `ok:false` if either check fails. Unlike a static `{ok:true}`, this actually confirms the two things most likely to make the *next* deploy fail even though the process itself is up: Caddy's admin API being reachable (deploys can't reload without it) and free disk space (deploys can't build without it). This endpoint is public (no auth), matching the same convention as `replit-mcp-bridge`'s own `/api/health` — but it's still only reachable on loopback/through the `deploy.b2botix.ai` vhost, same as everything else this service serves.
 
-Every deploy/rollback step logs a `[deploy:<slug>] ...` line to stdout, captured by journald — filter with `journalctl -u vps-deploy-service | grep '\[deploy:<slug>\]'` to follow one project's history.
+Every deploy/rollback logs `[deploy:<slug>] ...` lines to stdout, captured by journald, at request start, before/after each major step (clone/pull, `npm install`, `npm run build`, writing the Caddy config), and on success or failure — filter with `journalctl -u vps-deploy-service | grep '\[deploy:<slug>\]'` to follow one project's full history.
+
+`MemoryMax`/`CPUQuota` are set in `vps-deploy-service.service` as a floor against one runaway build (a bad script, a huge bundle) starving the whole box, including Caddy itself and every other site's uptime — the shipped values (`2G`/`200%`) are starting defaults, not tuned to any particular VPS's actual specs; adjust them to the real box before relying on them.
 
 ## API
 
@@ -175,6 +187,9 @@ Every deploy/rollback step logs a `[deploy:<slug>] ...` line to stdout, captured
 - `409 { "ok": false, "error": "deploy already in progress for <slug>" }` — a deploy (or rollback) for this same project is already running; concurrent requests for the same project would otherwise race on the same working directory.
 - `429` — rate limit exceeded.
 - `500 { "ok": false, "error": "<message>" }` — something in the clone/build/config/reload chain failed; the message names the failing step. If the failure happened during the build itself, the previously-live `dist/` is automatically restored first — a failed build never leaves the site broken or missing, see "Rollback" below.
+- `507 { "ok": false, "error": "insufficient disk space: ..." }` — less than `MIN_FREE_DISK_MB` free on `SITES_ROOT`; rejected before touching git/npm at all. See "Reliability at scale" above.
+
+A request that passes validation but has to wait for a free build slot (see `MAX_CONCURRENT_BUILDS`, "Reliability at scale" above) simply takes longer to respond — it isn't rejected or queued as a separate status.
 
 **`POST /rollback`** — same auth, JSON body `{ "slug": "<project-id>" }`. Restores whatever was in `dist.prev/` back into `dist/`, reloads Caddy, and — unlike `/deploy` — verifies the result is actually reachable itself before reporting success (see "Rollback verifies itself" below). Same rate limit as `/deploy`.
 

@@ -13,5 +13,11 @@ ExecStart=/usr/bin/node server.js
 Restart=on-failure
 RestartSec=5
 
+# Safety net against one runaway build (bad script, huge bundle) starving
+# the whole box, including Caddy itself and every other site's uptime.
+# Starting defaults only — tune to the actual VPS's specs; see README.
+MemoryMax=2G
+CPUQuota=200%
+
 [Install]
 WantedBy=multi-user.target

@@ -26,6 +26,8 @@ const CADDY_MAIN_CONFIG = process.env.CADDY_MAIN_CONFIG || '/etc/caddy/Caddyfile
 const CADDY_ADMIN_URL = process.env.CADDY_ADMIN_URL || 'http://127.0.0.1:2019';
 const DOMAIN_SUFFIX = process.env.DOMAIN_SUFFIX || 'b2botix.ai';
 const ALLOWED_ORG = process.env.ALLOWED_GITHUB_ORG || 'motm-websites';
+const MAX_CONCURRENT_BUILDS = Number(process.env.MAX_CONCURRENT_BUILDS) || 2;
+const MIN_FREE_DISK_MB = Number(process.env.MIN_FREE_DISK_MB) || 1024;
 
 // Matches makeProjectId()'s output in the main app: lowercase, digits,
 // hyphens, starting with an alnum char.
@@ -57,6 +59,43 @@ function run(cmd, args, opts = {}) {
       else resolve(stdout?.toString() || '');
     });
   });
+}
+
+// A global cap on simultaneous clone+install+build work, independent of the
+// per-slug inFlight lock above (that only stops the SAME project's deploys
+// from racing each other — nothing previously stopped twenty DIFFERENT
+// projects from all building at once and starving the box's CPU/RAM).
+// Requests beyond the cap simply wait for a slot rather than being rejected,
+// consistent with /deploy already being a single synchronous call the main
+// app awaits the full result of.
+let activeBuilds = 0;
+const buildQueue = [];
+
+function acquireBuildSlot() {
+  if (activeBuilds < MAX_CONCURRENT_BUILDS) {
+    activeBuilds++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => buildQueue.push(resolve));
+}
+
+function releaseBuildSlot() {
+  const next = buildQueue.shift();
+  if (next) next(); // hand the slot directly to the next waiter — activeBuilds stays the same
+  else activeBuilds--;
+}
+
+// `df -Pk` is portable/POSIX-standard output — one line per filesystem,
+// columns: Filesystem 1024-blocks Used Available Capacity Mounted-on.
+async function availableDiskMb(dirPath) {
+  try {
+    const output = await run('df', ['-Pk', dirPath]);
+    const dataLine = output.trim().split('\n').pop();
+    const availableKb = Number(dataLine.trim().split(/\s+/)[3]);
+    return Number.isFinite(availableKb) ? Math.round(availableKb / 1024) : null;
+  } catch {
+    return null; // df itself failing shouldn't block deploys — treat as "unknown", not "no space"
+  }
 }
 
 // Git auth via a per-invocation header override, not a tokenized remote URL
@@ -94,21 +133,34 @@ async function cloneOrPull(slug, repo, siteDir, distDir, distPrevDir) {
   if (needsFreshClone) {
     await withRescuedDist(siteDir, distDir, distPrevDir, async () => {
       await fs.rm(siteDir, { recursive: true, force: true });
-      await run('git', [...authHeaderArgs(), 'clone', remote, siteDir]);
+      // --depth 1: these are static sites redeployed on every generation —
+      // full history has no use here and accumulates disk across hundreds
+      // of sites' worth of redeploys for nothing.
+      await run('git', [...authHeaderArgs(), 'clone', '--depth', '1', remote, siteDir]);
     });
   } else {
-    await run('git', [...authHeaderArgs(), 'fetch', 'origin', 'main'], { cwd: siteDir });
-    await run('git', ['reset', '--hard', 'origin/main'], { cwd: siteDir });
+    await run('git', [...authHeaderArgs(), 'fetch', '--depth', '1', 'origin', 'main'], { cwd: siteDir });
+    // FETCH_HEAD, not origin/main — the remote-tracking ref isn't reliably
+    // updated the same way across repeated shallow fetches.
+    await run('git', ['reset', '--hard', 'FETCH_HEAD'], { cwd: siteDir });
   }
 }
 
 async function buildSite(slug, siteDir, distDir, distPrevDir) {
   await withDistSnapshot((message) => log(slug, message), distDir, distPrevDir, async () => {
+    log(slug, 'npm install starting');
     await run('npm', ['install'], { cwd: siteDir });
     log(slug, 'npm install done');
+    log(slug, 'npm run build starting');
     await run('npm', ['run', 'build'], { cwd: siteDir });
     log(slug, 'npm run build done');
     if (!(await pathExists(distDir))) throw new Error('build did not produce a dist/ directory');
+
+    // Only dist/ is ever served — node_modules has no reason to persist
+    // between deploys, and across hundreds of sites it's the single
+    // biggest disk cost. A future deploy just reinstalls.
+    await fs.rm(path.join(siteDir, 'node_modules'), { recursive: true, force: true }).catch(() => {});
+    log(slug, 'node_modules removed post-build');
   });
 }
 
@@ -162,7 +214,23 @@ app.use(express.json());
 // service, not the primary defense.
 const writeLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false });
 
-app.get('/health', (req, res) => res.json({ ok: true }));
+// Checks the two things most likely to make a deploy fail even though the
+// process itself is up: Caddy's admin API being reachable (deploys can't
+// reload without it) and disk space (deploys can't build without it) — a
+// static {ok:true} would miss both.
+app.get('/health', async (req, res) => {
+  let caddyAdminOk = false;
+  try {
+    const r = await fetch(`${CADDY_ADMIN_URL}/config/`, { signal: AbortSignal.timeout(3000) });
+    caddyAdminOk = r.ok;
+  } catch {
+    caddyAdminOk = false;
+  }
+  const diskFreeMb = await availableDiskMb(SITES_ROOT);
+  const diskOk = diskFreeMb === null || diskFreeMb >= MIN_FREE_DISK_MB;
+  const ok = caddyAdminOk && diskOk;
+  res.status(ok ? 200 : 503).json({ ok, caddyAdmin: caddyAdminOk, diskFreeMb });
+});
 
 // One deploy (or rollback) at a time per slug — concurrent requests for the
 // same project would otherwise race on the same working directory.
@@ -185,7 +253,14 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   if (inFlight.has(slug)) {
     return res.status(409).json({ ok: false, error: `deploy already in progress for ${slug}` });
   }
+
+  const freeMb = await availableDiskMb(SITES_ROOT);
+  if (freeMb !== null && freeMb < MIN_FREE_DISK_MB) {
+    return res.status(507).json({ ok: false, error: `insufficient disk space: ${freeMb}MB free, need at least ${MIN_FREE_DISK_MB}MB` });
+  }
+
   inFlight.add(slug);
+  log(slug, `deploy requested (repo=${repo})`);
 
   // subdomain is always computed here from the validated slug — the request
   // body's own subdomain field (if any) is ignored entirely.
@@ -193,16 +268,18 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   const distDir = path.join(siteDir, 'dist');
   const distPrevDir = path.join(siteDir, 'dist.prev');
 
-  log(slug, `deploy requested (repo=${repo})`);
-
+  await acquireBuildSlot();
+  log(slug, `build slot acquired (${activeBuilds}/${MAX_CONCURRENT_BUILDS} active)`);
   try {
     await fs.mkdir(SITES_ROOT, { recursive: true });
+    log(slug, 'clone/pull starting');
     await cloneOrPull(slug, repo, siteDir, distDir, distPrevDir);
     log(slug, 'clone/pull done');
 
     await buildSite(slug, siteDir, distDir, distPrevDir);
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
+    log(slug, 'writing caddy config and reloading');
     await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir }));
     log(slug, `deploy succeeded, live at https://${subdomain}`);
 
@@ -211,6 +288,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     console.error(`[deploy:${slug}] failed: ${err.message}`);
     res.status(500).json({ ok: false, error: err.message });
   } finally {
+    releaseBuildSlot();
     inFlight.delete(slug);
   }
 });

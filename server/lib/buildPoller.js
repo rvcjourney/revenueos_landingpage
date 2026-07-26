@@ -1,6 +1,39 @@
 import { supabase } from './supabase.js';
-import { callBridgeTool } from './mcpBridge.js';
+import { callBridgeTool, fetchImageManifest } from './mcpBridge.js';
 import { setStage } from './stages.js';
+import { generateAndInjectImages } from './imagePipeline.js';
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Called right after replit_building reaches 'done' (from tick() below, or
+// from the manual "Mark as complete" override in routes/generations.js). One
+// retry after 30s if the first attempt fails — the Agent may still be
+// writing image-manifest.json right after it reports the build DONE.
+export async function storeImageManifest(generationId, replId) {
+  await setStage(generationId, 'image_manifest', 'running');
+  let result = await fetchImageManifest(replId);
+  if (!result.ok) {
+    await delay(30000);
+    result = await fetchImageManifest(replId);
+  }
+  if (!result.ok) {
+    await setStage(generationId, 'image_manifest', 'failed', result.error);
+    return;
+  }
+  const { error } = await supabase
+    .from('lpb_generations')
+    .update({ image_manifest: result.manifest })
+    .eq('id', generationId);
+  if (error) {
+    console.error('Supabase update image_manifest failed:', error);
+    await setStage(generationId, 'image_manifest', 'failed', error.message);
+    return;
+  }
+  await setStage(generationId, 'image_manifest', 'done');
+  await generateAndInjectImages(generationId, replId, result.manifest);
+}
 
 // ask_question spends Agent credits per call — default interval is
 // deliberately 30s, not tighter, to keep that spend reasonable. Both are
@@ -32,6 +65,7 @@ export function startBuildPoll(generationId, replId, deadline = Date.now() + POL
     if (answer.startsWith('DONE')) {
       cancelBuildPoll(generationId);
       await setStage(generationId, 'replit_building', 'done');
+      await storeImageManifest(generationId, replId);
     }
   };
   const intervalId = setInterval(() => {

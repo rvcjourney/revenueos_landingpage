@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { setStage } from '../lib/stages.js';
-import { cancelBuildPoll } from '../lib/buildPoller.js';
+import { cancelBuildPoll, storeImageManifest } from '../lib/buildPoller.js';
 
 const router = Router();
 
@@ -30,6 +30,8 @@ router.get('/:id', async (req, res) => {
     error: data.error_message,
     replId: data.bridge_response?.structuredContent?.replId || null,
     replUrl: data.bridge_response?.structuredContent?.replUrl || null,
+    imageManifest: data.image_manifest || null,
+    generatedImages: data.generated_images || null,
   });
 });
 
@@ -37,6 +39,21 @@ router.post('/:id/complete', async (req, res) => {
   const generationId = req.params.id;
   cancelBuildPoll(generationId);
   await setStage(generationId, 'replit_building', 'done');
+
+  // Fire-and-forget: storeImageManifest can take 30s+ if it needs its retry,
+  // and this button's response shouldn't wait on that.
+  const { data } = await supabase
+    .from('lpb_generations')
+    .select('bridge_response')
+    .eq('id', generationId)
+    .single();
+  const replId = data?.bridge_response?.structuredContent?.replId;
+  if (replId) {
+    storeImageManifest(generationId, replId).catch((err) =>
+      console.error(`storeImageManifest failed for generation ${generationId}:`, err)
+    );
+  }
+
   res.json({ ok: true });
 });
 

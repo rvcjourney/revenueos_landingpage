@@ -30,3 +30,16 @@ alter table lpb_generations add column if not exists stage text;
 alter table lpb_generations add column if not exists stage_status text;
 alter table lpb_generations add column if not exists error_message text;
 alter table lpb_generations add column if not exists updated_at timestamptz default now();
+
+-- Added for retrieving the image-generation-prompt manifest Replit writes.
+alter table lpb_generations add column if not exists image_manifest jsonb;
+
+-- Added for the Gemini image-generation + injection pipeline.
+alter table lpb_generations add column if not exists generated_images jsonb;
+
+-- Public bucket for generated images — the bridge's curl-based injection
+-- step needs a public URL per image. Equivalent dashboard steps: Storage ->
+-- New bucket -> name "lpb-images" -> Public bucket: on -> Create.
+insert into storage.buckets (id, name, public)
+values ('lpb-images', 'lpb-images', true)
+on conflict (id) do nothing;

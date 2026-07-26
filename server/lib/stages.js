@@ -1,7 +1,8 @@
 import { supabase } from './supabase.js';
 
-// Only scraping/prompt_compilation/replit_building are implemented today; the
-// rest are reserved for the future image/deploy pipeline.
+// scraping/prompt_compilation/replit_building/image_manifest/image_generation/
+// image_injection are implemented today; the rest are reserved for the
+// future github sync / deploy pipeline.
 export const STAGES = [
   'scraping',
   'prompt_compilation',

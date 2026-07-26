@@ -40,8 +40,8 @@ async function markGenerationComplete(id) {
   await fetch(`/api/generations/${id}/complete`, { method: 'POST' });
 }
 
-// Mirrors server/lib/stages.js's STAGES — only scraping/prompt_compilation/
-// replit_building are implemented today, the rest are always "pending".
+// Mirrors server/lib/stages.js's STAGES — scraping through image_injection
+// are implemented today, the rest are always "pending".
 const STAGES = [
   { key: 'scraping', label: 'Scraping website' },
   { key: 'prompt_compilation', label: 'Compiling prompt' },
@@ -83,6 +83,7 @@ export default function App() {
   const [importingReplId, setImportingReplId] = useState('');
   const [generationId, setGenerationId] = useState(null);
   const [progress, setProgress] = useState(null);
+  const [showManifest, setShowManifest] = useState(false);
 
   useEffect(() => {
     fetchProjects().then(setProjects).catch(() => {});
@@ -437,6 +438,48 @@ export default function App() {
               >
                 Mark as complete
               </button>
+            )}
+            {progress?.imageManifest?.length > 0 && (
+              <div className="pt-2 mt-2 border-t">
+                <p>Image manifest: {progress.imageManifest.length} entries</p>
+                <button
+                  type="button"
+                  onClick={() => setShowManifest((v) => !v)}
+                  className="text-blue-600 underline text-sm"
+                >
+                  {showManifest ? 'Hide' : 'Show'} image prompts
+                </button>
+                {showManifest && (
+                  <ul className="mt-1 space-y-1 max-h-48 overflow-auto">
+                    {progress.imageManifest.map((m) => (
+                      <li key={m.id}>
+                        <strong>{m.id}:</strong> {m.prompt}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            {progress?.generatedImages?.length > 0 && (
+              <div className="pt-2 mt-2 border-t">
+                <p>
+                  Generated images: {progress.generatedImages.filter((g) => g.storage_url).length}/
+                  {progress.generatedImages.length}
+                </p>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {progress.generatedImages
+                    .filter((g) => g.storage_url)
+                    .map((g) => (
+                      <img
+                        key={g.id}
+                        src={g.storage_url}
+                        alt={g.id}
+                        loading="lazy"
+                        className="w-16 h-16 object-cover rounded border"
+                      />
+                    ))}
+                </div>
+              </div>
             )}
           </div>
         )}

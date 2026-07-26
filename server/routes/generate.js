@@ -3,28 +3,15 @@ import multer from 'multer';
 import Anthropic from '@anthropic-ai/sdk';
 import * as cheerio from 'cheerio';
 import { supabase } from '../lib/supabase.js';
+import { callBridgeTool, findReplId } from '../lib/mcpBridge.js';
+import { makeProjectId } from '../lib/slug.js';
+import { setStage } from '../lib/stages.js';
+import { startBuildPoll } from '../lib/buildPoller.js';
 import { fill, CREATE_PROMPT, MEDIA_PROMPT } from '../prompts/masterPrompt.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage() });
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
-// PDF/image upload extraction — disabled for now (file upload UI removed),
-// kept here to re-add later. Needs `import pdfParse from 'pdf-parse'` when
-// re-enabled.
-// async function extractFileContent(files = []) {
-//   const parts = [];
-//   for (const file of files) {
-//     if (file.mimetype === 'application/pdf') {
-//       const { text } = await pdfParse(file.buffer);
-//       parts.push(`--- ${file.originalname} (PDF text) ---\n${text}`);
-//     } else if (file.mimetype.startsWith('image/')) {
-//       const base64 = file.buffer.toString('base64');
-//       parts.push(`--- ${file.originalname} (image, base64) ---\ndata:${file.mimetype};base64,${base64}`);
-//     }
-//   }
-//   return parts.join('\n\n');
-// }
 
 async function callClaude(prompt) {
   const response = await anthropic.messages.create({
@@ -68,46 +55,6 @@ async function scrapeWebsite(url) {
   } finally {
     clearTimeout(timeout);
   }
-}
-
-async function callBridgeTool(name, args) {
-  try {
-    const res = await fetch(`${process.env.MCP_BRIDGE_URL}/api/tools/call`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.MCP_BRIDGE_TOKEN}`,
-      },
-      body: JSON.stringify({ name, arguments: args }),
-    });
-    const text = await res.text();
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { raw: text };
-    }
-    // The bridge can return HTTP 200 with a JSON body that still signals
-    // failure via `isError: true` — treat that the same as a non-2xx.
-    return { ok: res.ok && data?.isError !== true, data };
-  } catch (err) {
-    return { ok: false, data: { error: err.message } };
-  }
-}
-
-function makeProjectId(companyName) {
-  const base =
-    (companyName || 'project')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40) || 'project';
-  const suffix = Math.random().toString(36).slice(2, 6);
-  return `${base}-${suffix}`;
-}
-
-function findReplId(data) {
-  return data?.structuredContent?.replId || null;
 }
 
 function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText }) {
@@ -190,6 +137,31 @@ router.post('/', upload.array('files'), async (req, res) => {
     existingProject = data;
   }
 
+  const supabaseErrors = [];
+
+  // Inserted early — before any Claude/scrape/bridge work — so every stage
+  // update below has a row to attach to, and the row is never thrown away on
+  // failure (only ever updated in place), so a failed generation can be
+  // inspected/retried from the exact stage it died on.
+  let generationId = null;
+  {
+    const { data, error } = await supabase
+      .from('lpb_generations')
+      .insert({
+        project_id: existingProject?.id || null,
+        user_prompt: prompt,
+        company_data: companyData || null,
+      })
+      .select('id')
+      .single();
+    if (error) {
+      console.error('Supabase insert into lpb_generations failed:', error);
+      supabaseErrors.push(`lpb_generations insert: ${error.message}`);
+    } else {
+      generationId = data.id;
+    }
+  }
+
   const warnings = [];
   let scrapedText = '';
   let mediaInstruction = null;
@@ -197,15 +169,21 @@ router.post('/', upload.array('files'), async (req, res) => {
 
   try {
     if (mode === 'update') {
+      await setStage(generationId, 'prompt_compilation', 'running');
       instruction = await callClaude(buildUpdateInstructionPrompt({ prompt, companyData }));
+      await setStage(generationId, 'prompt_compilation', 'done');
     } else {
       if (websiteUrl) {
+        await setStage(generationId, 'scraping', 'running');
         try {
           scrapedText = await scrapeWebsite(websiteUrl);
+          await setStage(generationId, 'scraping', 'done');
         } catch (err) {
           warnings.push(`Website scrape failed: ${err.message}`);
+          await setStage(generationId, 'scraping', 'failed', err.message);
         }
       }
+      await setStage(generationId, 'prompt_compilation', 'running');
       const companyDataBlock = await callClaude(
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText })
       );
@@ -216,28 +194,32 @@ router.post('/', upload.array('files'), async (req, res) => {
           COMPANY_DATA: companyDataBlock,
           USER_PREFERENCES: userPreferences,
         }) + buildMediaDownloadInstructions(mediaLinks);
+      await setStage(generationId, 'prompt_compilation', 'done');
     }
   } catch (err) {
-    return res.status(502).json({ error: `Anthropic call failed: ${err.message}` });
+    await setStage(generationId, 'prompt_compilation', 'failed', err.message);
+    if (generationId) {
+      await supabase.from('lpb_generations').update({ status: 'error' }).eq('id', generationId);
+    }
+    return res.status(502).json({ error: `Anthropic call failed: ${err.message}`, generationId });
   }
 
   const toolName = mode === 'update' ? 'update_app_using_prompt' : 'create_app_from_prompt';
   const toolArgs =
     mode === 'update'
       ? { replId: existingProject.repl_id, changeDescription: instruction }
-      : { appDescription: instruction, app_stack: 'react_website' };
+      : { appDescription: instruction, app_stack: 'react_website', userSpecifiedAppName: companyName || 'Untitled' };
 
+  await setStage(generationId, 'replit_building', 'running');
   const bridgeResult = await callBridgeTool(toolName, toolArgs);
   const status = bridgeResult.ok ? 'success' : 'error';
-
-  const supabaseErrors = [];
+  const replId = mode === 'update' ? existingProject.repl_id : findReplId(bridgeResult.data);
 
   // Project insert happens here, right after a successful "new project" bridge
   // call. If it fails, `project` falls back to a not-persisted object built
   // from the bridge result so replId/replUrl still reach the UI.
   let project = existingProject;
   if (mode !== 'update' && bridgeResult.ok) {
-    const replId = findReplId(bridgeResult.data);
     const id = makeProjectId(companyName);
     const { data, error } = await supabase
       .from('lpb_projects')
@@ -255,10 +237,11 @@ router.post('/', upload.array('files'), async (req, res) => {
 
   // Media follow-up: only for a successful new-project create, and only when
   // the user supplied media links. Its failure is a warning, not a hard
-  // error — the app itself was already created successfully.
+  // error — the app itself was already created successfully. Not part of
+  // stage tracking (see CLAUDE.md §7) — it'll be superseded by the real
+  // image pipeline (image_generation/image_injection) soon.
   let mediaBridgeResult = null;
   if (mode !== 'update' && bridgeResult.ok && mediaLinks.length) {
-    const replId = findReplId(bridgeResult.data);
     mediaInstruction = fill(MEDIA_PROMPT, {});
     mediaBridgeResult = await callBridgeTool('update_app_using_prompt', {
       replId,
@@ -269,26 +252,39 @@ router.post('/', upload.array('files'), async (req, res) => {
     }
   }
 
-  const { error: generationError } = await supabase.from('lpb_generations').insert({
-    project_id: project?.id || null,
-    user_prompt: prompt,
-    company_data: companyData || null,
-    final_instruction: instruction,
-    bridge_response: bridgeResult.data,
-    status,
-    scraped_text: scrapedText || null,
-    theme: mode === 'update' ? null : theme || null,
-    media_links: mediaLinks.length ? mediaLinks : null,
-    media_instruction: mediaInstruction,
-  });
-  if (generationError) {
-    console.error('Supabase insert into lpb_generations failed:', generationError);
-    supabaseErrors.push(`lpb_generations insert: ${generationError.message}`);
+  if (generationId) {
+    const { error: generationError } = await supabase
+      .from('lpb_generations')
+      .update({
+        project_id: project?.id || null,
+        final_instruction: instruction,
+        bridge_response: bridgeResult.data,
+        status,
+        scraped_text: scrapedText || null,
+        theme: mode === 'update' ? null : theme || null,
+        media_links: mediaLinks.length ? mediaLinks : null,
+        media_instruction: mediaInstruction,
+      })
+      .eq('id', generationId);
+    if (generationError) {
+      console.error('Supabase update to lpb_generations failed:', generationError);
+      supabaseErrors.push(`lpb_generations update: ${generationError.message}`);
+    }
+  }
+
+  // The build itself is async on Replit's side — `replit_building` is left
+  // running and only flips to done/failed via the background poller (or the
+  // "Mark as complete" manual fallback), never synchronously here.
+  if (bridgeResult.ok && generationId && replId) {
+    startBuildPoll(generationId, replId);
+  } else if (!bridgeResult.ok) {
+    await setStage(generationId, 'replit_building', 'failed', bridgeResult.data?.error || 'Bridge call failed');
   }
 
   res.json({
     status,
     project,
+    generationId,
     bridgeResponse: bridgeResult.data,
     ...(mediaBridgeResult && { mediaBridgeResponse: mediaBridgeResult.data }),
     ...(warnings.length && { warnings }),

@@ -24,3 +24,9 @@ alter table lpb_generations add column if not exists scraped_text text;
 alter table lpb_generations add column if not exists theme text;
 alter table lpb_generations add column if not exists media_links jsonb;
 alter table lpb_generations add column if not exists media_instruction text;
+
+-- Added for pipeline stage tracking + async build-completion polling.
+alter table lpb_generations add column if not exists stage text;
+alter table lpb_generations add column if not exists stage_status text;
+alter table lpb_generations add column if not exists error_message text;
+alter table lpb_generations add column if not exists updated_at timestamptz default now();

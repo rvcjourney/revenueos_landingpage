@@ -1,0 +1,42 @@
+import { Router } from 'express';
+import { supabase } from '../lib/supabase.js';
+import { callBridgeTool } from '../lib/mcpBridge.js';
+import { makeProjectId } from '../lib/slug.js';
+
+const router = Router();
+
+router.get('/', async (req, res) => {
+  const { query, limit } = req.query;
+  const result = await callBridgeTool('list_apps', { query, limit: limit ? Number(limit) : undefined });
+  if (!result.ok) {
+    return res.status(502).json({ error: 'Failed to list apps from bridge', bridgeResponse: result.data });
+  }
+  res.json({ apps: result.data?.structuredContent?.apps || [] });
+});
+
+router.post('/import', async (req, res) => {
+  const { replId, title } = req.body;
+  if (!replId) return res.status(400).json({ error: 'replId is required' });
+
+  const { data: existing, error: lookupError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('repl_id', replId)
+    .maybeSingle();
+  if (lookupError) console.error('Supabase select from lpb_projects failed:', lookupError);
+  if (existing) return res.json({ project: existing, alreadyExists: true });
+
+  const id = makeProjectId(title);
+  const { data, error } = await supabase
+    .from('lpb_projects')
+    .insert({ id, repl_id: replId, company_name: title || 'Untitled' })
+    .select()
+    .single();
+  if (error) {
+    console.error('Supabase insert into lpb_projects failed (import):', error);
+    return res.status(500).json({ error: error.message, supabaseError: error.message });
+  }
+  res.json({ project: data });
+});
+
+export default router;

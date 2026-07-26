@@ -13,6 +13,57 @@ async function generate(formData) {
   return data;
 }
 
+async function fetchReplitApps() {
+  const res = await fetch('/api/replit-apps');
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to sync from Replit');
+  return data.apps || [];
+}
+
+async function importReplitApp(replId, title) {
+  const res = await fetch('/api/replit-apps/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ replId, title }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Import failed');
+  return data.project;
+}
+
+async function fetchGenerationProgress(id) {
+  const res = await fetch(`/api/generations/${id}`);
+  return res.json();
+}
+
+async function markGenerationComplete(id) {
+  await fetch(`/api/generations/${id}/complete`, { method: 'POST' });
+}
+
+// Mirrors server/lib/stages.js's STAGES — only scraping/prompt_compilation/
+// replit_building are implemented today, the rest are always "pending".
+const STAGES = [
+  { key: 'scraping', label: 'Scraping website' },
+  { key: 'prompt_compilation', label: 'Compiling prompt' },
+  { key: 'replit_building', label: 'Building on Replit' },
+  { key: 'image_manifest', label: 'Retrieving image manifest' },
+  { key: 'image_generation', label: 'Generating images' },
+  { key: 'image_injection', label: 'Injecting images' },
+  { key: 'github_sync', label: 'Syncing to GitHub' },
+  { key: 'validation', label: 'Validating' },
+  { key: 'deployment', label: 'Deploying' },
+  { key: 'live', label: 'Live' },
+];
+
+function stageDisplayStatus(stageKey, progress) {
+  if (!progress?.stage) return 'pending';
+  const currentIdx = STAGES.findIndex((s) => s.key === progress.stage);
+  const idx = STAGES.findIndex((s) => s.key === stageKey);
+  if (idx < currentIdx) return 'done';
+  if (idx > currentIdx) return 'pending';
+  return progress.stage_status;
+}
+
 export default function App() {
   const [mode, setMode] = useState('new');
   const [projects, setProjects] = useState([]);
@@ -27,10 +78,64 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [showRaw, setShowRaw] = useState(false);
+  const [replitApps, setReplitApps] = useState(null);
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [importingReplId, setImportingReplId] = useState('');
+  const [generationId, setGenerationId] = useState(null);
+  const [progress, setProgress] = useState(null);
 
   useEffect(() => {
     fetchProjects().then(setProjects).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!generationId) return;
+    const intervalId = setInterval(async () => {
+      try {
+        const data = await fetchGenerationProgress(generationId);
+        setProgress(data);
+        if (data.stage_status === 'done' || data.stage_status === 'failed') {
+          clearInterval(intervalId);
+        }
+      } catch {
+        // transient poll error — try again next tick
+      }
+    }, 5000);
+    return () => clearInterval(intervalId);
+  }, [generationId]);
+
+  async function handleMarkComplete() {
+    await markGenerationComplete(generationId);
+    setProgress((prev) => (prev ? { ...prev, stage_status: 'done' } : prev));
+  }
+
+  async function handleSync() {
+    setSyncLoading(true);
+    setError('');
+    try {
+      const apps = await fetchReplitApps();
+      setReplitApps(apps);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSyncLoading(false);
+    }
+  }
+
+  async function handleImport(app) {
+    setImportingReplId(app.replId);
+    setError('');
+    try {
+      const project = await importReplitApp(app.replId, app.title);
+      setProjects((prev) => [project, ...prev]);
+      setProjectId(project.id);
+      setReplitApps((prev) => prev.filter((a) => a.replId !== app.replId));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setImportingReplId('');
+    }
+  }
 
   function addMediaLink() {
     setMediaLinks((prev) => [...prev, { type: 'video', url: '' }]);
@@ -49,6 +154,8 @@ export default function App() {
     setLoading(true);
     setError('');
     setResult(null);
+    setGenerationId(null);
+    setProgress(null);
 
     const formData = new FormData();
     formData.append('prompt', prompt);
@@ -66,6 +173,7 @@ export default function App() {
     try {
       const data = await generate(formData);
       setResult(data);
+      setGenerationId(data.generationId || null);
       if (data.project && mode === 'new') {
         setProjects((prev) => [data.project, ...prev]);
       }
@@ -91,6 +199,42 @@ export default function App() {
             Update Existing Project
           </label>
         </div>
+
+        {mode === 'update' && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={handleSync}
+              disabled={syncLoading}
+              className="text-blue-600 underline text-sm disabled:opacity-50"
+            >
+              {syncLoading ? 'Syncing…' : 'Sync from Replit'}
+            </button>
+            {replitApps && (
+              <div className="border rounded p-2 space-y-1 text-sm max-h-40 overflow-auto">
+                {replitApps.filter((a) => !projects.some((p) => p.repl_id === a.replId)).length === 0 ? (
+                  <p className="text-gray-500">No new apps to import.</p>
+                ) : (
+                  replitApps
+                    .filter((a) => !projects.some((p) => p.repl_id === a.replId))
+                    .map((a) => (
+                      <div key={a.replId} className="flex items-center justify-between gap-2">
+                        <span>{a.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleImport(a)}
+                          disabled={importingReplId === a.replId}
+                          className="text-blue-600 underline disabled:opacity-50"
+                        >
+                          {importingReplId === a.replId ? 'Importing…' : 'Import'}
+                        </button>
+                      </div>
+                    ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === 'update' ? (
@@ -255,6 +399,44 @@ export default function App() {
                   2
                 )}
               </pre>
+            )}
+          </div>
+        )}
+
+        {generationId && (
+          <div className="border rounded p-4 space-y-1 text-sm">
+            <p className="font-medium">Build progress</p>
+            {STAGES.map((s) => {
+              const st = stageDisplayStatus(s.key, progress);
+              return (
+                <div key={s.key} className="flex items-center justify-between">
+                  <span className={st === 'pending' ? 'text-gray-400' : ''}>{s.label}</span>
+                  <span
+                    className={
+                      st === 'failed' ? 'text-red-600' : st === 'done' ? 'text-green-600' : ''
+                    }
+                  >
+                    {st === 'pending' && '–'}
+                    {st === 'running' && '…'}
+                    {st === 'done' && '✓'}
+                    {st === 'failed' && '✗'}
+                  </span>
+                </div>
+              );
+            })}
+            {progress?.error && (
+              <p className={progress.stage_status === 'failed' ? 'text-red-600' : 'text-amber-600'}>
+                {progress.error}
+              </p>
+            )}
+            {progress?.stage === 'replit_building' && progress?.stage_status === 'running' && (
+              <button
+                type="button"
+                onClick={handleMarkComplete}
+                className="text-blue-600 underline text-sm"
+              >
+                Mark as complete
+              </button>
             )}
           </div>
         )}

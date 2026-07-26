@@ -46,6 +46,11 @@ router.get('/:id', async (req, res) => {
     githubRepo,
     validationResult: data.validation_result || null,
     liveUrl,
+    projectId: data.project_id || null,
+    createdAt: data.created_at,
+    updatedAt: data.updated_at,
+    bridgeResponse: data.bridge_response || null,
+    deployResult: data.deploy_result || null,
   });
 });
 

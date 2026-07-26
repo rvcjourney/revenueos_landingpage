@@ -63,6 +63,20 @@ function stageDisplayStatus(stageKey, progress) {
   return progress.stage_status;
 }
 
+const FINAL_STAGE_KEY = STAGES[STAGES.length - 1].key;
+const ACTIVE_GENERATION_KEY = 'lpb_active_generation_id';
+
+function isPipelineFinished(data) {
+  return (data.stage === FINAL_STAGE_KEY && data.stage_status === 'done') || data.stage_status === 'failed';
+}
+
+function formatElapsed(ms) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
 export default function App() {
   const [mode, setMode] = useState('new');
   const [projects, setProjects] = useState([]);
@@ -83,26 +97,55 @@ export default function App() {
   const [generationId, setGenerationId] = useState(null);
   const [progress, setProgress] = useState(null);
   const [showManifest, setShowManifest] = useState(false);
+  const [showRawStage, setShowRawStage] = useState(false);
+  const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     fetchProjects().then(setProjects).catch(() => {});
   }, []);
 
+  // Resume tracking a generation across a page reload — otherwise a refresh
+  // mid-pipeline loses all visibility into a run that's still going.
+  useEffect(() => {
+    const saved = localStorage.getItem(ACTIVE_GENERATION_KEY);
+    if (saved) setGenerationId(saved);
+  }, []);
+
+  useEffect(() => {
+    if (generationId) localStorage.setItem(ACTIVE_GENERATION_KEY, generationId);
+    else localStorage.removeItem(ACTIVE_GENERATION_KEY);
+  }, [generationId]);
+
   useEffect(() => {
     if (!generationId) return;
-    const intervalId = setInterval(async () => {
+    let intervalId;
+    const poll = async () => {
       try {
         const data = await fetchGenerationProgress(generationId);
         setProgress(data);
-        if (data.stage_status === 'done' || data.stage_status === 'failed') {
-          clearInterval(intervalId);
-        }
+        // Only the FINAL stage reaching 'done' means the whole pipeline is
+        // finished — 'done' also happens once per intermediate stage on the
+        // way there, so stopping on any 'done' would end polling as soon as
+        // e.g. scraping finishes, going silent while the run continues
+        // invisibly behind it. Any stage 'failed' does mean stop, though.
+        if (isPipelineFinished(data)) clearInterval(intervalId);
       } catch {
         // transient poll error — try again next tick
       }
-    }, 5000);
+    };
+    poll(); // fetch immediately rather than waiting for the first 5s tick
+    intervalId = setInterval(poll, 5000);
     return () => clearInterval(intervalId);
   }, [generationId]);
+
+  // Ticks once a second so elapsed-time displays update live, independent of
+  // the 5s poll cadence — this is what makes a stalled "running" stage look
+  // different from a normally-progressing one.
+  useEffect(() => {
+    if (!generationId || !progress || isPipelineFinished(progress)) return;
+    const tickId = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tickId);
+  }, [generationId, progress]);
 
   async function handleMarkComplete() {
     await markGenerationComplete(generationId);
@@ -405,7 +448,33 @@ export default function App() {
 
         {generationId && (
           <div className="border rounded p-4 space-y-1 text-sm">
-            <p className="font-medium">Build progress</p>
+            <p className="font-medium">
+              Build progress
+              {progress?.createdAt && (
+                <span className="text-gray-400 font-normal">
+                  {' '}
+                  · {formatElapsed(now - new Date(progress.createdAt).getTime())} elapsed
+                </span>
+              )}
+            </p>
+            <p className="text-xs text-gray-500 break-all">
+              Generation: {generationId}
+              {progress?.projectId && <> · Project: {progress.projectId}</>}
+            </p>
+            {progress?.replId && (
+              <p className="text-xs text-gray-500">
+                Repl: {progress.replId}
+                {progress.replUrl && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <a href={progress.replUrl} target="_blank" rel="noreferrer" className="underline text-blue-600">
+                      Open app
+                    </a>
+                  </>
+                )}
+              </p>
+            )}
             {STAGES.map((s) => {
               const st = stageDisplayStatus(s.key, progress);
               return (
@@ -413,11 +482,17 @@ export default function App() {
                   <span className={st === 'pending' ? 'text-gray-400' : ''}>{s.label}</span>
                   <span
                     className={
-                      st === 'failed' ? 'text-red-600' : st === 'done' ? 'text-green-600' : ''
+                      st === 'failed'
+                        ? 'text-red-600'
+                        : st === 'done'
+                        ? 'text-green-600'
+                        : st === 'running'
+                        ? 'text-amber-600 font-medium'
+                        : ''
                     }
                   >
                     {st === 'pending' && '–'}
-                    {st === 'running' && '…'}
+                    {st === 'running' && `● ${formatElapsed(now - new Date(progress.updatedAt).getTime())}`}
                     {st === 'done' && '✓'}
                     {st === 'failed' && '✗'}
                   </span>
@@ -522,6 +597,30 @@ export default function App() {
                 >
                   Live: {progress.liveUrl}
                 </a>
+              </div>
+            )}
+            {(progress?.bridgeResponse || progress?.validationResult || progress?.deployResult) && (
+              <div className="pt-2 mt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => setShowRawStage((v) => !v)}
+                  className="text-blue-600 underline text-sm"
+                >
+                  {showRawStage ? 'Hide' : 'Show'} raw stage data
+                </button>
+                {showRawStage && (
+                  <pre className="mt-1 bg-gray-100 p-2 rounded overflow-auto max-h-64">
+                    {JSON.stringify(
+                      {
+                        bridgeResponse: progress.bridgeResponse,
+                        validationResult: progress.validationResult,
+                        deployResult: progress.deployResult,
+                      },
+                      null,
+                      2
+                    )}
+                  </pre>
+                )}
               </div>
             )}
           </div>

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { supabase } from './supabase.js';
 import { callBridgeTool } from './mcpBridge.js';
 import { setStage } from './stages.js';
+import { runGithubSync } from './githubSync.js';
 
 // Split out from buildPoller.js on purpose, despite this project's usual
 // "own file only if shared across multiple files" rule — see the Code style
@@ -146,4 +147,7 @@ export async function generateAndInjectImages(generationId, replId, manifest) {
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
+  // Runs whether the image stages produced anything or not — github_sync is
+  // the next step regardless (see CLAUDE.md §7).
+  await runGithubSync(generationId, replId);
 }

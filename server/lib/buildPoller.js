@@ -2,6 +2,7 @@ import { supabase } from './supabase.js';
 import { callBridgeTool, fetchImageManifest } from './mcpBridge.js';
 import { setStage } from './stages.js';
 import { generateAndInjectImages } from './imagePipeline.js';
+import { runGithubSync } from './githubSync.js';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -20,6 +21,9 @@ export async function storeImageManifest(generationId, replId) {
   }
   if (!result.ok) {
     await setStage(generationId, 'image_manifest', 'failed', result.error);
+    // No manifest means the image stages never run — github_sync is still
+    // the next step (see CLAUDE.md §7).
+    await runGithubSync(generationId, replId);
     return;
   }
   const { error } = await supabase

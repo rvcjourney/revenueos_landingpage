@@ -40,8 +40,8 @@ async function markGenerationComplete(id) {
   await fetch(`/api/generations/${id}/complete`, { method: 'POST' });
 }
 
-// Mirrors server/lib/stages.js's STAGES — scraping through image_injection
-// are implemented today, the rest are always "pending".
+// Mirrors server/lib/stages.js's STAGES — scraping through github_sync are
+// implemented today; validation/deployment/live are always "pending".
 const STAGES = [
   { key: 'scraping', label: 'Scraping website' },
   { key: 'prompt_compilation', label: 'Compiling prompt' },
@@ -480,6 +480,19 @@ export default function App() {
                     ))}
                 </div>
               </div>
+            )}
+            {progress?.githubRepo && (
+              <p className="pt-2 mt-2 border-t">
+                Repo:{' '}
+                <a
+                  href={`https://github.com/${progress.githubRepo}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline text-blue-600"
+                >
+                  github.com/{progress.githubRepo}
+                </a>
+              </p>
             )}
           </div>
         )}

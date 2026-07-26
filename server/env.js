@@ -13,6 +13,8 @@ const REQUIRED_ENV_VARS = [
   'MCP_BRIDGE_TOKEN',
   'SUPABASE_URL',
   'SUPABASE_KEY',
+  'GITHUB_TOKEN',
+  'GITHUB_ORG',
 ];
 
 const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);

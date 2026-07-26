@@ -43,3 +43,7 @@ alter table lpb_generations add column if not exists generated_images jsonb;
 insert into storage.buckets (id, name, public)
 values ('lpb-images', 'lpb-images', true)
 on conflict (id) do nothing;
+
+-- Added for the GitHub sync stage.
+alter table lpb_projects add column if not exists github_repo text;
+alter table lpb_projects add column if not exists last_pushed_commit text;

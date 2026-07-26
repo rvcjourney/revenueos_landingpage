@@ -24,6 +24,15 @@ router.get('/:id', async (req, res) => {
   if (error || !data) {
     return res.status(404).json({ error: 'generation not found' });
   }
+  let githubRepo = null;
+  if (data.project_id) {
+    const { data: proj } = await supabase
+      .from('lpb_projects')
+      .select('github_repo')
+      .eq('id', data.project_id)
+      .single();
+    githubRepo = proj?.github_repo || null;
+  }
   res.json({
     stage: data.stage,
     stage_status: data.stage_status,
@@ -32,6 +41,7 @@ router.get('/:id', async (req, res) => {
     replUrl: data.bridge_response?.structuredContent?.replUrl || null,
     imageManifest: data.image_manifest || null,
     generatedImages: data.generated_images || null,
+    githubRepo,
   });
 });
 

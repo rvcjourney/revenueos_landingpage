@@ -1,0 +1,17 @@
+[Unit]
+Description=VPS Deploy Service (clones/builds generated sites, points Caddy at them)
+After=network.target
+
+[Service]
+Type=simple
+User=deploy-svc
+Group=deploy-svc
+WorkingDirectory=/opt/vps-deploy-service
+EnvironmentFile=/opt/vps-deploy-service/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

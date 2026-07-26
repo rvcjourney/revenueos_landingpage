@@ -1,0 +1,134 @@
+import { supabase } from './supabase.js';
+import { setStage } from './stages.js';
+
+const DOMAIN_SUFFIX = 'b2botix.ai';
+const LIVE_CHECK_RETRIES = 3;
+const LIVE_CHECK_DELAY_MS = 10000; // 3 tries over ~30s, covers DNS/Caddy propagation right after reload
+// A brand-new subdomain's TLS certificate is issued on-demand, on its first
+// HTTP-01 request (see vps-deploy-service/README.md's TLS section) — that
+// provisioning round-trip can occasionally run longer than the ~30s budget
+// above. Only the very first deploy of a project needs this wider window;
+// every redeploy after that already has a valid cert, so it keeps the
+// tighter default.
+const FIRST_DEPLOY_LIVE_CHECK_RETRIES = 6; // 6 tries over ~60s
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// ==== Deploy providers ====
+// Swappable mechanism for actually landing the built site somewhere live.
+// Selected by DEPLOY_PROVIDER (env, optional, default 'vps_service'; see
+// CLAUDE.md §4/§7). Each provider takes { repoFullName, slug, subdomain } and
+// returns { ok, liveUrl, detail } or throws — runDeployment() normalizes
+// both, same pattern as githubSync.js's export providers. checkLive() below
+// runs regardless of provider — a provider reporting ok is necessary but
+// never sufficient for 'live', same principle as waitForPush() there.
+
+async function deployViaVpsService({ repoFullName, slug, subdomain }) {
+  try {
+    const res = await fetch(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.DEPLOY_SERVICE_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ repo: repoFullName, slug, subdomain }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) return { ok: true, liveUrl: data.liveUrl };
+    return { ok: false, detail: data.error || `Deploy service HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, detail: `Deploy service request failed: ${err.message}` };
+  }
+}
+
+// Placeholder, not built out — see CLAUDE.md §7 for how to switch
+// (DEPLOY_PROVIDER=ssh).
+async function deployViaSsh() {
+  throw new Error('not implemented — SSH deploy provider, see CLAUDE.md');
+}
+
+const DEPLOY_PROVIDERS = { vps_service: deployViaVpsService, ssh: deployViaSsh };
+
+// A provider reporting ok only proves Caddy reloaded, not that the site
+// actually serves — DNS could be wrong, the build could be empty, Caddy
+// could 502. 'live' is the one stage a human trusts without double-checking,
+// so this is the safety net: a couple of retries over ~30s, independent of
+// which provider ran.
+async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      const res = await fetch(liveUrl, { redirect: 'follow' });
+      if (res.ok) return true;
+    } catch {
+      // not reachable yet — fall through to retry
+    }
+    if (attempt < retries - 1) await delay(LIVE_CHECK_DELAY_MS);
+  }
+  return false;
+}
+
+// Orchestration — mechanism-agnostic, doesn't change when providers are
+// swapped. Only ever proceeds if validation has reached 'done' for this row;
+// checked here directly (not just enforced by where it's called from — see
+// validate.js) so the gate holds even if this ever gets called from
+// somewhere else later.
+export async function runDeployment(generationId, projectId, repoFullName) {
+  const { data: gen } = await supabase
+    .from('lpb_generations')
+    .select('stage, stage_status')
+    .eq('id', generationId)
+    .single();
+  if (gen?.stage !== 'validation' || gen?.stage_status !== 'done') return;
+
+  await setStage(generationId, 'deployment', 'running');
+
+  const providerName = process.env.DEPLOY_PROVIDER || 'vps_service';
+  const provider = DEPLOY_PROVIDERS[providerName];
+  if (!provider) {
+    await setStage(generationId, 'deployment', 'failed', `Unknown DEPLOY_PROVIDER: ${providerName}`);
+    return;
+  }
+
+  const slug = projectId;
+  const subdomain = `${slug}.${DOMAIN_SUFFIX}`;
+
+  // Whether this project has ever gone live before determines the live-check
+  // budget below — a first deploy's subdomain needs room for on-demand cert
+  // issuance, a redeploy's doesn't (see the constant's comment above).
+  const { data: projectBefore } = await supabase
+    .from('lpb_projects')
+    .select('live_url')
+    .eq('id', projectId)
+    .single();
+  const isFirstDeploy = !projectBefore?.live_url;
+
+  let result;
+  try {
+    result = await provider({ repoFullName, slug, subdomain });
+  } catch (err) {
+    result = { ok: false, detail: err.message };
+  }
+
+  await supabase
+    .from('lpb_generations')
+    .update({ deploy_result: { provider: providerName, ...result } })
+    .eq('id', generationId);
+
+  if (!result.ok) {
+    await setStage(generationId, 'deployment', 'failed', result.detail || 'Deploy failed');
+    return;
+  }
+
+  await setStage(generationId, 'deployment', 'done');
+
+  const reachable = await checkLive(result.liveUrl, isFirstDeploy ? FIRST_DEPLOY_LIVE_CHECK_RETRIES : LIVE_CHECK_RETRIES);
+  if (!reachable) {
+    await setStage(generationId, 'live', 'failed', `Deployed but ${result.liveUrl} did not respond OK after retries`);
+    return;
+  }
+
+  await supabase.from('lpb_projects').update({ live_url: result.liveUrl, subdomain }).eq('id', projectId);
+  await setStage(generationId, 'live', 'done');
+}

@@ -45,6 +45,30 @@ If `websiteUrl` isn't provided, or the fetch/parse fails for any reason, this st
 
 Also not part of either template. If the user supplies media links, `buildMediaDownloadInstructions(mediaLinks)` builds a plain-text block ("Before building, download these files into the project using curl:" + one `curl -L "<url>" -o <dest>` line per link) and it's appended directly onto the end of the already-`fill()`ed `CREATE_PROMPT` text, right before it's sent as `appDescription`. Destination paths: videos → `public/hero-1.mp4, hero-2.mp4…` in upload order, images → `public/images/image-1.<ext>…`, logos → `public/logos/logo-1.<ext>…`, extension guessed from the URL (falling back to `mp4` for video / `png` otherwise).
 
+## The image-manifest contract
+
+`CREATE_PROMPT` forbids Replit from generating, sourcing, or hotlinking any images itself — every image slot must use the existing themed fallback panel if no local file already exists for it (from user-supplied media downloaded via curl, above), so the site is fully working before any real images arrive. Its mandatory final step is writing `image-manifest.json` at the project root: a JSON array with one entry per missing image slot.
+
+**Slots that need an entry:** the hero poster, one per service/offering card, one per industry/segment card, one per proof/case card, one per article/insight card, and the og-image. Industry/proof/insight cards previously had no image treatment at all (chips/icon-panels only) — the template now gives them one, specifically so this list has something to enumerate. **Client logos are excluded** — they're handled by the separate, existing media-link/curl mechanism above and are never part of the manifest.
+
+**Entry schema** (your example, verbatim from `CREATE_PROMPT`):
+```json
+{
+  "id": "hero-poster",
+  "prompt": "<detailed Gemini image-generation prompt derived from the company data and this section's context>",
+  "aspect": "16:9",
+  "width": 1920,
+  "height": 1080,
+  "section": "hero",
+  "path": "public/images/hero-poster.png"
+}
+```
+`path` must exactly match the path that slot's `images.ts` registry entry expects, so dropping a real file there later works with zero code changes. Every `prompt` must be specific to the company's real industry/offerings/content (never generic stock-photo language), photographic/editorial in tone, and must explicitly require no text, no logos, and no watermarks anywhere in the frame.
+
+**Retrieval** (not part of `CREATE_PROMPT` — this is server-side orchestration, see `CLAUDE.md` §7 for the full detail): once `replit_building` reaches `done`, `fetchImageManifest(replId)` (`server/lib/mcpBridge.js`) asks the bridge's `ask_question` tool to output `image-manifest.json`'s contents verbatim as JSON, strips a code fence if the answer came wrapped in one, and parses it (rejecting anything that isn't a JSON array). `storeImageManifest()` (`server/lib/buildPoller.js`) wraps that in the `image_manifest` pipeline stage, retrying once after a 30-second delay if the first attempt fails — the Agent may still be writing the file right after reporting the build done — before giving up and marking the stage failed. The result lands in `lpb_generations.image_manifest`, surfaced to the UI via `GET /api/generations/:id`.
+
+**What happens to the manifest after that** (also server-side orchestration, not part of any prompt template — `server/lib/imagePipeline.js`, full detail in `CLAUDE.md` §7): `image_generation` calls Gemini for each entry's `prompt` sequentially (one retry, then skip on failure — a bad entry never fails the rest), resizes to the manifest's `width`/`height` and converts to WebP via `sharp`; `image_injection` uploads each result to a public Supabase Storage bucket and makes one more bridge call telling the Agent to curl them in and update `src/data/images.ts`. This is skipped gracefully (both stages marked `failed` with a clear message, nothing crashes) if `GEMINI_API_KEY` isn't set — it's an optional env var on purpose.
+
 ## Update mode doesn't use any of this
 
 `mode="update"` never touches `CREATE_PROMPT`, `MEDIA_PROMPT`, scraping, theme, or media links. It's one `callClaude()` call over a small inline prompt (`buildUpdateInstructionPrompt` — just the raw `prompt` + `companyData`) whose output becomes `update_app_using_prompt`'s `changeDescription`. This is intentionally the simple path — updates are meant to be quick, targeted change requests against an app that already has its own established design.
@@ -53,4 +77,5 @@ Also not part of either template. If the user supplies media links, `buildMediaD
 
 - Paste your replacement text for `CREATE_PROMPT` or `MEDIA_PROMPT` between the matching `==== ... ====` comment markers in `server/prompts/masterPrompt.js`.
 - Keep `{{COMPANY_DATA}}`, `{{USER_PREFERENCES}}`, and `{{COMPANY}}` somewhere in `CREATE_PROMPT` if you want that data to reach Claude — `fill()` won't error if you drop one, it'll just leave that `{{...}}` token as literal text in what gets sent (or, if you remove the token from the template entirely, the value is simply never used).
+- Keep the `image-manifest.json` mandatory-final-step instruction (and the "don't generate/source/hotlink" rule above it) if you rewrite `CREATE_PROMPT` — the `image_manifest` pipeline stage (§7 in `CLAUDE.md`) depends on that file actually existing at the end of the build; if you drop the instruction, that stage will just fail every time with a parse/missing-file error.
 - No other file needs to change for a prompt-text-only edit — `generate.js` imports the constants by name, not by content.

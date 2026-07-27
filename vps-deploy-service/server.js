@@ -62,15 +62,6 @@ function isAuthorized(req) {
   return crypto.timingSafeEqual(provided, expected);
 }
 
-async function commandExists(cmd) {
-  try {
-    await run(cmd, ['--version']);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // Checked at siteDir (repo root), never buildDir — a pnpm/yarn workspace
 // marker only ever lives at the workspace root, regardless of which
 // subdirectory the actual site lives in. Real case this exists for: the
@@ -199,12 +190,17 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
   const isWorkspace = pm !== 'npm';
   const rootDir = isWorkspace ? siteDir : buildDir;
 
-  if (isWorkspace && !(await commandExists(pm))) {
-    throw new Error(
-      `${pm} is required for this repo (detected ${pm === 'pnpm' ? 'pnpm-lock.yaml/pnpm-workspace.yaml' : 'yarn.lock'} at the repo root) ` +
-        `but is not available on this host — run \`sudo corepack enable\` on the VPS and retry.`
-    );
-  }
+  // No pnpm/yarn-availability pre-check here on purpose — a previous version
+  // had one (a plain `<pm> --version` via execFile), and it produced a false
+  // negative in production: it ran before the HOME override below existed,
+  // so it inherited the deploy-svc process's own default HOME (the same
+  // unwritable one behind the original EACCES bug), and corepack's pnpm
+  // shim — which needs to resolve/cache the pinned pnpm version under HOME —
+  // threw for a cache/permission reason unrelated to whether pnpm was
+  // actually on PATH. The check swallowed that into a bare "not available".
+  // Just running the real command below with the corrected env and letting
+  // it fail with its own real error if pnpm/yarn truly isn't present is more
+  // trustworthy than a pre-flight check that can disagree with reality.
 
   // Without an explicit HOME, these tools fall back to whatever HOME the
   // deploy-svc OS user resolves to — which is NOT guaranteed to be writable

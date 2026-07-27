@@ -19,6 +19,22 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Gemini's SDK throws an ApiError whose .message is itself a JSON string
+// (`{"error":{"code":...,"message":"..."}}`) — unwrap it so the stored/logged
+// text is the actual quota/auth/validation reason, not a wall of raw JSON.
+function extractErrorMessage(err) {
+  if (!err) return 'unknown error';
+  const raw = err?.message || String(err);
+  let text = raw;
+  try {
+    const parsed = JSON.parse(raw);
+    text = parsed?.error?.message || raw;
+  } catch {
+    // not JSON — use raw as-is
+  }
+  return text.length > 500 ? `${text.slice(0, 500)}…` : text;
+}
+
 async function generateOneImage(ai, entry) {
   const response = await ai.models.generateContent({
     model: GEMINI_MODEL,
@@ -44,14 +60,22 @@ async function generateImages(generationId, manifest, tempDir) {
   const results = [];
   for (const entry of manifest) {
     let buffer = null;
+    let lastError = null;
     try {
       buffer = await generateOneImage(ai, entry);
-    } catch {
+    } catch (err) {
+      lastError = err;
+      console.error(`[image-gen:${generationId}] entry ${entry.id} attempt 1 failed: ${extractErrorMessage(err)}`);
       await delay(IMAGE_DELAY_MS);
-      buffer = await generateOneImage(ai, entry).catch(() => null);
+      try {
+        buffer = await generateOneImage(ai, entry);
+      } catch (err2) {
+        lastError = err2;
+        console.error(`[image-gen:${generationId}] entry ${entry.id} attempt 2 failed: ${extractErrorMessage(err2)}`);
+      }
     }
     if (!buffer) {
-      results.push({ id: entry.id, path: entry.path, storage_url: null, status: 'failed' });
+      results.push({ id: entry.id, path: entry.path, storage_url: null, status: 'failed', error: extractErrorMessage(lastError) });
     } else {
       const webpPath = entry.path.replace(/\.\w+$/, '.webp');
       const optimized = await sharp(buffer)
@@ -67,8 +91,15 @@ async function generateImages(generationId, manifest, tempDir) {
   // stage_status stays 'done' even with partial failures (one bad image
   // doesn't fail the pipeline) — but a summary is still recorded so it's
   // visible without opening the generated_images JSON.
-  const failedCount = results.filter((r) => r.status === 'failed').length;
-  const summary = failedCount > 0 ? `${failedCount} of ${manifest.length} images failed to generate` : null;
+  const failed = results.filter((r) => r.status === 'failed');
+  // If every failure shares the same underlying error (e.g. a quota block
+  // that hits every entry identically), surface it directly in the stage
+  // summary so the cause is visible without opening generated_images jsonb.
+  const sameError = failed.length > 0 && failed.every((r) => r.error === failed[0].error);
+  const summary =
+    failed.length > 0
+      ? `${failed.length} of ${manifest.length} images failed to generate${sameError ? `: ${failed[0].error}` : ''}`
+      : null;
   await setStage(generationId, 'image_generation', 'done', summary);
   return results;
 }

@@ -4,42 +4,46 @@ This file is written so a brand-new session (or a developer with zero prior cont
 
 ## 1. Project purpose
 
-**Landing Page Builder** is an internal tool with one job: take a plain-language description of a company and turn it into a real, deployed React website, without anyone hand-writing code.
+**Landing Page Builder** is a multi-user product with one job: take a plain-language description of a company and turn it into a real, deployed React website, without anyone hand-writing code.
 
-It does this by using the Anthropic API (Claude) to turn a short description into a very detailed build instruction, then handing that instruction to a **Replit MCP bridge** — a separate service that actually creates/updates a live app on Replit. This repo is the middle layer: a small UI to collect inputs, a backend that builds the right prompt and talks to Claude and the bridge, and a Supabase database that logs what happened.
+It does this by using the Anthropic API (Claude) to turn a short description into a very detailed build instruction, then handing that instruction to a **Replit MCP bridge** — a separate service that actually creates/updates a live app on Replit. This repo is the middle layer: a UI to collect inputs and show progress, a backend that builds the right prompt, talks to Claude/the bridge, and enforces per-user ownership, and a Supabase database (also providing auth) that logs what happened.
+
+**Every user only ever sees their own projects.** Auth is Supabase Auth (email/password + Google) — see §5.5. `lpb_projects`/`lpb_generations` both carry a `user_id`; every route filters/stamps it (§6, §9).
 
 **End-to-end flow:**
 
-1. User opens the UI and chooses **New Project** or **Update Existing Project**.
-2. **New Project:** user enters a company name, a prompt describing the site they want, optional free-text company data, an optional company website URL, a theme choice (Dark / Warm / Light / Default), and optional media links (video/image/logo URLs).
-3. **Update Existing Project:** user picks a project from a dropdown (populated from Supabase) and enters a prompt describing the change.
-4. The frontend `POST`s all of this to `POST /api/generate` as `multipart/form-data`.
-5. **New-project backend logic:** if a website URL was given, the backend scrapes it server-side for context. It then asks Claude to compile everything (prompt + free-text company data + scraped text) into one structured `COMPANY_DATA` fact block, builds a `USER_PREFERENCES` instruction from the theme choice, and fills both into the `CREATE_PROMPT` template (see §8). If media links were provided, a block of `curl` download commands is appended to the end of that instruction.
-6. **Update-mode backend logic:** the backend asks Claude to turn the prompt + company data into one plain-language change instruction — no scraping, no theme, no media, no template filling. Much simpler than new-project mode by design.
-7. The backend sends the instruction to the Replit MCP bridge: `create_app_from_prompt` for new projects, `update_app_using_prompt` for updates. **This is the step that actually builds or changes the live app.**
-8. If a new project was just created **and** media links were supplied **and** step 7 succeeded, the backend immediately makes a second bridge call — `update_app_using_prompt` again, this time with the `MEDIA_PROMPT` template — telling the freshly-created app to wire the downloaded media files into the design.
-9. The backend logs the project (new mode only) and a full record of the generation to Supabase, and responds to the UI with the result: success/error status, the project's Replit ID and URL, the media-wiring outcome, any warnings (e.g. a failed scrape), and any Supabase write errors.
-10. The UI renders all of that, plus a "show raw response" toggle for debugging.
+1. User signs in (or signs up) on the login screen, then lands on their **Dashboard** — a grid of their own projects (name, status, live URL, thumbnail).
+2. **New Project:** from the dashboard's "New Project" button, the user enters a company name, a prompt describing the site they want, optional free-text company data, an optional company website URL, and a theme choice (Dark / Warm / Light / Default). **No media/image links** — those were removed once the Gemini image pipeline (§7) made them unnecessary; every image now comes from that pipeline automatically.
+3. **Make changes to an existing project:** from that project's detail page (not a separate top-level mode/dropdown — the project is already the one you're looking at), the user enters a prompt describing the change.
+4. The frontend `POST`s this to `POST /api/generate` as `multipart/form-data`, with the user's Supabase session token attached as `Authorization: Bearer <token>`.
+5. **New-project backend logic:** if a website URL was given, the backend scrapes it server-side for context. It then asks Claude to compile everything (prompt + free-text company data + scraped text) into one structured `COMPANY_DATA` fact block, builds a `USER_PREFERENCES` instruction from the theme choice, and fills both into the `CREATE_PROMPT` template (see §8).
+6. **Update-mode backend logic:** the backend asks Claude to turn the prompt + company data into one plain-language change instruction — no scraping, no theme, no template filling. Much simpler than new-project mode by design.
+7. The backend sends the instruction to the Replit MCP bridge: `create_app_from_prompt` for new projects, `update_app_using_prompt` for updates. **This is the step that actually builds or changes the live app**, and kicks off the full pipeline described in §7 (images, GitHub sync, validation, deployment).
+8. The backend logs the project (new mode only) and a full record of the generation to Supabase, and responds to the UI with the result: success/error status, the project's Replit ID and URL, any warnings (e.g. a failed scrape), and any Supabase write errors.
+9. The project detail page polls pipeline progress live (§7's stage tracker), and once `live_url` is set, embeds the deployed site directly in an `<iframe>`.
 
-That's the whole system. There is no other functionality yet — no auth, no saved-history browsing UI, no file uploads (see §11 and §12).
+No file uploads, no saved-history *browsing* UI beyond the dashboard itself (see §12).
 
 ## 2. Tech stack and why
 
 **Backend** — `server/`, Node.js + Express, ES modules (`"type": "module"` in `server/package.json`).
 - **Express** — minimal HTTP framework; this API only has two routes, so nothing heavier is justified.
 - **`@anthropic-ai/sdk`** — official Claude SDK. Used for every Claude call: compiling `COMPANY_DATA`, and building the plain update instruction.
-- **`@supabase/supabase-js`** — official Supabase client, used for all reads/writes to the two tables described in §9, and for the `lpb-images` Storage bucket (§7).
+- **`@supabase/supabase-js`** — official Supabase client, used for all reads/writes to the two tables described in §9, the `lpb-images` Storage bucket (§7), and (via `lib/auth.js`, see §5.5) verifying each request's Supabase Auth session token.
 - **`@google/genai`** — official Google GenAI SDK, used only by `lib/imagePipeline.js` (§7) to call Gemini for image generation.
 - **`sharp`** — the standard Node image-processing library; resizes each generated image to the manifest's exact dimensions and converts it to WebP. Same tier as `cheerio` — a well-established standard library, not a custom abstraction.
 - **`cheerio`** — server-side, jQuery-like HTML parsing. Used only by the website scraper — much lighter than running a real headless browser just to pull text out of a page.
 - **`multer`** — parses the `multipart/form-data` request body. Still required even though there's currently no active file upload, because the request format wasn't changed when uploads were disabled (see §12) and other simple fields still arrive as form fields.
-- **`cors`** — allows the Vite dev server's origin to call this API directly during development.
+- **`cors`** — allows the Vite dev server's (and production frontend's) origin to call this API, via an explicit allow-list (`ALLOWED_ORIGINS`, §4/§5.5) rather than the old wide-open default.
 - **`dotenv`** — loads `server/.env`. See §4.
 
 **Frontend** — `client/`, React + Vite + Tailwind.
 - **React 18** — the UI library for *this tool's own* interface. (Note: the *websites this tool generates* also happen to use React — that is a separate, unrelated fact baked into `CREATE_PROMPT`, §8. Don't confuse the two.)
 - **Vite** — dev server + build tool; proxies `/api/*` to the Express backend in dev (`client/vite.config.js`).
-- **Tailwind CSS** (+ PostCSS + Autoprefixer) — utility-class styling for this tool's own, deliberately plain, functional UI.
+- **Tailwind CSS** (+ PostCSS + Autoprefixer + `@tailwindcss/forms`) — utility-class styling; `@tailwindcss/forms` gives form controls sane defaults instead of bare unstyled browser widgets.
+- **`react-router-dom`** — client-side routing across the now-multiple distinct views (`/login`, `/`, `/new`, `/projects/:id`). Not needed before this pass since there was only ever one view.
+- **`lucide-react`** — small, tree-shakeable icon set, replacing the old literal Unicode glyphs (✕/✓/✗/●).
+- **`@supabase/supabase-js`** — a *separate*, anon-key-only client (`client/src/supabaseClient.js`) used exclusively for auth (sign up/in/out, session, the Google OAuth redirect). Never used for direct table access — all data access goes through the backend API, which is what actually enforces per-user ownership (§5.5/§9).
 
 **Root** — `concurrently` is the only root dependency; `npm run dev` from the repo root uses it to start both the backend and frontend dev servers with one command.
 
@@ -68,32 +72,51 @@ landing_page_builder/
 │   ├── index.js                 # express app setup + listen (imports env.js first, before anything else — see the comment in that file)
 │   ├── lib/
 │   │   ├── supabase.js           # Supabase client — shared by every route file
+│   │   ├── auth.js                # requireAuth() — verifies each request's Supabase Auth bearer token, attaches req.user; see §5.5
+│   │   ├── admin.js                # isAdminUser() — ADMIN_USER_IDS gate for the technical pipeline view; see §6.5
 │   │   ├── mcpBridge.js          # callBridgeTool()/getStructuredContent()/findReplId()/fetchImageManifest() — shared by generate.js, replitApps.js, buildPoller.js, routes/generations.js
 │   │   ├── slug.js                # makeProjectId() — shared by generate.js and replitApps.js
 │   │   ├── stages.js              # STAGES list + setStage() — shared by generate.js, buildPoller.js, generations.js (see §7)
 │   │   ├── buildPoller.js         # startBuildPoll()/cancelBuildPoll()/resumeInterruptedPolls()/storeImageManifest() — see §7
 │   │   ├── imagePipeline.js       # generateAndInjectImages() — Gemini + sharp + Supabase Storage; one caller (buildPoller.js), split out anyway, see §10
-│   │   ├── githubSync.js          # runGithubSync() — creates/pushes the GitHub repo via a swappable export provider; shared by imagePipeline.js and buildPoller.js, see §7
+│   │   ├── githubSync.js          # runGithubSync() — creates/pushes the GitHub repo via a swappable export provider, serialized per project_id (see §5.6); shared by imagePipeline.js and buildPoller.js, see §7
 │   │   ├── validate.js            # runValidation() — validates the pushed repo from GitHub; one caller (githubSync.js), split out anyway, see §10
 │   │   └── deploy.js              # runDeployment() — deploys the validated repo via a swappable provider, verifies it's actually reachable; one caller (validate.js), split out anyway, see §10
 │   ├── prompts/
-│   │   └── masterPrompt.js       # exports CREATE_PROMPT, MEDIA_PROMPT, fill() — see §8 and docs/PROMPTS.md
+│   │   └── masterPrompt.js       # exports CREATE_PROMPT, MEDIA_PROMPT (unused by any caller since the media-links removal, kept for reference/history — see §6), fill() — see §8 and docs/PROMPTS.md
 │   └── routes/
-│       ├── projects.js           # GET /api/projects — lists projects for the update-mode dropdown
+│       ├── projects.js           # GET /api/projects — the dashboard-list endpoint: the caller's own projects plus each one's latest generation's stage/status/thumbnail (see §6)
 │       ├── generate.js           # POST /api/generate — the entire generation pipeline (see §6, §7)
-│       ├── replitApps.js         # GET /api/replit-apps + POST /api/replit-apps/import — sync/import apps from Replit (see §6)
-│       └── generations.js        # GET /api/generations(/:id) + POST /api/generations/:id/complete + POST /api/generations/:id/resume — stage progress, manual override, and resume-from-current-stage (see §7)
+│       ├── replitApps.js         # GET /api/replit-apps + POST /api/replit-apps/import — sync/import apps from Replit; not called from the UI (see §5.5/§6), reachable directly for admin use
+│       ├── generations.js        # GET /api/generations(/:id) + POST /api/generations/:id/complete + POST /api/generations/:id/resume — stage progress, manual override, and resume-from-current-stage (see §7); all four scoped to the caller's own generations (§6)
+│       └── me.js                  # GET /api/me — { id, email, isAdmin }; see §6.5
 ├── client/
     ├── package.json              # frontend dependencies + `npm run dev` / `build` / `preview`
     ├── package-lock.json         # auto-generated
     ├── vite.config.js            # dev server config + /api proxy to the backend
-    ├── tailwind.config.js
+    ├── tailwind.config.js         # + @tailwindcss/forms plugin, Inter font
     ├── postcss.config.js
+    ├── .env                       # VITE_SUPABASE_URL/VITE_SUPABASE_ANON_KEY — client-safe (anon key), separate from server/.env — see §4/§5.5
+    ├── .env.example
     ├── index.html                 # Vite entry HTML
     └── src/
         ├── main.jsx                # React root render, nothing else
-        ├── App.jsx                 # the entire UI in one file: mode toggle, "Sync from Replit" (update mode), form (new-mode-only website URL / theme / media links section), result panel, build-progress panel (polls every 5s, "Mark as complete" fallback, expandable image-manifest list, generated-image count + thumbnails, GitHub repo link, validation pass/fail with failed checks, prominent live URL once deployed), and the fetch() helpers (no separate api.js — they're only used here)
-        └── index.css                # Tailwind directives only
+        ├── App.jsx                 # router shell only — routes to Login/Dashboard/NewProject/ProjectDetail behind a RequireAuth guard (see §5.5)
+        ├── supabaseClient.js       # anon-key Supabase client, used only for auth — never for direct table access (see §5.5)
+        ├── api.js                  # authed fetch wrapper (attaches the session's bearer token) + every backend endpoint call — the one place this codebase's usual "no separate api.js" rule (§10) now points the other way, since 4+ pages share it
+        ├── hooks/
+        │   ├── useAuth.js           # wraps supabase.auth.onAuthStateChange, exposes {user, session, signOut}
+        │   └── useGenerationProgress.js  # the 5s poll/localStorage/elapsed-time logic, extracted from the old single-file App.jsx so ProjectDetail can use it; also exports STAGES/stageDisplayStatus/isPipelineFinished/formatElapsed
+        ├── pages/
+        │   ├── Login.jsx             # email/password + "Continue with Google"
+        │   ├── Dashboard.jsx         # project grid (ProjectCard) + "New Project" button
+        │   ├── NewProject.jsx        # prompt/company data/website URL/theme — no media links
+        │   └── ProjectDetail.jsx     # stage tracker (admin) or SimpleStatus (everyone else, see §6.5), live <iframe>, "make changes" box (the update-mode flow, scoped to this one project)
+        ├── components/
+        │   ├── StageTracker.jsx      # the real per-stage status list (pending/running/done/failed) — admin-only, see §6.5
+        │   ├── SimpleStatus.jsx      # the friendly 4-phase status non-admins see instead; see §6.5
+        │   └── ProjectCard.jsx       # dashboard grid tile — status badge, live URL, thumbnail (or company-initials placeholder)
+        └── index.css                # Tailwind directives + Inter font import
 └── vps-deploy-service/              # standalone service, NOT part of this app's runtime — deployed separately onto the VPS, see §7 and its own README.md
     ├── package.json
     ├── server.js
@@ -129,8 +152,10 @@ All of these live in **`server/.env`** (not the repo root). `server/env.js` load
 | `DEPLOY_PROVIDER` | Which mechanism `deployment` uses to actually deploy the validated repo — `vps_service` or `ssh` (see §7) | no — defaults to `vps_service`; an unrecognized value fails the stage loudly, same convention as `GITHUB_EXPORT_PROVIDER` |
 | `DEPLOY_SERVICE_URL` | Base URL of the standalone `vps-deploy-service` (see its own README) — `lib/deploy.js` appends `/deploy` itself | **conditionally required**: only when `DEPLOY_PROVIDER` is `vps_service` (its default) — `env.js` checks this with a small conditional block alongside the flat required-vars list, not by adding it there unconditionally, since a future `ssh`-provider deployment shouldn't need it |
 | `DEPLOY_SERVICE_TOKEN` | Bearer token sent to `vps-deploy-service`'s `Authorization` header — must match that service's own `DEPLOY_SERVICE_TOKEN` | conditionally required, same rule as `DEPLOY_SERVICE_URL` above |
+| `ALLOWED_ORIGINS` | Comma-separated list of origins allowed by CORS (see §5.5) — the frontend rides a bearer token, not a cookie, so no `credentials: true` is needed alongside this | no — defaults to `http://localhost:5173` (the Vite dev server); set this to the production frontend's real origin(s) before deploying it anywhere else |
+| `ADMIN_USER_IDS` | Comma-separated Supabase user ids that see the full technical pipeline view (§6.5) — real stage names, repo links, validation/bridge detail — instead of the friendly simplified status regular users get | no — unset means nobody gets the technical view, everyone sees the friendly one |
 
-`.env.example` (repo root) is the template — `cp .env.example server/.env` and fill it in.
+`.env.example` (repo root) is the template — `cp .env.example server/.env` and fill it in. **`client/.env.example` is a separate template** for the frontend's own two vars (`VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`, see §5.5) — `cp client/.env.example client/.env` and fill in the anon key from the Supabase dashboard (Settings → API). These are client-safe by design (the anon key is meant to be public — the backend, not RLS, is what enforces per-user ownership, see §9), but still live in their own git-ignored `.env` file, not committed.
 
 > ### 🚫 RULE: never delete or modify `server/.env`
 > It holds real, working credentials. It is git-ignored and not part of the tracked repo, so if it's ever lost it cannot be recovered from git history — only from wherever the user originally got those credentials. If a task requires a temporary/dummy `.env` (e.g. to check the server boots), create it somewhere outside this repo, or make absolutely sure any file you create at `server/.env` for that purpose is removed again immediately afterward and never overwrites a pre-existing one. This is also recorded in §13 (Working rules) — it applies everywhere, not just here.
@@ -208,12 +233,35 @@ All of this is implemented in `callBridgeTool()` in **`server/lib/mcpBridge.js`*
 
 The full raw response — whatever its shape — is always stored in `lpb_generations.bridge_response`, regardless of success or failure.
 
-**Gotcha — `isError: true` can hide inside an HTTP 200.** The bridge sometimes returns HTTP 200 with `"isError": true` in the JSON body to signal that the operation actually failed. Reading HTTP status alone would incorrectly report success. `callBridgeTool()` accounts for this with a single flag: `ok: res.ok && data?.isError !== true`. Everything downstream — the `status` field in the API response, whether a new project gets inserted into `lpb_projects` — derives from that one `ok` flag. **Don't read HTTP status alone anywhere else in this flow; always go through `callBridgeTool()`'s `ok`.**
+**Gotcha — `isError: true` can hide inside an HTTP 200, *and* can itself be `.result`-wrapped.** The bridge sometimes returns HTTP 200 with `"isError": true` in the JSON body to signal that the operation actually failed. Reading HTTP status alone would incorrectly report success. `callBridgeTool()` accounts for this: `const isError = data?.result?.isError === true || data?.isError === true; return { ok: res.ok && !isError, data };`. **Confirmed as a real bug during testing**: `isError` is subject to the exact same `.result`-wrapper inconsistency as `structuredContent` (below) — a real `update_app_using_prompt` response came back shaped `{ result: { content: [...], isError: true } }`, and the original top-level-only check (`data?.isError !== true`) read `data.isError` as `undefined`, silently reporting `ok: true`/`status: "success"` for a call that had actually failed. Everything downstream — the `status` field in the API response, whether a new project gets inserted into `lpb_projects` — derives from that one `ok` flag. **Don't read HTTP status (or `data.isError`) alone anywhere else in this flow; always go through `callBridgeTool()`'s `ok`.**
 
 **Troubleshooting bridge failures.** If a generation comes back with `status: "error"` and `bridge_response` doesn't look like a normal bridge payload (e.g. it's a raw connection error), check these in order:
 1. `GET https://replit-bridge.b2botix.ai/api/health` — public, no auth needed. Confirms the bridge process is up at all.
 2. On the VPS: `systemctl status replit-mcp-bridge` — confirms the systemd service is actually running.
 3. On the VPS: `journalctl -u replit-mcp-bridge -f` — tail the service's live logs to see the real error.
+
+## 5.5. Auth (Supabase Auth)
+
+Every user only ever sees their own projects/generations. This is enforced in application code, not RLS — see the RLS note below for why.
+
+**Frontend** (`client/src/supabaseClient.js`) — a Supabase client built with the **anon key** (`VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`, `client/.env`, see §4), used *only* for auth: `supabase.auth.signUp()`/`signInWithPassword()`/`signInWithOAuth({ provider: 'google' })`/`signOut()`, all handled entirely by Supabase's SDK (Google's OAuth redirect+callback flow included — no custom OAuth code in this repo). `hooks/useAuth.js` wraps `supabase.auth.onAuthStateChange` and exposes `{ user, session, loading, signOut }`; `App.jsx`'s `RequireAuth` wrapper redirects to `/login` whenever there's no session.
+
+**Every API call attaches `Authorization: Bearer <access_token>`** — read fresh from `supabase.auth.getSession()` on every call (`client/src/api.js`'s `authHeaders()`), not cached, since Supabase refreshes the token in the background and a stale one would just 401. Bearer-header auth, not cookies — this is why CORS doesn't need `credentials: true` (§4's `ALLOWED_ORIGINS`), and it matches this codebase's existing bearer-token convention for the MCP bridge/deploy service.
+
+**Backend** (`server/lib/auth.js`) — `requireAuth(req, res, next)` reads the bearer token and calls `supabase.auth.getUser(token)` (the existing service_role client — this call only *validates* the token against Supabase's own auth API, it doesn't need elevated privileges to do that), attaching `req.user = { id, email }` on success or `401`ing otherwise. **Verification is a network round-trip to Supabase per request, deliberately, not local JWT verification** — no new dependency, no `SUPABASE_JWT_SECRET` to manage or rotate; revisit only if request volume/latency ever actually makes this worth it. Mounted once in `server/index.js`, ahead of every route: `app.use('/api', requireAuth)` — no individual route file has its own auth check, they only add ownership *filters* on top (§6/§9).
+
+**"Sync from Replit" is deliberately not called from the frontend at all.** `GET /api/replit-apps`/`POST /api/replit-apps/import` still exist and still work (reachable directly, e.g. via `curl`), but every generated app lives under *one* shared Replit/MCP-bridge account regardless of which user created it — there's no per-user Replit account to scope "sync" to, so exposing it in a multi-user UI would let any user browse/import any other user's app. Kept as an admin/debugging tool, not a product feature.
+
+**RLS is not used.** The backend's Supabase client is service_role-keyed everywhere (§9) — RLS policies are silently bypassed by that client regardless of whether they exist, so adding them would be a no-op without also restructuring the backend to authenticate a separate per-request/anon-key client as the end user. Ownership is enforced with an explicit `.eq('user_id', req.user.id)` on every query across the 4 route files instead — a small, auditable surface. Revisit if that route count grows a lot.
+
+## 5.6. Concurrency (multi-user parallel generations)
+
+The only cross-request in-memory state anywhere in this codebase is `buildPoller.js`'s `activePolls` (a `Map` keyed by `generationId`) — already safe for many concurrent users' generations, since different generations never share a key. Two things were hardened alongside the multi-user work, both found by direct investigation rather than assumed:
+
+- **`startBuildPoll()` now calls `cancelBuildPoll(generationId)` before registering a new interval** — previously, calling it twice for the same `generationId` (a duplicate call racing the first tick's own DONE detection) would leak the old interval and double-poll `ask_question` for the same `replId`.
+- **`server/lib/githubSync.js`'s git-mutating section (repo create → push → poll-for-commit) is serialized per `project_id`** via `runExclusiveForProject()` — an in-process `Map<project_id, tail promise>` that chains same-project work sequentially while letting different projects' generations run fully in parallel with zero blocking between them. Without this, two concurrent generations for the *same* project (e.g. a user re-submitting "make changes" before the first finishes) could race `git push` to the same repo, with one falsely concluding its own commit landed after seeing the other's. Deployment doesn't need an equivalent lock here — `vps-deploy-service` already has its own independent per-slug `inFlight` guard (its README's "Reliability at scale" section).
+
+**Not something this app's own concurrency handling can fix**: every user's generation still funnels through *one* shared `GITHUB_TOKEN`/GitHub org and *one* shared Replit/MCP-bridge account — going multi-user adds concurrent load on those same shared accounts, not per-user ones. No GitHub API rate-limit/backoff handling exists (§5's bridge calls are similarly un-throttled). This is a real scaling ceiling worth knowing about, not something fixed by the auth/dashboard work described here.
 
 ## 6. Generation flow in detail (`server/routes/generate.js`)
 
@@ -224,27 +272,34 @@ The full raw response — whatever its shape — is always stored in `lpb_genera
 1. **`scrapeWebsite(url)`** — only runs if `websiteUrl` was provided. Plain `fetch` with a 10-second timeout (`AbortController`), then `cheerio.load()` on the HTML. Strips `script`, `style`, `nav`, `noscript`, `svg`, `iframe`, then pulls `<title>`, `meta[name=description]`, all `h1`/`h2`/`h3` text, and all `p` text into one text blob. **On any failure** (bad URL, timeout, non-2xx, parse error), the error is caught, a message is pushed into the response's `warnings` array, and the pipeline continues with `scrapedText = ''` — a scrape failure never fails the whole request.
 2. **`buildCompanyDataPrompt()` + `callClaude()`** — asks Claude to compile `prompt` + `companyData` + `scrapedText` into one `COMPANY_DATA` fact block (company name, positioning, services, target customers, pain points, differentiators, stats, clients, industries, contact details, CTA wording, tone — using only provided facts, never inventing). This compile instruction is inline in `generate.js`, not one of the user-edited templates in `masterPrompt.js`, because the user never needs to edit it.
 3. **`buildUserPreferences(theme)`** — a plain lookup table (`THEME_INSTRUCTIONS`) mapping `dark`/`warm`/`light` to an instruction sentence; anything else (including `default` or an omitted value) falls back to an instruction telling Claude to derive the color palette and mood from `COMPANY_DATA` instead of using a preset.
-4. **`fill(CREATE_PROMPT, { COMPANY, COMPANY_DATA, USER_PREFERENCES })`** — see §8.
-5. **`buildMediaDownloadInstructions(mediaLinks)`** — if `mediaLinks` is non-empty, this builds a `curl -L "<url>" -o <dest>` block and appends it to the end of the filled `CREATE_PROMPT` text. Destinations: videos → `public/hero-1.mp4, hero-2.mp4…` in array order, images → `public/images/image-1.<ext>…`, logos → `public/logos/logo-1.<ext>…`; extension is sniffed from the URL (query string stripped), falling back to `mp4` for video / `png` for anything else.
-6. **`callBridgeTool('create_app_from_prompt', { appDescription, app_stack: 'react_website', userSpecifiedAppName: companyName })`** — the actual create call. `userSpecifiedAppName` gives the Replit app a readable title matching what the user typed, instead of an auto-generated one.
-7. If that succeeded: **`findReplId()`** pulls the new Repl ID out of the response, and a row is inserted into `lpb_projects`. If that insert fails, `project` doesn't become `null` — it falls back to an in-memory object built from the client-generated `id` and the bridge's `replId`, so the ID/URL still reach the UI even though the DB write was lost.
-8. If step 6 succeeded **and** `mediaLinks` is non-empty: a second `callBridgeTool('update_app_using_prompt', { replId, changeDescription: fill(MEDIA_PROMPT, {}) })` call fires immediately. Its failure is pushed into `warnings`, not treated as a hard error, since the app itself was already created successfully. Its raw response comes back to the client as `mediaBridgeResponse` (kept separate from `bridgeResponse`, which always means "the create call").
-9. A row is inserted into `lpb_generations` unconditionally — every call, success or failure, gets logged.
-10. Response returned to the client (see `docs/API.md` for the exact shape).
+4. **`fill(CREATE_PROMPT, { COMPANY, COMPANY_DATA, USER_PREFERENCES })`** — see §8. (There used to be a 5th step here appending a `curl`-download block built from user-supplied media links — removed end-to-end, UI and backend, once the Gemini image pipeline (§7) made manual media URLs unnecessary. `MEDIA_PROMPT` stays exported from `masterPrompt.js` for reference, but nothing calls it anymore.)
+5. **`callBridgeTool('create_app_from_prompt', { appDescription, app_stack: 'react_website', userSpecifiedAppName: companyName })`** — the actual create call. `userSpecifiedAppName` gives the Replit app a readable title matching what the user typed, instead of an auto-generated one.
+6. If that succeeded: **`findReplId()`** pulls the new Repl ID out of the response, and a row is inserted into `lpb_projects` **with `user_id: req.user.id`** (§5.5/§9). If that insert fails, `project` doesn't become `null` — it falls back to an in-memory object built from the client-generated `id` and the bridge's `replId`, so the ID/URL still reach the UI even though the DB write was lost.
+7. A row is inserted into `lpb_generations` unconditionally (also stamped with `user_id`) — every call, success or failure, gets logged.
+8. Response returned to the client (see `docs/API.md` for the exact shape).
 
 **Update-mode pipeline** (`mode === 'update'`) — deliberately much simpler:
 
-1. Fetch the existing project from `lpb_projects` by `projectId` — 404 if not found.
-2. **`buildUpdateInstructionPrompt({ prompt, companyData })` + `callClaude()`** — one call, turning the raw prompt + company data into a plain change instruction. No scraping, no theme, no `CREATE_PROMPT`/`MEDIA_PROMPT`, no media links.
+1. Fetch the existing project from `lpb_projects` by `projectId` **and `user_id`** — 404 if either doesn't match, so an id belonging to another user 404s exactly like a nonexistent one rather than leaking whether it exists.
+2. **`buildUpdateInstructionPrompt({ prompt, companyData })` + `callClaude()`** — one call, turning the raw prompt + company data into a plain change instruction. No scraping, no theme, no `CREATE_PROMPT`/`MEDIA_PROMPT`.
 3. **`callBridgeTool('update_app_using_prompt', { replId: existingProject.repl_id, changeDescription: instruction })`**.
-4. Insert into `lpb_generations`.
+4. Insert into `lpb_generations` (stamped with `user_id`).
 5. Respond.
 
-**Syncing apps from Replit** (`server/routes/replitApps.js`, mounted at `/api/replit-apps`) — fixes projects that exist on Replit but not in `lpb_projects` (created outside this tool, or lost from the DB):
+## 6.5. Admin accounts (`ADMIN_USER_IDS`) and the technical view
+
+**Users can create unlimited projects** — there is no per-user project limit. (An earlier pass added a one-project-per-user cap; it was removed once the product decision became "charge per project later" instead of capping count. `server/lib/admin.js`/`ADMIN_USER_IDS` stayed, repurposed for the technical-view gate below.)
+
+**`ADMIN_USER_IDS`** (env, optional, comma-separated Supabase user ids, §4) — `isAdminUser(userId)` (`server/lib/admin.js`) is a plain `Set.has()`, no DB lookup. **`GET /api/me`** (`server/routes/me.js`) returns `{ id, email, isAdmin }` so the frontend knows which view to render.
+
+**Regular users never see the technical pipeline view — enforced server-side, not just hidden in the UI.** `GET /api/generations/:id` (`server/routes/generations.js`) branches on `isAdminUser(req.user.id)`: non-admins get only `{ stage, stage_status, liveUrl, projectId, createdAt, updatedAt }` — enough to drive a friendly progress indicator — with `error`, `replId`, `replUrl`, `imageManifest`, `generatedImages`, `githubRepo`, `validationResult`, `bridgeResponse`, and `deployResult` all set to `undefined` (dropped entirely by `JSON.stringify`, not just left off the rendered page). **This matters because hiding something only in the React component still leaves it inspectable via the browser's Network tab** — the redaction has to happen in the response itself for "users must not see it" to actually be true. Admins get the full object, unchanged.
+
+**Frontend** (`client/src/pages/ProjectDetail.jsx`): fetches `GET /api/me` alongside the project itself; renders `components/StageTracker.jsx` (the real stage names, elapsed time, repo link, validation failed-checks, "Mark as complete") only when `isAdmin`, else `components/SimpleStatus.jsx` — four friendly phases (`FRIENDLY_PHASES` in `hooks/useGenerationProgress.js`: "Setting up your site" → "Building" → "Almost ready" → "Live!", mapped from the real stage key via `friendlyPhaseIndex()`) and, on failure, one generic message ("Something went wrong… we've been notified") instead of the raw `error` text. The panel heading itself changes too ("Build progress" vs. plain "Status"), and the elaped-time display is admin-only.
+
+**Syncing apps from Replit** (`server/routes/replitApps.js`, mounted at `/api/replit-apps`) — fixes projects that exist on Replit but not in `lpb_projects` (created outside this tool, or lost from the DB). **Not called from the UI at all** (§5.5) — reachable directly for admin/debugging use only:
 
 - **`GET /api/replit-apps`** — calls the bridge's `list_apps` tool (optionally forwarding `?query=` / `?limit=` query params) and returns `{ apps: [...] }` straight from `structuredContent.apps` (via `getStructuredContent()`). If the bridge call fails, responds `502` with the bridge's raw response attached for debugging.
-- **`POST /api/replit-apps/import`** — body `{ replId, title }`. Looks up `lpb_projects` by `repl_id` first (`.maybeSingle()`, so "not found" isn't treated as an error); if a row already exists it's returned as-is with `alreadyExists: true` rather than creating a duplicate. Otherwise builds an id via `makeProjectId(title)` and inserts a new row (`company_name: title`), same insert pattern as the rest of the codebase (logs + surfaces Supabase errors, never swallows them).
-- **UI:** the "Sync from Replit" button in `App.jsx` (update mode only) calls the `GET` endpoint, filters out any app whose `replId` already matches a known project, and shows an "Import" button per remaining app that calls the `POST` endpoint and adds the result into the projects dropdown (auto-selecting it).
+- **`POST /api/replit-apps/import`** — body `{ replId, title }`. Looks up `lpb_projects` by `repl_id` first (`.maybeSingle()`, so "not found" isn't treated as an error, and note this lookup is *not* scoped by `user_id` — it's keyed on the Replit app itself); if a row already exists it's returned as-is with `alreadyExists: true` rather than creating a duplicate. Otherwise builds an id via `makeProjectId(title)` and inserts a new row (`company_name: title, user_id: req.user.id`), same insert pattern as the rest of the codebase (logs + surfaces Supabase errors, never swallows them).
 
 ## 7. Pipeline stages and build-completion polling
 
@@ -355,14 +410,14 @@ If the tree fetch itself fails, checks 2–4 are all recorded as failed with a `
 - **`vps_service`** (default) — `POST {DEPLOY_SERVICE_URL}/deploy`, `Authorization: Bearer {DEPLOY_SERVICE_TOKEN}`, body `{ repo: repoFullName, slug, subdomain, appDir }`. That service is a wholly separate, standalone app — see `vps-deploy-service/README.md` for everything about it (clone/build/Caddy mechanics, monorepo `appDir` support, package-manager detection for pnpm/yarn workspaces, systemd setup, every security decision made there).
 - **`ssh`** — a stub only: `throw new Error('not implemented — SSH deploy provider, see CLAUDE.md')`. **How to switch to it**: `DEPLOY_PROVIDER=ssh` in `server/.env` and restart — same one-line-env-var swap pattern as `GITHUB_EXPORT_PROVIDER=replit_native`.
 
-**Endpoints** (`server/routes/generations.js`, mounted at `/api/generations` — see `docs/API.md` for exact request/response shapes):
-- **`GET /api/generations`** — list, newest first, `?limit=` (default 20): `id`, `project_id`, `stage`, `stage_status`, `created_at`. For the debug/history view (§12) — not used by the main form yet.
+**Endpoints** (`server/routes/generations.js`, mounted at `/api/generations` — see `docs/API.md` for exact request/response shapes). **All four are scoped to the caller's own generations** (`.eq('user_id', req.user.id)`, §5.5/§9) — a generation id belonging to another user 404s exactly like a nonexistent one:
+- **`GET /api/generations`** — list, newest first, `?limit=` (default 20): `id`, `project_id`, `stage`, `stage_status`, `created_at`. For the debug/history view (§12) — not used by the dashboard yet (which instead uses `GET /api/projects`'s per-project latest-generation summary).
 - **`GET /api/generations/:id`** — the single-row snapshot the UI polls: `stage`, `stage_status`, `error`, `replId`, `replUrl`, `imageManifest`, `generatedImages`, `githubRepo`, `validationResult`, `liveUrl`, plus (added for the UI production-readiness pass) `projectId`, `createdAt`, `updatedAt`, the raw `bridgeResponse`, and `deployResult` — the last four exist so the UI can show elapsed time and a "raw stage data" debug toggle. `replId`/`replUrl` aren't separate columns — pulled straight out of the already-stored `bridge_response` on that row via `getStructuredContent()` (§5), same convention as everywhere else that data is needed. `imageManifest`/`generatedImages`/`validationResult` are `image_manifest`/`generated_images`/`validation_result` (null until their respective stage has produced something). `githubRepo`/`liveUrl` aren't columns on this table at all — one `lpb_projects` select keyed off the row's `project_id` returns both (`github_repo`, null until `github_sync` first succeeds; `live_url`, null until `live` reaches `done`).
 - **`POST /api/generations/:id/complete`** — the manual fallback: `cancelBuildPoll(id)`, looks up `replId` from the row's stored `bridge_response`, then calls `completeBuildAndContinue(id, replId)` (fire-and-forget — the chain can take minutes). **If `replId` can't be found, the row is marked `replit_building`/`failed` with a clear message** rather than silently doing nothing — this was a real bug: the button used to just no-op with zero indication why, which read in the UI as an indefinite stall identical to a genuinely stuck poll.
 - **`POST /api/generations/:id/resume`** — re-triggers the pipeline continuation from whatever stage a generation is *currently* stuck on, without regenerating from scratch (regenerating re-spends Replit Agent credits, which matters during testing). Looks at the row's `stage` and dispatches to the same functions every other path already uses for that stage: `replit_building` → `completeBuildAndContinue()`; `image_manifest` → `storeImageManifest()`; `image_generation`/`image_injection` → `generateAndInjectImages()` using the already-stored `image_manifest` (re-runs the *whole* manifest, including entries that already succeeded — correct but not optimally cheap, a known limitation); `github_sync` → `runGithubSync()`; `validation` → `runValidation()`, reconstructing `org`/`repoName` from `lpb_projects.github_repo` and `sha` from `last_pushed_commit`; `deployment`/`live` → `runDeployment()`. Returns `400` for `scraping`/`prompt_compilation` (no Replit build exists yet to resume — those stages run inline in `POST /api/generate`, before any bridge call) and for any stage missing a prerequisite it needs (e.g. resuming `validation` without a stored `github_repo`). `runDeployment()`'s own internal gate (described earlier in this section, under "Deploying the validated repo") was widened to also allow being re-entered when the row is already at `deployment`/`live` — reaching either of those stages is only possible if validation already passed, so resuming from them is safe without needing to fake the row back to a `validation`/`done` state.
   - **`?from=<stage>` (optional query param)** — rewinds the row to an earlier stage (via `setStage(..., from, 'running')`) *before* the dispatch above runs, instead of using the row's current stage. Exists specifically so a generation already past `validation` and stuck at `deployment` (e.g. from a stale `app_dir` detected before a `scoreAppDirCandidates()` fix) can be sent back through re-scoring/re-validation cleanly — `POST /api/generations/:id/resume?from=validation` — without hand-editing Supabase. Validated against `STAGES` (`lib/stages.js`); an unrecognized value is rejected with `400` rather than silently no-op-ing. Omitting it keeps the original resume-from-current-stage behavior unchanged.
 
-**UI (`App.jsx`):** after a successful `POST /api/generate`, if the response includes a `generationId`, a `setInterval` polls `GET /api/generations/:id` every 5s, stopping once `stage_status` is `done` or `failed`. The endpoint only reports the single *current* stage — the UI reconstructs the full progress list by comparing each of the 10 hardcoded stage names' position against the current one (before → done, at → the real `stage_status`, after → pending), rather than the backend returning a full per-stage array. A **"Mark as complete"** button appears whenever `stage === 'replit_building' && stage_status === 'running'`, calling the `POST /complete` endpoint — the fallback for whenever polling can't reliably detect completion itself. The error/summary line renders whenever `error` is present at all now (not just on `failed`), since `image_generation`'s partial-failure summary can co-exist with `stage_status: 'done'` (amber instead of red for that case). Once `imageManifest` is a non-empty array, the panel shows an entry count and a show/hide toggle (same pattern as the existing "raw response" toggle) revealing each entry's `id`/`prompt`. Once `generatedImages` has any entry with a `storage_url`, the panel also shows a "Generated images: N/M" count and a thumbnail grid of everything with a URL, regardless of whether the final injection bridge call itself succeeded — the images are real and browsable either way. Once `githubRepo` is set, the panel shows a `github.com/<org>/<repo>` link. Once `validationResult` is present, the panel shows a pass/fail line (green/red) and, only when failed, a bulleted list of the specific failed checks (`name` + `detail`). Once `liveUrl` is set, the panel shows it as a prominent clickable button/link, styled distinctly from the other, more informational rows — this is meant to be the one thing a non-technical user can't miss once a generation finishes end to end.
+**UI (`client/src/hooks/useGenerationProgress.js` + `components/StageTracker.jsx`, rendered from `pages/ProjectDetail.jsx`):** the polling logic itself is unchanged from the tool's original single-file version, just extracted into a hook so more than one page could use it — `useGenerationProgress(generationId)` polls `GET /api/generations/:id` every 5s, stopping once `stage_status` is `done` on the final stage or `failed` on any stage. The endpoint only reports the single *current* stage — `stageDisplayStatus()` reconstructs the full progress list by comparing each of the 10 hardcoded stage names' position against the current one (before → done, at → the real `stage_status`, after → pending), rather than the backend returning a full per-stage array. A **"Mark as complete"** button appears whenever `stage === 'replit_building' && stage_status === 'running'`, calling the `POST /complete` endpoint — the fallback for whenever polling can't reliably detect completion itself. The error/summary line renders whenever `error` is present at all now (not just on `failed`), since `image_generation`'s partial-failure summary can co-exist with `stage_status: 'done'` (amber instead of red for that case). Once `githubRepo` is set, the panel shows a repo link. Once `validationResult` is present and failed, the panel shows a bulleted list of the specific failed checks (`name` + `detail`). Once `liveUrl` is set, `ProjectDetail` embeds it directly in an `<iframe>` as the live preview — this is meant to be the one thing a non-technical user can't miss once a generation finishes end to end. (The image-manifest/generated-images expandable debug views and the raw-response/raw-stage-data toggles from the original single-user tool were dropped in the redesign in favor of a simpler product surface — that data is still all in `GET /api/generations/:id`'s response if a debug view is ever wanted again.)
 
 ## 8. Prompt system (`server/prompts/masterPrompt.js`)
 
@@ -394,6 +449,7 @@ The short version:
 | `live_url` | `text` | `https://<slug>.b2botix.ai` — only set once `checkLive()` (§7) actually confirms the site responds, not just once the deploy provider reports success |
 | `subdomain` | `text` | `<slug>.b2botix.ai` — set alongside `live_url`, same timing |
 | `app_dir` | `text` | Set by `validate.js`'s `scoreAppDirCandidates()` (§7) as soon as detected — `''` for repo root, e.g. `"artifacts/motm-demo"` for a monorepo subdirectory. `runDeployment()` reads this to tell `vps-deploy-service` where the real Vite app actually lives inside the pushed repo |
+| `user_id` | `uuid`, references `auth.users(id)` | The owning user (§5.5) — nullable, since rows created before auth existed have no owner (assigned to one admin account via a one-time manual `update` after auth shipped, not automated in code). Indexed (`lpb_projects_user_id_idx`) |
 | `created_at` | `timestamptz`, not null | Defaults to `now()` |
 
 **`lpb_generations`** — one row per `POST /api/generate` call, success or failure:
@@ -401,6 +457,7 @@ The short version:
 |---|---|---|
 | `id` | `uuid`, primary key | `gen_random_uuid()` |
 | `project_id` | `text`, references `lpb_projects(id)` | Null if the project insert also failed |
+| `user_id` | `uuid`, references `auth.users(id)` | Denormalized here too, not just on `lpb_projects` — every `generations.js` route filters ownership with a single `.eq('user_id', ...)` on this table directly, no join needed (§5.5/§6). Same nullable/legacy-migration note as `lpb_projects.user_id` above. Indexed (`lpb_generations_user_id_idx`) |
 | `user_prompt` | `text`, not null | The raw `prompt` field |
 | `company_data` | `text` | The raw `companyData` field, null if empty |
 | `final_instruction` | `text` | The actual instruction sent to the create/update bridge call |
@@ -408,8 +465,8 @@ The short version:
 | `status` | `text`, not null, default `'pending'` | `"success"` / `"error"`, derived from `callBridgeTool()`'s `ok` |
 | `scraped_text` | `text` | Raw scrape output; null if no `websiteUrl` or the scrape failed |
 | `theme` | `text` | The raw theme select value; null for update mode |
-| `media_links` | `jsonb` | Array of `{type, url}`; null if empty |
-| `media_instruction` | `text` | The filled `MEDIA_PROMPT` text; null unless the media follow-up call ran |
+| `media_links` | `jsonb` | Array of `{type, url}` — historical column, no longer written to since the media-links removal (§6); harmless leftover data on old rows |
+| `media_instruction` | `text` | The filled `MEDIA_PROMPT` text — same historical-only status as `media_links` above |
 | `stage` | `text` | Current pipeline stage name (see §7's `STAGES` list); set by `setStage()` |
 | `stage_status` | `text` | `running` / `done` / `failed` for `stage`, above; no CHECK constraint, same as `status` |
 | `error_message` | `text` | Set alongside a `failed` `stage_status`; null otherwise |
@@ -424,6 +481,8 @@ There is **no column for the media follow-up call's own response** — only its 
 
 **How to run a schema change:** edit `supabase/schema.sql`, then paste the *whole file* into the Supabase SQL editor and run it. Every statement in that file is idempotent (`create table if not exists`, `alter table ... add column if not exists`), so re-running the entire file against a database that already has some or all of these tables/columns is always safe — you never need to hand-pick which lines are "new."
 
+**Legacy-data migration (one-time, manual, not in `schema.sql`)**: rows created before auth existed have `user_id is null`. After your own admin account exists (sign up once through the app), run once in the SQL editor: `update lpb_projects set user_id = '<your-user-id>' where user_id is null;` and the same for `lpb_generations`. Not automated — this is a one-time cleanup, not a repeatable migration step.
+
 **Storage bucket `lpb-images`** (public — holds the Gemini-generated images, §7): also provisioned by `schema.sql` (`insert into storage.buckets ... on conflict (id) do nothing` — idempotent, same as everything else in that file), or via the dashboard: Storage → New bucket → name `lpb-images` → Public bucket: on → Create. Public so the bridge's `curl` commands can fetch each image without auth.
 
 ## 10. Code style rules
@@ -437,7 +496,8 @@ There is **no column for the media follow-up call's own response** — only its 
 ## 11. Current status
 
 **Built and verified working:**
-- Full new-project pipeline: scrape → compile `COMPANY_DATA` → theme → fill `CREATE_PROMPT` → append media curl block → create call → media follow-up call. Implemented in `server/routes/generate.js`.
+- **Multi-user auth + dashboard** (§5.5/§5.6, full detail there): Supabase Auth (email/password + Google), `requireAuth` middleware verifying every `/api/*` request, `user_id` stamped/filtered across all four route files, CORS tightened to an explicit `ALLOWED_ORIGINS` allow-list. Frontend rebuilt from the original single-file form into a real multi-page product: `react-router-dom` routes (`/login`, `/` dashboard, `/new`, `/projects/:id`), `GET /api/projects` extended into the dashboard-list endpoint (each project's latest generation's stage/status/thumbnail merged in), media-links removed end-to-end (UI and backend — images are fully automated via Gemini now), "Sync from Replit" removed from the UI (kept as an admin-only backend route, §5.5). Two concurrency gaps found and fixed alongside this: a `startBuildPoll()` double-registration guard, and a per-`project_id` git-push serialization lock in `githubSync.js` (`runExclusiveForProject()`) — both verified directly against the real exported functions with scripted scenarios, not just read over. **Not yet verified**: a real Google OAuth sign-in (needs a Google Cloud OAuth client registered — a dashboard/console setup step, not code) and a real signed-in browser session driving the full dashboard → new project → live iframe flow (needs `client/.env`'s `VITE_SUPABASE_ANON_KEY` filled in and the `user_id` schema migration run first).
+- Full new-project pipeline: scrape → compile `COMPANY_DATA` → theme → fill `CREATE_PROMPT` → create call. Implemented in `server/routes/generate.js`.
 - Update-mode pipeline: implemented, deliberately simple.
 - `env.js` startup validation — confirmed to correctly detect and report missing vars, and to boot cleanly with a full set.
 - `isError: true` / HTTP-200 gotcha — handled in `callBridgeTool()`.
@@ -474,19 +534,14 @@ There is **no column for the media follow-up call's own response** — only its 
 **⚠️ Discovered via a real end-to-end test: `lpb_projects.live_url`/`subdomain` and `lpb_generations.deploy_result` were never actually applied to the real Supabase database**, despite being in `schema.sql` since the deployment/live stages were built. This silently broke more than just deployment persistence: `GET /api/generations/:id`'s `githubRepo`/`liveUrl` lookup selects `github_repo, live_url` in one query, and Supabase fails the *entire* query if even one selected column doesn't exist — so `githubRepo` was reading back `null` even when `lpb_projects.github_repo` had a perfectly valid value, because the query never actually ran. Same risk applies to `deploy.js`'s own `live_url, app_dir` lookup. **Run the ALTER TABLE statements below (which now also add `app_dir`) before relying on deployment, resume from `deployment`/`live`, or the `GET /:id` repo/live-URL display.** Worth deliberately re-pasting the whole `schema.sql` file periodically for exactly this reason — it's idempotent and safe to re-run even when unsure what's actually been applied.
 
 **Known limitations:**
-- **No authentication** on this tool's own UI/API — anyone with network access can trigger generations or updates.
-- **No file storage for user-supplied media yet** — media links must be publicly reachable URLs the bridge's `curl` calls can hit directly; there's no way to upload a file through this tool and have it hosted somewhere (the new `lpb-images` bucket above is for Gemini-generated images specifically, not user-supplied media — see the Roadmap item below about reusing it). (An earlier PDF/image text-extraction feature existed for a different, now-removed purpose — feeding extracted text/base64 into a prompt — see git history if it's ever needed again.)
-- **Media via URLs only** — no drag-and-drop upload for hero videos/images/logos.
-- **No history or preview page yet** — `GET /api/generations` (list) exists specifically to back one later, but nothing in the UI calls it yet; the only past-generation visibility today is the live per-generation progress panel right after submitting, plus the "Open app" link.
+- **No media/file upload of any kind** — media links (URL-based) were removed entirely rather than built out further; images are fully automated via Gemini (§7). If direct file upload is ever wanted, it'd be new work, not a resurrection of the old feature. (An earlier PDF/image text-extraction feature existed for a different, now-removed purpose — feeding extracted text/base64 into a prompt — see git history if it's ever needed again.)
 - **`POST /api/generations/:id/resume` re-runs `image_generation`/`image_injection` from scratch** if resuming from either of those stages — it re-generates every manifest entry, including ones that already succeeded and are sitting in `generated_images` with `status: 'uploaded'`, rather than only retrying the failed/incomplete ones. Correct, but wastes Gemini calls (not Replit credits, which is what the resume endpoint was built to avoid spending). Worth optimizing if resuming mid-image-generation turns out to be common.
-- **No "Resume" button in the UI yet** — `POST /api/generations/:id/resume` exists and is reachable directly (curl/Postman) but `App.jsx` doesn't call it; only "Mark as complete" has a button today.
+- **No "Resume" button in the UI** — `POST /api/generations/:id/resume` exists and is reachable directly (curl/Postman) but no page calls it; only "Mark as complete" has a button today.
+- **`GET /api/replit-apps`/`POST /api/replit-apps/import` are unreachable from the UI on purpose** (§5.5) — direct/admin use only, since there's no per-user ownership boundary over the one shared Replit account.
+- **No RLS** — ownership is enforced entirely in application code (§5.5); a route that forgets a `user_id` filter has no database-level backstop.
 
 ## 12. Roadmap / next steps
 
-- **Media file storage via Supabase Storage** — let users upload files directly in this tool instead of pasting URLs; the backend would upload to Supabase Storage and pass its public URL to the existing `curl`-download flow. Could reuse the `lpb-images` bucket (§9) and the upload logic already written in `lib/imagePipeline.js`, or use a separate bucket — not decided yet.
-- **Auth** — protect the UI and `/api/*` so this isn't open to anyone who can reach the server.
-- **History page** — a UI to browse `lpb_generations`/`lpb_projects` using the already-built `GET /api/generations` list endpoint, instead of only ever seeing the most recent result.
-- **Site preview** — embed/iframe the deployed site inside this tool instead of only linking out to `liveUrl`.
 - **The `ssh` deploy provider and `replit_native` export provider** — both are stubs only (§7), there so switching mechanisms is a one-line env var change; neither is built out.
 - **`vps-deploy-service` build isolation** — the standalone deploy service runs `npm install`/`npm run build` directly on the VPS host as a non-root user, with no sandboxing beyond that (see its own README's "Known security limitation" section). Containerizing that build step is the real fix if this ever needs to be hardened further, and is explicitly out of scope for now.
 - **TODO — `CREATE_PROMPT` should tell the Agent not to require runtime env vars at build/config-load time.** Real deploys failed one variable at a time — first `PORT environment variable is required but was not provided`, then (after that was defaulted) `BASE_PATH environment variable is required but was not provided`. The Agent's generated `vite.config.ts` reads multiple Replit-injected env vars at config-load time and throws on whichever is missing; Replit always sets these for the Agent's own dev environment, but this repo's `vps-deploy-service` build never does. **Stopgap in place for now**: `vps-deploy-service`'s build env defaults a fixed set of the common ones (`PORT`, `BASE_PATH`, `VITE_BASE_PATH`, `NODE_ENV`, `HOST` — see §7/`vps-deploy-service/README.md`), but this is necessarily incomplete — it can only cover vars already seen failing in practice, not predict every one a generated config might read. If a future build throws for a var not in that list, the improved command-error capture (§7) surfaces the exact missing-var name directly in `deploy_result.detail`/`error_message`, so it can be added to the defaults immediately rather than requiring a repro round trip. **The real fix belongs in `CREATE_PROMPT` itself, not more defaults**: instruct the Agent to never hard-require an env var it can't guarantee exists outside Replit's own runtime, and to default `PORT`/`BASE_PATH`/etc. gracefully in the generated config instead of throwing. A related symptom of the same underlying mismatch: a real build succeeded but 404'd everywhere, because the Agent's `vite.config.ts` set `build.outDir` to `dist/public` (Replit's full-stack template default — its own server serves static assets from there) instead of a plain `dist/` with `index.html` at the root, and Caddy's root was pointed at `dist/` itself. `CREATE_PROMPT` should also prefer the Agent output a plain static Vite build (`index.html` at the outDir root) rather than the full-stack-template shape, since this deploy pipeline only ever serves static files, never runs a Node server alongside it. **The deploy service handles both shapes regardless** (`detectServeDir()` in `vps-deploy-service/distSnapshot.js` — see §7/`vps-deploy-service/README.md`), so this isn't a correctness bug today, just an unnecessary extra hop. **Flagged only, not implemented** — `CREATE_PROMPT` is edited deliberately and separately, see §8.

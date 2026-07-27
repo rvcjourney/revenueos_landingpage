@@ -2,15 +2,31 @@
 
 Base URL in dev: `http://localhost:3001` (proxied through Vite at `/api/*`).
 
+**Every route below requires `Authorization: Bearer <supabase-access-token>`** — verified via `requireAuth` (`server/lib/auth.js`, see `CLAUDE.md` §5.5), mounted ahead of every route. Missing/invalid/expired token → `401 { "error": "missing bearer token" }` or `401 { "error": "invalid or expired token" }`. Every route below is additionally scoped to the caller's own data (`user_id`) — an id belonging to another user behaves exactly like a nonexistent one (`404`), never a `403` that would confirm it exists.
+
 ## `GET /api/projects`
-List all projects, newest first.
+The dashboard-list endpoint: the caller's own projects, newest first, each with its latest generation's stage/status/thumbnail merged in.
 
 **Response `200`**
 ```json
 [
-  { "id": "acme-corp-x7f2", "repl_id": "abc123", "company_name": "Acme Corp", "created_at": "2026-01-01T00:00:00Z" }
+  {
+    "id": "acme-corp-x7f2",
+    "repl_id": "abc123",
+    "company_name": "Acme Corp",
+    "created_at": "2026-01-01T00:00:00Z",
+    "github_repo": "motm-websites/client-acme-corp-x7f2",
+    "live_url": "https://acme-corp-x7f2.b2botix.ai",
+    "app_dir": "",
+    "user_id": "…",
+    "stage": "live",
+    "stageStatus": "done",
+    "thumbnailUrl": "https://xyz.supabase.co/storage/v1/object/public/lpb-images/…/hero-poster.webp",
+    "latestGenerationId": "…"
+  }
 ]
 ```
+`stage`/`stageStatus`/`thumbnailUrl`/`latestGenerationId` are `null` for a project with no generations yet. `thumbnailUrl` is derived from the latest generation's `generated_images`/`image_manifest` (the manifest entry whose `section` is `"hero"`) — `null` if none has uploaded yet, in which case the UI shows a placeholder instead.
 
 ## `POST /api/generate`
 `multipart/form-data` body:
@@ -24,43 +40,43 @@ List all projects, newest first.
 | `companyName` | string | if `mode=new` | used to build the project id and fills `{{COMPANY}}` in `CREATE_PROMPT` |
 | `websiteUrl` | string | no, new mode only | if set, the backend scrapes it server-side for context (see `docs/PROMPTS.md`) |
 | `theme` | string | no, new mode only | `"dark"`, `"warm"`, `"light"`, or anything else/omitted → treated as "default" (match the scraped site) |
-| `mediaLinks` | string | no, new mode only | JSON-encoded array of `{"type": "video"\|"image"\|"logo", "url": string}`; entries with an empty `url` are dropped server-side |
-| `files` | file[] | no | accepted by the `multer` middleware (still needed to parse the other fields as `multipart/form-data`) but never read — there is no file-upload UI and no server-side extraction code anymore |
+| `files` | file[] | no | accepted by the `multer` middleware (still needed to parse the other fields as `multipart/form-data`) but never read — there is no file-upload UI and no server-side extraction code |
+
+For `mode="update"`, `projectId` must belong to the caller (`user_id` match) — otherwise `404`, same as a nonexistent id. There is no `mediaLinks` field — media links were removed end-to-end (UI and backend) once the Gemini image pipeline made manual media URLs unnecessary (`CLAUDE.md` §6/§7).
 
 **Response `200`**
 ```json
 {
   "status": "success",
-  "project": { "id": "acme-corp-x7f2", "repl_id": "abc123", "company_name": "Acme Corp", "created_at": "..." },
+  "project": { "id": "acme-corp-x7f2", "repl_id": "abc123", "company_name": "Acme Corp", "created_at": "...", "user_id": "..." },
   "generationId": "b3e1...-uuid",
   "bridgeResponse": { "...": "raw response from the create/update bridge call, shape not guaranteed" },
-  "mediaBridgeResponse": { "...": "raw response from the media follow-up call — only present when media links were supplied and the create call succeeded" },
-  "warnings": ["Website scrape failed: HTTP 404", "Media wiring step failed — the app was created but media may not be attached."],
+  "warnings": ["Website scrape failed: HTTP 404"],
   "supabaseError": "lpb_projects insert: <message> (only present if a Supabase write failed)"
 }
 ```
 
 `generationId` is the `lpb_generations` row's id — pass it to `GET /api/generations/:id` to poll pipeline-stage progress (see below and `CLAUDE.md` §7). It can be `null` if the initial `lpb_generations` insert itself failed (a `supabaseError` will be present in that case too) — the UI should skip polling when it's null. This response returns as soon as the create/update bridge call and the row update finish; the actual Replit build keeps running in the background and is tracked separately via the stage-progress endpoints, not by this response.
 
-`status` is `"success"` or `"error"` depending on whether the **create/update** bridge call succeeded — independent of `supabaseError`, `warnings`, and (for new projects with media) the media follow-up call's own result. "Succeeded" means HTTP 2xx **and** the JSON body doesn't have `"isError": true`. `bridgeResponse` and `mediaBridgeResponse` are always the raw JSON (or `{ raw: "<text>" }` if the bridge didn't return JSON, or `{ error: "<message>" }` if the request itself failed) — the UI should not assume a fixed shape beyond that. If the bridge call for a new project succeeds but the `lpb_projects` insert fails, `project` is still populated (id, repl_id, company_name) from the bridge result and the client-generated id — it just wasn't persisted — so the replId is never lost from the response even when the DB write fails. `warnings` is only present when non-empty — currently populated by a failed website scrape or a failed media follow-up call; neither of those fails the request itself.
+`status` is `"success"` or `"error"` depending on whether the **create/update** bridge call succeeded — independent of `supabaseError`/`warnings`. "Succeeded" means HTTP 2xx **and** the JSON body doesn't have `"isError": true`. `bridgeResponse` is always the raw JSON (or `{ raw: "<text>" }` if the bridge didn't return JSON, or `{ error: "<message>" }` if the request itself failed) — the UI should not assume a fixed shape beyond that. If the bridge call for a new project succeeds but the `lpb_projects` insert fails, `project` is still populated (id, repl_id, company_name) from the bridge result and the client-generated id — it just wasn't persisted — so the replId is never lost from the response even when the DB write fails. `warnings` is only present when non-empty — currently populated by a failed website scrape; that never fails the request itself.
 
-**New-project instruction pipeline** (see `docs/PROMPTS.md` for the full detail): scrape `websiteUrl` if given → Claude compiles `prompt` + `companyData` + scraped text into a `COMPANY_DATA` block → `theme` maps to a `USER_PREFERENCES` instruction → both get filled into `CREATE_PROMPT` (along with `companyName` as `{{COMPANY}}`) → if `mediaLinks` is non-empty, a `curl` download block is appended → that whole text is sent as `create_app_from_prompt`'s `appDescription`. If that succeeds and there are media links, a second call to `update_app_using_prompt` (same `replId`, `changeDescription: MEDIA_PROMPT`) wires them into the generated site.
+**New-project instruction pipeline** (see `docs/PROMPTS.md` for the full detail): scrape `websiteUrl` if given → Claude compiles `prompt` + `companyData` + scraped text into a `COMPANY_DATA` block → `theme` maps to a `USER_PREFERENCES` instruction → both get filled into `CREATE_PROMPT` (along with `companyName` as `{{COMPANY}}`) → that whole text is sent as `create_app_from_prompt`'s `appDescription`.
 
-For `mode="update"`, the backend calls `update_app_using_prompt` with `{ replId, changeDescription }`, where `changeDescription` is Claude's instruction from a plain `prompt` + `companyData` prompt (no scraping, theme, or media involved).
+For `mode="update"`, the backend calls `update_app_using_prompt` with `{ replId, changeDescription }`, where `changeDescription` is Claude's instruction from a plain `prompt` + `companyData` prompt (no scraping or theme involved).
 
 **Error responses**
 - `400` — missing `prompt`, or missing `projectId` when `mode=update`
-- `404` — `projectId` not found (update mode)
+- `404` — `projectId` not found, or belongs to another user (update mode)
 - `502` — the Anthropic API call failed
 
 Note that a `200` response with `status: "error"` is also possible and common — that means the Anthropic call succeeded but the bridge call didn't (see the `isError`/HTTP-200 gotcha in `CLAUDE.md` §5). If `bridge_response`/`bridgeResponse` looks like a raw connection error rather than a real bridge payload, see the troubleshooting steps in `CLAUDE.md` §5 (check the bridge's `/api/health`, then `systemctl status replit-mcp-bridge` and `journalctl -u replit-mcp-bridge -f` on the VPS).
 
-Every call (success or failure past the Anthropic step) is logged to the `lpb_generations` table with the final instruction sent to Claude and the raw bridge response, plus (new-project mode) the scraped text, theme, media links, and the media follow-up instruction if one was sent. If a Supabase insert fails, the response includes a `supabaseError` field (string) alongside the fields above — the UI should surface it rather than hide it.
+Every call (success or failure past the Anthropic step) is logged to the `lpb_generations` table with the final instruction sent to Claude and the raw bridge response, plus (new-project mode) the scraped text and theme. If a Supabase insert fails, the response includes a `supabaseError` field (string) alongside the fields above — the UI should surface it rather than hide it.
 
 Note: for new projects, the bridge's `create_app_from_prompt` call also receives `userSpecifiedAppName` (the `companyName` field) so the Replit app gets a readable title.
 
 ## `GET /api/replit-apps`
-Calls the bridge's `list_apps` tool and returns whatever it reports — used by the "Sync from Replit" button in update mode to find apps that exist on Replit but aren't (or no longer are) in `lpb_projects`.
+**Not called from the redesigned UI** (`CLAUDE.md` §5.5) — kept reachable for direct/admin use only, since there's no per-user ownership boundary over the one shared Replit account. Calls the bridge's `list_apps` tool and returns whatever it reports — a recovery tool for apps that exist on Replit but aren't (or no longer are) in `lpb_projects`.
 
 **Query params:** `query` (string, optional — forwarded to the bridge as a search filter), `limit` (number, optional).
 

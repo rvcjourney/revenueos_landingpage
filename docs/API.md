@@ -114,11 +114,12 @@ The single-row progress snapshot the UI polls every 5s after a `POST /api/genera
   ],
   "generatedImages": [
     { "id": "hero-poster", "path": "public/images/hero-poster.webp", "storage_url": "https://xyz.supabase.co/storage/v1/object/public/lpb-images/<generationId>/hero-poster.webp", "status": "uploaded" },
-    { "id": "service-1", "path": "public/images/service-1.webp", "storage_url": null, "status": "failed" }
+    { "id": "service-1", "path": "public/images/service-1.webp", "storage_url": null, "status": "failed", "error": "429 RESOURCE_EXHAUSTED: quota exceeded for generate_content_free_tier_requests" }
   ],
   "githubRepo": "motm-websites/client-acme-corp-x7f2",
   "validationResult": {
     "passed": false,
+    "appDir": "artifacts/acme-corp",
     "checks": [
       { "name": "commit_confirmed", "pass": true },
       { "name": "required_files", "pass": false, "detail": "missing: vite.config.*" },
@@ -126,22 +127,44 @@ The single-row progress snapshot the UI polls every 5s after a `POST /api/genera
       { "name": "no_leaked_secrets", "pass": true }
     ]
   },
-  "liveUrl": "https://acme-corp-x7f2.b2botix.ai"
+  "liveUrl": "https://acme-corp-x7f2.b2botix.ai",
+  "projectId": "acme-corp-x7f2",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "updatedAt": "2026-01-01T00:05:00Z",
+  "bridgeResponse": { "...": "the raw stored bridge_response for this row, shape not guaranteed — see CLAUDE.md §5" },
+  "deployResult": { "provider": "vps_service", "ok": true, "liveUrl": "https://acme-corp-x7f2.b2botix.ai" }
 }
 ```
-`stage` is one of the 10 names in `server/lib/stages.js`'s `STAGES` list — every stage is implemented as of this pass. `stage_status` is `running` / `done` / `failed`. `error` is the stored `error_message` — normally only non-null when `stage_status` is `failed`, **except for `image_generation`**, which can be `done` with a non-null `error` holding a partial-failure summary like the example above (one bad image doesn't fail that stage, but the summary is still surfaced without needing to inspect `generatedImages`). `replId`/`replUrl` are pulled from the row's stored `bridge_response.structuredContent`, not separate columns.
+`stage` is one of the 10 names in `server/lib/stages.js`'s `STAGES` list — every stage is implemented as of this pass. `stage_status` is `running` / `done` / `failed`. `error` is the stored `error_message` — normally only non-null when `stage_status` is `failed`, **except for `image_generation`**, which can be `done` with a non-null `error` holding a partial-failure summary like the example above (one bad image doesn't fail that stage, but the summary is still surfaced without needing to inspect `generatedImages`). `replId`/`replUrl` are pulled from the row's stored `bridge_response`, not separate columns — via `getStructuredContent()` (`server/lib/mcpBridge.js`), **not** a direct `.structuredContent` read, since the bridge inconsistently wraps that field under an extra `.result` level depending on the call (confirmed from real production data — this caused a real stall where `replId` silently resolved to `null`; see `CLAUDE.md` §5/§7).
 
 `imageManifest` is the row's `image_manifest` column — `null` until the `image_manifest` stage completes (see `docs/PROMPTS.md` for the full entry contract).
 
-`generatedImages` is the row's `generated_images` column — `null` until `image_generation` starts, then an array with one entry per manifest entry, updated incrementally as generation/upload progresses. `status` per entry: `failed` (Gemini generation failed after its retry), `generated` (made + optimized, not yet uploaded — a brief transient state), `uploaded` (has a real `storage_url`), or `upload_failed` (generated fine, but the Supabase Storage upload failed).
+`generatedImages` is the row's `generated_images` column — `null` until `image_generation` starts, then an array with one entry per manifest entry, updated incrementally as generation/upload progresses. `status` per entry: `failed` (Gemini generation failed after its retry), `generated` (made + optimized, not yet uploaded — a brief transient state), `uploaded` (has a real `storage_url`), or `upload_failed` (generated fine, but the Supabase Storage upload failed). `failed` entries also carry an `error` field — the real, unwrapped Gemini error message (see `CLAUDE.md` §11 for a confirmed real cause: a `429`/`limit: 0` free-tier quota block, not a code bug).
 
 `githubRepo`/`liveUrl` aren't columns on `lpb_generations` at all — both come from one on-demand lookup against `lpb_projects` for this row's `project_id`. `githubRepo` is `null` until `github_sync` has completed successfully at least once for that project; once set, it's `"<org>/<repo>"` — build a link as `https://github.com/<githubRepo>`. `liveUrl` is `null` until the `live` stage reaches `done` — note that's a stricter condition than the `deployment` stage merely succeeding: `deployment` can be `done` while `live` is `failed`, if the deploy provider reported success but the site didn't actually respond when checked (see `CLAUDE.md` §7's `checkLive()`). `liveUrl` only gets set once that check passes.
 
-`validationResult` is the row's `validation_result` column — `null` until the `validation` stage runs, which only happens after a confirmed `github_sync`. `passed` is `true` only if every entry in `checks` has `pass: true`; a failed check carries a `detail` string explaining what's wrong, a passed one omits it. `checks` always has exactly 4 entries in this order: `commit_confirmed`, `required_files`, `build_script`, `no_leaked_secrets`.
+`validationResult` is the row's `validation_result` column — `null` until the `validation` stage runs, which only happens after a confirmed `github_sync`. `passed` is `true` only if every entry in `checks` has `pass: true`; a failed check carries a `detail` string explaining what's wrong, a passed one omits it. `checks` always has exactly 4 entries in this order: `commit_confirmed`, `required_files`, `build_script`, `no_leaked_secrets`. `appDir` is the subdirectory within the repo where `required_files`/`build_script` actually looked (`""` for repo root) — the Agent pushes its entire pnpm monorepo workspace, not just the site, so this is rarely `""` in practice; `null` only if no `vite.config.*` could be found anywhere in the repo. Also persisted to `lpb_projects.app_dir` so `deployment` (and a resumed `deployment`/`validation`) reuse the same detected directory. See `CLAUDE.md` §7 for the detection algorithm.
+
+`projectId`/`createdAt`/`updatedAt`/`bridgeResponse`/`deployResult` are the row's `project_id`/`created_at`/`updated_at`/`bridge_response`/`deploy_result` columns, returned as-is (the last two raw, not reshaped) — added to back the UI's elapsed-time display and its "Show raw stage data" debug toggle. `deployResult` is `{ provider, ok, liveUrl?, detail? }`, `null` until the `deployment` stage runs.
 
 **Response `404`** — no generation with that id.
 
 ## `POST /api/generations/:id/complete`
-Manual fallback for when the background build-completion poller can't reliably detect completion itself (see `CLAUDE.md` §7) — the UI's "Mark as complete" button. Cancels any in-progress poll for this generation, marks its `replit_building` stage `done`, and — if a `replId` can be found for this row — kicks off the same chain the automatic poller would have: image-manifest retrieval, then Gemini image generation, then Supabase Storage upload + injection (fire-and-forget; this response doesn't wait on any of it, since the full chain can take anywhere from 30s to several minutes depending on how many images are in the manifest).
+Manual fallback for when the background build-completion poller can't reliably detect completion itself (see `CLAUDE.md` §7) — the UI's "Mark as complete" button. Cancels any in-progress poll for this generation, then calls `completeBuildAndContinue()` — the same function the poller's own `DONE` detection calls — which marks `replit_building` `done` and kicks off the same chain the automatic path would have: image-manifest retrieval, then Gemini image generation, Supabase Storage upload + injection, GitHub sync, validation, and deployment (fire-and-forget; this response doesn't wait on any of it, since the full chain can take anywhere from 30s to several minutes).
+
+**If a `replId` can't be found for this row**, the row is marked `replit_building`/`failed` with a clear message instead of the route silently doing nothing — a past version of this route did nothing in that case, which read as an indefinite stall with no indication why.
 
 **Response `200`**: `{ "ok": true }`. Always succeeds, even if the id doesn't correspond to a real row (the underlying update just silently affects zero rows).
+
+## `POST /api/generations/:id/resume`
+Re-triggers the pipeline continuation from whatever stage a generation is *currently* stuck on, without regenerating from scratch (regenerating re-spends Replit Agent credits). Looks at the row's `stage` and re-runs the same function every other path already uses for that stage — see `CLAUDE.md` §7 for the full per-stage dispatch table.
+
+**Query param `from`** (optional) — rewinds the row to an earlier stage before dispatching, instead of resuming from wherever it currently sits. E.g. `POST /api/generations/:id/resume?from=validation` on a generation already past `validation` and stuck at `deployment` sends it back through `validation`'s app-directory re-scoring (`scoreAppDirCandidates()`, §7) cleanly, without hand-editing Supabase. Must be one of the `STAGES` names (`lib/stages.js`) or the request is rejected with `400`. Omit it (default) for unchanged behavior — resume from the row's current stage.
+
+**Response `200`**: `{ "ok": true, "resumedFrom": "<stage>" }` — `resumedFrom` reflects `from` when given, not necessarily the row's stage at request time (fire-and-forget, same reasoning as `/complete`).
+
+**Error responses**
+- `404` — no generation with that id.
+- `400` — `{ "error": "..." }` for any of: an unrecognized `?from=` value; the (possibly rewound) stage is `scraping`/`prompt_compilation` (no Replit build exists yet to resume — those run inline in `POST /api/generate`, before any bridge call); no `replId` can be found; or a stage-specific prerequisite is missing (e.g. resuming `validation` without a stored `github_repo`/`last_pushed_commit`, or resuming `image_generation`/`image_injection` without a stored `image_manifest`).
+
+Resuming `image_generation`/`image_injection` re-runs the **entire** stored manifest, including entries that already succeeded — correct, but not the cheapest possible resume for that specific case (see `CLAUDE.md` §11's known limitations).

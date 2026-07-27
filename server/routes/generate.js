@@ -7,7 +7,7 @@ import { callBridgeTool, findReplId } from '../lib/mcpBridge.js';
 import { makeProjectId } from '../lib/slug.js';
 import { setStage } from '../lib/stages.js';
 import { startBuildPoll } from '../lib/buildPoller.js';
-import { fill, CREATE_PROMPT, MEDIA_PROMPT } from '../prompts/masterPrompt.js';
+import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -84,22 +84,6 @@ function buildUserPreferences(theme) {
   return THEME_INSTRUCTIONS[theme] || THEME_INSTRUCTIONS.default;
 }
 
-function buildMediaDownloadInstructions(mediaLinks) {
-  if (!mediaLinks.length) return '';
-  let videoIdx = 0;
-  let imageIdx = 0;
-  let logoIdx = 0;
-  const lines = mediaLinks.map((m) => {
-    const ext = (m.url.match(/\.(\w{2,5})(?:\?|#|$)/)?.[1] || (m.type === 'video' ? 'mp4' : 'png')).toLowerCase();
-    let dest;
-    if (m.type === 'video') dest = `public/hero-${++videoIdx}.${ext}`;
-    else if (m.type === 'logo') dest = `public/logos/logo-${++logoIdx}.${ext}`;
-    else dest = `public/images/image-${++imageIdx}.${ext}`;
-    return `curl -L "${m.url}" -o ${dest}`;
-  });
-  return `\n\nBefore building, download these files into the project using curl:\n${lines.join('\n')}`;
-}
-
 function buildUpdateInstructionPrompt({ prompt, companyData }) {
   return `You are updating an existing landing page.
 
@@ -116,13 +100,6 @@ router.post('/', upload.array('files'), async (req, res) => {
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {
     return res.status(400).json({ error: 'projectId is required for update mode' });
-  }
-
-  let mediaLinks = [];
-  try {
-    mediaLinks = JSON.parse(req.body.mediaLinks || '[]').filter((m) => m?.url);
-  } catch {
-    mediaLinks = [];
   }
 
   let existingProject = null;
@@ -173,7 +150,6 @@ router.post('/', upload.array('files'), async (req, res) => {
 
   const warnings = [];
   let scrapedText = '';
-  let mediaInstruction = null;
   let instruction;
 
   try {
@@ -197,12 +173,11 @@ router.post('/', upload.array('files'), async (req, res) => {
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText })
       );
       const userPreferences = buildUserPreferences(theme);
-      instruction =
-        fill(CREATE_PROMPT, {
-          COMPANY: companyName || 'the company',
-          COMPANY_DATA: companyDataBlock,
-          USER_PREFERENCES: userPreferences,
-        }) + buildMediaDownloadInstructions(mediaLinks);
+      instruction = fill(CREATE_PROMPT, {
+        COMPANY: companyName || 'the company',
+        COMPANY_DATA: companyDataBlock,
+        USER_PREFERENCES: userPreferences,
+      });
       await setStage(generationId, 'prompt_compilation', 'done');
     }
   } catch (err) {
@@ -244,23 +219,6 @@ router.post('/', upload.array('files'), async (req, res) => {
     }
   }
 
-  // Media follow-up: only for a successful new-project create, and only when
-  // the user supplied media links. Its failure is a warning, not a hard
-  // error — the app itself was already created successfully. Not part of
-  // stage tracking (see CLAUDE.md §7) — it'll be superseded by the real
-  // image pipeline (image_generation/image_injection) soon.
-  let mediaBridgeResult = null;
-  if (mode !== 'update' && bridgeResult.ok && mediaLinks.length) {
-    mediaInstruction = fill(MEDIA_PROMPT, {});
-    mediaBridgeResult = await callBridgeTool('update_app_using_prompt', {
-      replId,
-      changeDescription: mediaInstruction,
-    });
-    if (!mediaBridgeResult.ok) {
-      warnings.push('Media wiring step failed — the app was created but media may not be attached.');
-    }
-  }
-
   if (generationId) {
     const { error: generationError } = await supabase
       .from('lpb_generations')
@@ -271,8 +229,6 @@ router.post('/', upload.array('files'), async (req, res) => {
         status,
         scraped_text: scrapedText || null,
         theme: mode === 'update' ? null : theme || null,
-        media_links: mediaLinks.length ? mediaLinks : null,
-        media_instruction: mediaInstruction,
       })
       .eq('id', generationId);
     if (generationError) {
@@ -295,7 +251,6 @@ router.post('/', upload.array('files'), async (req, res) => {
     project,
     generationId,
     bridgeResponse: bridgeResult.data,
-    ...(mediaBridgeResult && { mediaBridgeResponse: mediaBridgeResult.data }),
     ...(warnings.length && { warnings }),
     ...(supabaseErrors.length && { supabaseError: supabaseErrors.join('; ') }),
   });

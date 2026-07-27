@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { buildSiteConfig } from './caddyConfig.js';
-import { pathExists, fileExists, withDistSnapshot, withRescuedDist } from './distSnapshot.js';
+import { pathExists, fileExists, detectServeDir, withDistSnapshot, withRescuedDist } from './distSnapshot.js';
 import { writeSiteConfigAndReload as writeSiteConfigAndReloadImpl, reloadCaddy as reloadCaddyImpl } from './caddyReload.js';
 
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
@@ -81,6 +81,7 @@ async function detectPackageManager(siteDir) {
   }
   return 'npm';
 }
+
 
 // A real failure once stored as nothing but "Command failed" in the DB —
 // stderr was empty (the actual diagnostic had gone to stdout instead, as
@@ -200,7 +201,10 @@ async function cloneOrPull(slug, repo, siteDir, distDir, distPrevDir) {
 // pnpm-workspace.yaml/the lockfile and fails outright — while the build
 // itself is still scoped to buildDir so `dist/` lands in the right place.
 // Plain npm has no such workspace-root requirement, so it keeps installing
-// and building directly in buildDir, unchanged from before.
+// and building directly in buildDir, unchanged from before. Returns the
+// directory that actually contains index.html (distDir itself, or a
+// detected subdirectory like distDir/public) — see detectServeDir() — for
+// the caller to point Caddy's root at.
 async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
   const pm = await detectPackageManager(siteDir);
   const isWorkspace = pm !== 'npm';
@@ -267,6 +271,12 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
     cleanupDirs.add(npmCacheDir);
   }
 
+  // Assigned inside the withDistSnapshot callback below; withDistSnapshot
+  // itself doesn't propagate attempt()'s return value, so this closure
+  // variable is how buildSite hands the detected serve directory back to
+  // its caller (which needs it to point Caddy's root at the right place).
+  let serveDir;
+
   await withDistSnapshot((message) => log(slug, message), distDir, distPrevDir, async () => {
     log(slug, `${pm} install starting (${isWorkspace ? 'workspace root' : 'app dir'}: ${rootDir})`);
     await run(pm, installArgs, { cwd: rootDir, env });
@@ -275,6 +285,14 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
     await run(pm, ['run', 'build'], { cwd: buildDir, env });
     log(slug, `${pm} build done`);
     if (!(await pathExists(distDir))) throw new Error('build did not produce a dist/ directory');
+
+    // Vite's default puts index.html at the outDir root, but some configs
+    // (e.g. Replit's full-stack template, which sets build.outDir to
+    // dist/public) nest it a level deeper — detect where it actually landed
+    // rather than assuming dist/ itself is what Caddy should serve.
+    serveDir = await detectServeDir(distDir);
+    if (!serveDir) throw new Error(`build produced ${distDir} but no index.html was found anywhere under it`);
+    log(slug, `serving from ${serveDir}${serveDir === distDir ? ' (dist root)' : ''}`);
 
     // Only dist/ is ever served — node_modules and the package-manager
     // cache/store have no reason to persist between deploys, and across
@@ -287,6 +305,8 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
     }
     log(slug, 'node_modules and package-manager cache/store removed post-build');
   });
+
+  return serveDir;
 }
 
 function caddySnippetPath(slug) {
@@ -419,11 +439,11 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     await cloneOrPull(slug, repo, siteDir, distDir, distPrevDir);
     log(slug, 'clone/pull done');
 
-    await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
+    const serveDir = await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
     log(slug, 'writing caddy config and reloading');
-    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir }));
+    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir }));
     log(slug, `deploy succeeded, live at https://${subdomain}`);
 
     res.json({ ok: true, liveUrl: `https://${subdomain}` });

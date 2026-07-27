@@ -77,12 +77,12 @@ Do this before onboarding volume gets anywhere near the ~50/week HTTP-01 ceiling
 ├── server.js
 ├── caddyConfig.js              # the TLS seam — see above
 ├── caddyReload.js              # writing a per-site snippet + reloading Caddy, with restore-on-failure — see "Atomic config commits" below
-├── distSnapshot.js             # dist/dist.prev snapshot, restore-on-build-failure, and crash-recovery helpers — see "Rollback" and "Idempotent deploys" below
+├── distSnapshot.js             # dist/dist.prev snapshot, restore-on-build-failure, crash-recovery helpers, and detectServeDir() — see "Rollback", "Idempotent deploys", and "Package manager detection" below
 ├── .env                        # real credentials, not committed — see below
 └── vps-deploy-service.service  # copy to /etc/systemd/system/
 
 /var/www/sites/<slug>/          # each generated site's full repo, cloned here (git operations always target this level)
-├── dist/                       # what Caddy actually serves — directly here for a simple repo, or nested at <appDir>/dist for a monorepo (see the API section's `appDir`)
+├── dist/                       # the raw build output — directly here for a simple repo, or nested at <appDir>/dist for a monorepo (see the API section's `appDir`). Caddy actually serves whichever directory detectServeDir() finds index.html in: dist/ itself, or dist/public/ for Replit's full-stack template default — see "Package manager detection" below
 └── dist.prev/                  # snapshot of the last build before the most recent one, same location as dist/ — see "Rollback" below
 
 /etc/caddy/
@@ -172,6 +172,14 @@ Three things a single-VPS deploy service hits well before "hundreds of client si
 Command failures (from any package manager, or `git`) capture **both** stdout and stderr (`formatCommandError()`), not stderr alone — a real failure once surfaced as nothing but a bare "Command failed" in the DB because the actual diagnostic (pnpm's `ERR_PNPM_IGNORED_BUILDS` detail) had gone to stdout, which the old wrapper never looked at. Capped at 4000 characters, keeping the *end* of the combined output (where the actual error/summary usually is for these tools, not the start).
 
 **A fixed set of Replit-injected env vars are always defaulted in the build env, for every package manager**: `PORT=5000`, `BASE_PATH=/`, `VITE_BASE_PATH=/`, `NODE_ENV=production`, `HOST=0.0.0.0`. The Agent's generated `vite.config.ts` reads several of these at config-load time and throws if any is absent — Replit's own runtime always sets them, this VPS build never did (real builds failed on `PORT` first, then `BASE_PATH`, one at a time). This is a static `vite build`, not `vite serve` — the actual values are irrelevant to the output, they only need to exist so the config doesn't throw. Defaults, not forces (`process.env` is spread *after* these, so a legitimately-set value on the host still wins) — and necessarily an incomplete list, since it can only cover vars already seen failing in practice. If a build throws for one not covered here, the improved error capture above surfaces the exact missing-var name in `deploy_result.detail`, so it's a one-line addition here rather than a guessing game. The real, durable fix is `CREATE_PROMPT` itself not hard-requiring these (see the main repo's `CLAUDE.md` §12 TODO) — this list is a stopgap for sites already generated before that's addressed.
+
+## Serve directory detection
+
+Caddy's root is **not** always `dist/` itself — `detectServeDir()` (`distSnapshot.js`, exported alongside `pathExists`/`fileExists` for the same testability reason, see below) finds wherever `index.html` actually landed inside the raw build output, after `buildSite()` finishes. This exists because a real deploy built successfully (`dist/` was produced) but 404'd everywhere: the Agent's `vite.config.ts` had `build.outDir` set to `dist/public` — Replit's full-stack project template default, since its own server serves static assets from there — leaving `dist/` itself with only a `public/` subfolder and no `index.html`, while Caddy's root was still pointed at plain `dist/`.
+
+Checked in order: `dist/public/index.html` first (the specific case above), then `dist/index.html` (Vite's plain default), then a bounded breadth-first scan under `dist/` for the shallowest `index.html` anywhere else — deliberately not hardcoded to the name `public`, since some other, not-yet-seen build config could nest it under a different subdirectory entirely. If no `index.html` is found anywhere, the build fails loudly with a clear message rather than pointing Caddy at a directory that would just 404. `buildSite()` returns the detected directory; the caller passes it (not the raw `dist/`) to `buildSiteConfig()`. `/rollback` needs no equivalent logic — it swaps the *entire* `dist/`/`dist.prev/` tree (including whichever subfolder shape it has) back in and reuses the existing Caddy config as-is, which stays valid since the restored snapshot has the same shape the config was originally written for.
+
+Five scenarios (plain `dist/` root, Replit's `dist/public/`, a generic non-`public` nested case, no `index.html` anywhere, and both `dist/index.html` and `dist/public/index.html` existing at once) are unit-verified directly against `detectServeDir()` — see the main repo's development history for the test script; not checked into this repo, consistent with `distSnapshot.js`'s other tests.
 
 ## Install and run under systemd
 

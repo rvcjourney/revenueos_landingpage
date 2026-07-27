@@ -18,6 +18,49 @@ export async function fileExists(p) {
     .catch(() => false);
 }
 
+// Bounded breadth-first search for the shallowest index.html under `root` —
+// BFS naturally checks every depth-N directory before any depth-(N+1) one,
+// so the first match found is the shallowest by construction. Capped on both
+// depth and total entries scanned so a build output with an unusually large
+// tree can't turn this into an unbounded filesystem walk.
+export async function findIndexHtmlDir(root, maxDepth = 3, maxEntries = 5000) {
+  const queue = [{ dir: root, depth: 0 }];
+  let scanned = 0;
+  while (queue.length) {
+    const { dir, depth } = queue.shift();
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    scanned += entries.length;
+    if (entries.some((e) => e.isFile() && e.name === 'index.html')) return dir;
+    if (scanned > maxEntries) break;
+    if (depth < maxDepth) {
+      for (const e of entries) {
+        if (e.isDirectory()) queue.push({ dir: path.join(dir, e.name), depth: depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+// Vite's default output is index.html directly at the outDir root, but
+// Replit's full-stack project template sets build.outDir/the client build
+// to `dist/public` (its own server serves static assets from there) — a
+// real deploy produced a dist/ with only a public/ subfolder and no
+// index.html at the root, and Caddy's root was pointed at dist/ itself,
+// 404ing on everything. Checks the two known shapes first (dist/public/,
+// then dist/ root), then falls back to a generic bounded scan so this isn't
+// hardcoded to the specific name "public" — some other, not-yet-seen build
+// config could nest it under any other subdirectory name.
+export async function detectServeDir(distDir) {
+  if (await fileExists(path.join(distDir, 'public', 'index.html'))) return path.join(distDir, 'public');
+  if (await fileExists(path.join(distDir, 'index.html'))) return distDir;
+  return findIndexHtmlDir(distDir);
+}
+
 // If distDir or distPrevDir exist, moves them out of siteDir, runs action(),
 // then moves them back — regardless of whether action() succeeded or threw.
 // Used when recovering from an unhealthy/missing clone: a full re-clone of

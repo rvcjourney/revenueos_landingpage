@@ -2,6 +2,7 @@
 // server.js has app.listen() as an import-time side effect, so it can't be
 // imported directly by a test script. This module has no side effects.
 import fs from 'node:fs/promises';
+import path from 'node:path';
 
 export async function pathExists(p) {
   return fs
@@ -25,7 +26,11 @@ export async function fileExists(p) {
 // credentials, network error — exactly the case this exists to survive)
 // must not strand dist/dist.prev outside siteDir either, leaving the live
 // site with nothing. action() may not leave siteDir itself in place if it
-// throws partway, so siteDir is recreated before renaming back into it.
+// throws partway, so distDir/distPrevDir's own parent directories are
+// recreated before renaming back into them — not just siteDir itself, since
+// a monorepo's app dir (e.g. `<siteDir>/artifacts/<slug>/dist`) can be
+// nested several levels below siteDir, and a failed re-clone leaves none of
+// that intermediate structure in place either.
 export async function withRescuedDist(siteDir, distDir, distPrevDir, action) {
   const rescueDist = `${siteDir}.rescue-dist`;
   const rescueDistPrev = `${siteDir}.rescue-dist-prev`;
@@ -40,9 +45,14 @@ export async function withRescuedDist(siteDir, distDir, distPrevDir, action) {
   try {
     await action();
   } finally {
-    await fs.mkdir(siteDir, { recursive: true }).catch(() => {});
-    if (hadDist) await fs.rename(rescueDist, distDir).catch(() => {});
-    if (hadDistPrev) await fs.rename(rescueDistPrev, distPrevDir).catch(() => {});
+    if (hadDist) {
+      await fs.mkdir(path.dirname(distDir), { recursive: true }).catch(() => {});
+      await fs.rename(rescueDist, distDir).catch(() => {});
+    }
+    if (hadDistPrev) {
+      await fs.mkdir(path.dirname(distPrevDir), { recursive: true }).catch(() => {});
+      await fs.rename(rescueDistPrev, distPrevDir).catch(() => {});
+    }
   }
 }
 

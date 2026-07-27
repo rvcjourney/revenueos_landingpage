@@ -19,13 +19,14 @@ function delay(ms) {
 // ==== Deploy providers ====
 // Swappable mechanism for actually landing the built site somewhere live.
 // Selected by DEPLOY_PROVIDER (env, optional, default 'vps_service'; see
-// CLAUDE.md §4/§7). Each provider takes { repoFullName, slug, subdomain } and
-// returns { ok, liveUrl, detail } or throws — runDeployment() normalizes
-// both, same pattern as githubSync.js's export providers. checkLive() below
-// runs regardless of provider — a provider reporting ok is necessary but
-// never sufficient for 'live', same principle as waitForPush() there.
+// CLAUDE.md §4/§7). Each provider takes { repoFullName, slug, subdomain,
+// appDir } and returns { ok, liveUrl, detail } or throws — runDeployment()
+// normalizes both, same pattern as githubSync.js's export providers.
+// checkLive() below runs regardless of provider — a provider reporting ok is
+// necessary but never sufficient for 'live', same principle as
+// waitForPush() there.
 
-async function deployViaVpsService({ repoFullName, slug, subdomain }) {
+async function deployViaVpsService({ repoFullName, slug, subdomain, appDir }) {
   try {
     const res = await fetch(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
       method: 'POST',
@@ -33,7 +34,7 @@ async function deployViaVpsService({ repoFullName, slug, subdomain }) {
         Authorization: `Bearer ${process.env.DEPLOY_SERVICE_TOKEN}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ repo: repoFullName, slug, subdomain }),
+      body: JSON.stringify({ repo: repoFullName, slug, subdomain, appDir }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) return { ok: true, liveUrl: data.liveUrl };
@@ -70,17 +71,22 @@ async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
 }
 
 // Orchestration — mechanism-agnostic, doesn't change when providers are
-// swapped. Only ever proceeds if validation has reached 'done' for this row;
-// checked here directly (not just enforced by where it's called from — see
-// validate.js) so the gate holds even if this ever gets called from
-// somewhere else later.
+// swapped. Only ever proceeds if validation has reached 'done' for this row,
+// OR the row is already at 'deployment'/'live' (which can only happen if
+// validation already passed to get there — this second case is what lets
+// routes/generations.js's "resume" endpoint re-trigger a stuck deployment
+// without needing to fake the row back to a 'validation'/'done' state).
+// Checked here directly, not just enforced by where it's called from, so
+// the gate holds even if this ever gets called from somewhere else later.
 export async function runDeployment(generationId, projectId, repoFullName) {
   const { data: gen } = await supabase
     .from('lpb_generations')
     .select('stage, stage_status')
     .eq('id', generationId)
     .single();
-  if (gen?.stage !== 'validation' || gen?.stage_status !== 'done') return;
+  const validationDone = gen?.stage === 'validation' && gen?.stage_status === 'done';
+  const alreadyDeploying = gen?.stage === 'deployment' || gen?.stage === 'live';
+  if (!validationDone && !alreadyDeploying) return;
 
   await setStage(generationId, 'deployment', 'running');
 
@@ -97,16 +103,21 @@ export async function runDeployment(generationId, projectId, repoFullName) {
   // Whether this project has ever gone live before determines the live-check
   // budget below — a first deploy's subdomain needs room for on-demand cert
   // issuance, a redeploy's doesn't (see the constant's comment above).
+  // app_dir is set by validate.js once it detects where the real Vite site
+  // lives inside the pushed repo (the Agent's workspace is a pnpm monorepo,
+  // not just the site itself) — '' (repo root) if never detected, which
+  // keeps this backward-compatible with any repo shaped the simple way.
   const { data: projectBefore } = await supabase
     .from('lpb_projects')
-    .select('live_url')
+    .select('live_url, app_dir')
     .eq('id', projectId)
     .single();
   const isFirstDeploy = !projectBefore?.live_url;
+  const appDir = projectBefore?.app_dir || '';
 
   let result;
   try {
-    result = await provider({ repoFullName, slug, subdomain });
+    result = await provider({ repoFullName, slug, subdomain, appDir });
   } catch (err) {
     result = { ok: false, detail: err.message };
   }

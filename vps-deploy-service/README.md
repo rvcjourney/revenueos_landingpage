@@ -80,9 +80,9 @@ Do this before onboarding volume gets anywhere near the ~50/week HTTP-01 ceiling
 ├── .env                        # real credentials, not committed — see below
 └── vps-deploy-service.service  # copy to /etc/systemd/system/
 
-/var/www/sites/<slug>/          # each generated site, cloned + built here
-├── dist/                       # what Caddy actually serves
-└── dist.prev/                  # snapshot of the last build before the most recent one — see "Rollback" below
+/var/www/sites/<slug>/          # each generated site's full repo, cloned here (git operations always target this level)
+├── dist/                       # what Caddy actually serves — directly here for a simple repo, or nested at <appDir>/dist for a monorepo (see the API section's `appDir`)
+└── dist.prev/                  # snapshot of the last build before the most recent one, same location as dist/ — see "Rollback" below
 
 /etc/caddy/
 ├── Caddyfile                   # the main config — must `import` the line below
@@ -179,10 +179,12 @@ Every deploy/rollback logs `[deploy:<slug>] ...` lines to stdout, captured by jo
 
 ## API
 
-**`POST /deploy`** — `Authorization: Bearer <DEPLOY_SERVICE_TOKEN>`, JSON body `{ "repo": "<org>/<repo>", "slug": "<project-id>" }`. (A `subdomain` field, if sent, is ignored — always recomputed server-side from `slug`.) Rate-limited to 10 requests/minute.
+**`POST /deploy`** — `Authorization: Bearer <DEPLOY_SERVICE_TOKEN>`, JSON body `{ "repo": "<org>/<repo>", "slug": "<project-id>", "appDir": "<optional relative path>" }`. (A `subdomain` field, if sent, is ignored — always recomputed server-side from `slug`.) Rate-limited to 10 requests/minute.
+
+`appDir` defaults to `""` (repo root) if omitted — fully backward-compatible with a repo shaped the simple way. Set it when the repo is a monorepo and the real Vite site lives in a subdirectory (e.g. `"artifacts/acme-corp"` — the main app detects this structurally, see `CLAUDE.md` §7, and passes it along automatically). Only `npm install`/`npm run build`/`dist` serving move into that subdirectory — `git clone`/`fetch`/`reset` still always operate on the whole repo. Validated strictly (`isSafeAppDir()`): no leading/trailing slash, no `.`/`..` segments, safe charset only — rejected with `400 { "ok": false, "error": "invalid appDir" }` before touching any filesystem path.
 
 - `200 { "ok": true, "liveUrl": "https://<slug>.b2botix.ai" }`
-- `400 { "ok": false, "error": "invalid slug" }` / `"invalid repo"` / `"invalid request"` — malformed input, rejected before touching the filesystem or any command.
+- `400 { "ok": false, "error": "invalid slug" }` / `"invalid repo"` / `"invalid appDir"` / `"invalid appDir path"` / `"invalid request"` — malformed input, rejected before touching the filesystem or any command.
 - `401 { "ok": false, "error": "unauthorized" }` — missing/wrong bearer token.
 - `409 { "ok": false, "error": "deploy already in progress for <slug>" }` — a deploy (or rollback) for this same project is already running; concurrent requests for the same project would otherwise race on the same working directory.
 - `429` — rate limit exceeded.
@@ -191,7 +193,9 @@ Every deploy/rollback logs `[deploy:<slug>] ...` lines to stdout, captured by jo
 
 A request that passes validation but has to wait for a free build slot (see `MAX_CONCURRENT_BUILDS`, "Reliability at scale" above) simply takes longer to respond — it isn't rejected or queued as a separate status.
 
-**`POST /rollback`** — same auth, JSON body `{ "slug": "<project-id>" }`. Restores whatever was in `dist.prev/` back into `dist/`, reloads Caddy, and — unlike `/deploy` — verifies the result is actually reachable itself before reporting success (see "Rollback verifies itself" below). Same rate limit as `/deploy`.
+**`POST /rollback`** — same auth, JSON body `{ "slug": "<project-id>", "appDir": "<optional, must match the original /deploy>" }`. Restores whatever was in `dist.prev/` back into `dist/`, reloads Caddy, and — unlike `/deploy` — verifies the result is actually reachable itself before reporting success (see "Rollback verifies itself" below). Same rate limit as `/deploy`.
+
+This service doesn't persist `appDir` itself (the main app is the source of truth, storing it on `lpb_projects.app_dir`) — a caller rolling back a monorepo-shaped deploy must resupply the same `appDir` it used originally, or `/rollback` will look for `dist`/`dist.prev` in the wrong place.
 
 - `200 { "ok": true, "liveUrl": "https://<slug>.b2botix.ai" }`
 - `400`/`401`/`409`/`429` — same meanings as `/deploy`.

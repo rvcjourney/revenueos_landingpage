@@ -36,6 +36,16 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
 // token shouldn't be usable to clone-and-serve an arbitrary unrelated repo.
 const REPO_RE = new RegExp(`^${ALLOWED_ORG}/[\\w.-]+$`);
 
+// '' (repo root, the default — backward-compatible with any repo shaped the
+// simple way) or a relative path of safe-charset segments, no `.`/`..`
+// segments and no leading/trailing slash. Rejects path traversal before
+// appDir ever touches a filesystem path.
+function isSafeAppDir(appDir) {
+  if (appDir === '') return true;
+  if (typeof appDir !== 'string' || appDir.startsWith('/') || appDir.endsWith('/')) return false;
+  return appDir.split('/').every((seg) => seg.length > 0 && seg !== '.' && seg !== '..' && /^[a-zA-Z0-9_.-]+$/.test(seg));
+}
+
 function log(slug, message) {
   console.log(`[deploy:${slug}] ${message}`);
 }
@@ -146,21 +156,37 @@ async function cloneOrPull(slug, repo, siteDir, distDir, distPrevDir) {
   }
 }
 
-async function buildSite(slug, siteDir, distDir, distPrevDir) {
+// buildDir is where npm install/build actually run — siteDir itself for a
+// simple repo, or `<siteDir>/<appDir>` for a monorepo where the real Vite
+// site lives in a subdirectory (see the appDir plumbing in /deploy below).
+async function buildSite(slug, buildDir, distDir, distPrevDir) {
+  // Without an explicit HOME, npm falls back to whatever HOME the deploy-svc
+  // OS user resolves to — which is NOT guaranteed to be writable (a real
+  // EACCES was hit here against this service's own install directory, since
+  // that's what deploy-svc's HOME happened to be set to on the box). Pointed
+  // instead at the site's own build directory, which is definitely writable
+  // by deploy-svc (it lives under SITES_ROOT, chowned to it during setup —
+  // see README) and is fully self-contained regardless of how HOME is set
+  // at the OS level. npm_config_cache is set for the same reason — npm's
+  // cache otherwise also defaults to somewhere under HOME.
+  const npmEnv = { ...process.env, HOME: buildDir, npm_config_cache: path.join(buildDir, '.npm-cache') };
+
   await withDistSnapshot((message) => log(slug, message), distDir, distPrevDir, async () => {
     log(slug, 'npm install starting');
-    await run('npm', ['install'], { cwd: siteDir });
+    await run('npm', ['install'], { cwd: buildDir, env: npmEnv });
     log(slug, 'npm install done');
     log(slug, 'npm run build starting');
-    await run('npm', ['run', 'build'], { cwd: siteDir });
+    await run('npm', ['run', 'build'], { cwd: buildDir, env: npmEnv });
     log(slug, 'npm run build done');
     if (!(await pathExists(distDir))) throw new Error('build did not produce a dist/ directory');
 
-    // Only dist/ is ever served — node_modules has no reason to persist
-    // between deploys, and across hundreds of sites it's the single
-    // biggest disk cost. A future deploy just reinstalls.
-    await fs.rm(path.join(siteDir, 'node_modules'), { recursive: true, force: true }).catch(() => {});
-    log(slug, 'node_modules removed post-build');
+    // Only dist/ is ever served — node_modules (and the npm cache above)
+    // have no reason to persist between deploys, and across hundreds of
+    // sites they're the single biggest disk cost. A future deploy just
+    // reinstalls.
+    await fs.rm(path.join(buildDir, 'node_modules'), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(path.join(buildDir, '.npm-cache'), { recursive: true, force: true }).catch(() => {});
+    log(slug, 'node_modules and npm cache removed post-build');
   });
 }
 
@@ -204,6 +230,16 @@ function siteDirFor(slug) {
   return siteDir;
 }
 
+// Defense in depth beyond isSafeAppDir() above — the resolved build
+// directory must actually stay inside siteDir.
+function buildDirFor(siteDir, appDir) {
+  const buildDir = appDir ? path.join(siteDir, appDir) : siteDir;
+  const resolvedSite = path.resolve(siteDir);
+  const resolvedBuild = path.resolve(buildDir);
+  if (resolvedBuild !== resolvedSite && !resolvedBuild.startsWith(resolvedSite + path.sep)) return null;
+  return buildDir;
+}
+
 const app = express();
 app.use(express.json());
 
@@ -239,16 +275,24 @@ const inFlight = new Set();
 app.post('/deploy', writeLimiter, async (req, res) => {
   if (!isAuthorized(req)) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
-  const { repo, slug } = req.body || {};
+  const { repo, slug, appDir: rawAppDir } = req.body || {};
   if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
     return res.status(400).json({ ok: false, error: 'invalid slug' });
   }
   if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
     return res.status(400).json({ ok: false, error: 'invalid repo' });
   }
+  // '' (repo root) if omitted — backward-compatible with any repo shaped
+  // the simple way (no monorepo subdirectory).
+  const appDir = rawAppDir || '';
+  if (!isSafeAppDir(appDir)) {
+    return res.status(400).json({ ok: false, error: 'invalid appDir' });
+  }
 
   const siteDir = siteDirFor(slug);
   if (!siteDir) return res.status(400).json({ ok: false, error: 'invalid slug path' });
+  const buildDir = buildDirFor(siteDir, appDir);
+  if (!buildDir) return res.status(400).json({ ok: false, error: 'invalid appDir path' });
 
   if (inFlight.has(slug)) {
     return res.status(409).json({ ok: false, error: `deploy already in progress for ${slug}` });
@@ -260,13 +304,13 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   }
 
   inFlight.add(slug);
-  log(slug, `deploy requested (repo=${repo})`);
+  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'})`);
 
   // subdomain is always computed here from the validated slug — the request
   // body's own subdomain field (if any) is ignored entirely.
   const subdomain = `${slug}.${DOMAIN_SUFFIX}`;
-  const distDir = path.join(siteDir, 'dist');
-  const distPrevDir = path.join(siteDir, 'dist.prev');
+  const distDir = path.join(buildDir, 'dist');
+  const distPrevDir = path.join(buildDir, 'dist.prev');
 
   await acquireBuildSlot();
   log(slug, `build slot acquired (${activeBuilds}/${MAX_CONCURRENT_BUILDS} active)`);
@@ -276,7 +320,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     await cloneOrPull(slug, repo, siteDir, distDir, distPrevDir);
     log(slug, 'clone/pull done');
 
-    await buildSite(slug, siteDir, distDir, distPrevDir);
+    await buildSite(slug, buildDir, distDir, distPrevDir);
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
     log(slug, 'writing caddy config and reloading');
@@ -302,20 +346,30 @@ app.post('/deploy', writeLimiter, async (req, res) => {
 app.post('/rollback', writeLimiter, async (req, res) => {
   if (!isAuthorized(req)) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
-  const { slug } = req.body || {};
+  const { slug, appDir: rawAppDir } = req.body || {};
   if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
     return res.status(400).json({ ok: false, error: 'invalid slug' });
+  }
+  // Must match whatever appDir the original /deploy for this slug used —
+  // this service doesn't persist it itself (the main app is the source of
+  // truth, storing it on lpb_projects.app_dir), so the caller has to supply
+  // it again here.
+  const appDir = rawAppDir || '';
+  if (!isSafeAppDir(appDir)) {
+    return res.status(400).json({ ok: false, error: 'invalid appDir' });
   }
 
   const siteDir = siteDirFor(slug);
   if (!siteDir) return res.status(400).json({ ok: false, error: 'invalid slug path' });
+  const buildDir = buildDirFor(siteDir, appDir);
+  if (!buildDir) return res.status(400).json({ ok: false, error: 'invalid appDir path' });
 
   if (inFlight.has(slug)) {
     return res.status(409).json({ ok: false, error: `deploy already in progress for ${slug}` });
   }
 
-  const distDir = path.join(siteDir, 'dist');
-  const distPrevDir = path.join(siteDir, 'dist.prev');
+  const distDir = path.join(buildDir, 'dist');
+  const distPrevDir = path.join(buildDir, 'dist.prev');
 
   if (!(await pathExists(distPrevDir))) {
     return res.status(404).json({ ok: false, error: `no previous build found for ${slug}` });

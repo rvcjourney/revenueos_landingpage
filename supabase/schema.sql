@@ -55,3 +55,9 @@ alter table lpb_generations add column if not exists validation_result jsonb;
 alter table lpb_projects add column if not exists live_url text;
 alter table lpb_projects add column if not exists subdomain text;
 alter table lpb_generations add column if not exists deploy_result jsonb;
+
+-- Added once real end-to-end testing found the Agent pushes its whole pnpm
+-- monorepo workspace, not just the site — the real Vite app lives in a
+-- subdirectory (validate.js detects it structurally, see CLAUDE.md §7).
+-- '' (empty string) means the repo root, same as no subdirectory detected.
+alter table lpb_projects add column if not exists app_dir text;

@@ -1,6 +1,6 @@
 # VPS Deploy Service
 
-A small, standalone Express service that runs on the production VPS (alongside `replit-mcp-bridge`, see the main repo's `CLAUDE.md` §5) and does the actual work of taking a generated site's GitHub repo live: clone/pull, `npm install && npm run build`, write a Caddy site config, hot-reload Caddy.
+A small, standalone Express service that runs on the production VPS (alongside `replit-mcp-bridge`, see the main repo's `CLAUDE.md` §5) and does the actual work of taking a generated site's GitHub repo live: clone/pull, install + build (package manager auto-detected — see "Package manager detection" below), write a Caddy site config, hot-reload Caddy.
 
 **This is not part of the `landing_page_builder` app.** The main app's `server/lib/deploy.js` (`vps_service` provider) is the only intended caller — it `POST`s to this service's `/deploy` endpoint, reached over HTTPS through a Caddy reverse-proxy vhost (see "Fronting this service with Caddy" below), never directly. This folder is deployed to the VPS on its own, separately from the main app.
 
@@ -10,6 +10,7 @@ A small, standalone Express service that runs on the production VPS (alongside `
 - [Caddy](https://caddyserver.com/) already installed and running, with its **admin API** enabled and bound to `127.0.0.1:2019` (Caddy's default — no extra config needed unless you've already customized it, in which case make sure it stays loopback-only).
 - A wildcard DNS record, `*.b2botix.ai` → this VPS's IP, set up with your DNS provider (one-time, outside this service's scope).
 - A GitHub fine-grained personal access token, **scoped read-only (`Contents: read`) to the org's repos, and nothing else** — see "GitHub token" below.
+- **`pnpm` available, via `sudo corepack enable`** (one-time, run as root/sudo) — required for any repo pushed as a pnpm workspace (see "Package manager detection" below). Corepack ships with Node 16.9+, so nothing extra to install; enabling it puts a real `pnpm` shim on `PATH`, exactly as if it were installed globally. Yarn workspaces are also detected and would need `yarn` on `PATH` the same way, but this hasn't come up in practice yet — corepack covers that too (`corepack enable` enables both `pnpm` and `yarn` shims by default).
 
 ## Fronting this service with Caddy (HTTPS)
 
@@ -155,8 +156,17 @@ Copy `.env.example` to `.env` in this folder and fill in:
 Three things a single-VPS deploy service hits well before "hundreds of client sites" becomes thousands:
 
 - **Build concurrency is capped globally, not just per-project.** The per-slug `inFlight` lock (see the API section below) only stops the *same* project's deploys from racing each other — nothing else previously stopped twenty *different* projects from all running `npm install`/`npm run build` at once and starving the box's CPU/RAM. `MAX_CONCURRENT_BUILDS` (default 2) caps this globally; requests beyond the cap simply wait for a free slot (logged as `build slot acquired (N/M active)`) rather than being rejected, consistent with `/deploy` already being a single synchronous call the main app awaits.
-- **Clones are shallow (`--depth 1`) and `node_modules` is removed after every successful build.** Only `dist/` is ever served — full git history and a persisted `node_modules` per site were pure disk cost across hundreds of sites' worth of repeated redeploys, for zero benefit. A future deploy just reinstalls; `npm install` is itself idempotent, so this costs nothing beyond the reinstall time.
+- **Clones are shallow (`--depth 1`) and `node_modules`/the package-manager cache or store is removed after every successful build.** Only `dist/` is ever served — full git history and a persisted `node_modules` per site were pure disk cost across hundreds of sites' worth of repeated redeploys, for zero benefit. A future deploy just reinstalls; every supported package manager's install is itself idempotent, so this costs nothing beyond the reinstall time.
 - **A disk-space check runs before every deploy starts** (`df -Pk` against `SITES_ROOT`, portable/POSIX-standard — no new dependency). Below `MIN_FREE_DISK_MB`, `/deploy` returns `507` immediately rather than starting a clone/build likely to fail (or corrupt something) partway through from running out of room. If `df` itself fails for some reason, the check is skipped (treated as "unknown," not "no space") rather than blocking every deploy on a monitoring tool's own failure.
+
+## Package manager detection
+
+`detectPackageManager()` checks the **repo root** (never the app subdirectory) for `pnpm-lock.yaml`/`pnpm-workspace.yaml` → `pnpm`, else `yarn.lock` → `yarn`, else defaults to `npm`. This isn't cosmetic: a real deploy hit `npm error code EUNSUPPORTEDPROTOCOL` / `Unsupported URL Type "catalog:"` because the Replit Agent's pnpm-workspace repos use pnpm's `catalog:` version protocol in the app's `package.json`, which plain `npm install` cannot parse at all — it has to never run against that kind of repo in the first place.
+
+- **pnpm/yarn workspaces install at the repo root, not the app directory.** A workspace install run from a nested package directory can't see `pnpm-workspace.yaml`/the root lockfile and fails outright — `pnpm install`/`yarn install` run with `cwd` at `siteDir` (the cloned repo root). The build itself (`<pm> run build`) still runs with `cwd` at `buildDir` (the app's own directory, from `appDir`), same as npm always has, so `dist/` lands in the expected place either way.
+- **Plain npm is unaffected** — no repo has needed npm to install at the workspace root, so that path is exactly what it was before this change: install and build both run directly in `buildDir`.
+- **pnpm needs `pnpm` on `PATH`** (see "Prerequisites" above — `sudo corepack enable`, one-time). Checked explicitly (`commandExists()`, a plain `<pm> --version`) before a workspace install is attempted — if it's missing, the deploy fails immediately with a clear message naming the exact fix, instead of a bare `ENOENT` partway through a build.
+- **Isolation carries over per package manager**: `HOME` is pointed at wherever the install actually runs (the workspace root for pnpm/yarn, `buildDir` for npm) for the same EACCES-avoidance reason described below; pnpm additionally gets an explicit `--store-dir` (its store path isn't guaranteed to follow `HOME` alone) and yarn gets `--cache-folder`, both scoped under the same directory and removed in the post-build cleanup alongside `node_modules`.
 
 ## Install and run under systemd
 
@@ -173,7 +183,7 @@ journalctl -u vps-deploy-service -f
 
 `curl http://127.0.0.1:4500/health` → `{"ok":true,"caddyAdmin":true,"diskFreeMb":48213}` when healthy, `503` with `ok:false` if either check fails. Unlike a static `{ok:true}`, this actually confirms the two things most likely to make the *next* deploy fail even though the process itself is up: Caddy's admin API being reachable (deploys can't reload without it) and free disk space (deploys can't build without it). This endpoint is public (no auth), matching the same convention as `replit-mcp-bridge`'s own `/api/health` — but it's still only reachable on loopback/through the `deploy.b2botix.ai` vhost, same as everything else this service serves.
 
-Every deploy/rollback logs `[deploy:<slug>] ...` lines to stdout, captured by journald, at request start, before/after each major step (clone/pull, `npm install`, `npm run build`, writing the Caddy config), and on success or failure — filter with `journalctl -u vps-deploy-service | grep '\[deploy:<slug>\]'` to follow one project's full history.
+Every deploy/rollback logs `[deploy:<slug>] ...` lines to stdout, captured by journald, at request start, before/after each major step (clone/pull, install, build, writing the Caddy config — the install/build log lines name the detected package manager and the directory each ran in), and on success or failure — filter with `journalctl -u vps-deploy-service | grep '\[deploy:<slug>\]'` to follow one project's full history.
 
 `MemoryMax`/`CPUQuota` are set in `vps-deploy-service.service` as a floor against one runaway build (a bad script, a huge bundle) starving the whole box, including Caddy itself and every other site's uptime — the shipped values (`2G`/`200%`) are starting defaults, not tuned to any particular VPS's actual specs; adjust them to the real box before relying on them.
 

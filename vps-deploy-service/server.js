@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { buildSiteConfig } from './caddyConfig.js';
-import { pathExists, withDistSnapshot, withRescuedDist } from './distSnapshot.js';
+import { pathExists, fileExists, withDistSnapshot, withRescuedDist } from './distSnapshot.js';
 import { writeSiteConfigAndReload as writeSiteConfigAndReloadImpl, reloadCaddy as reloadCaddyImpl } from './caddyReload.js';
 
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
@@ -60,6 +60,35 @@ function isAuthorized(req) {
   // every timing-safe token comparison makes).
   if (provided.length !== expected.length) return false;
   return crypto.timingSafeEqual(provided, expected);
+}
+
+async function commandExists(cmd) {
+  try {
+    await run(cmd, ['--version']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Checked at siteDir (repo root), never buildDir — a pnpm/yarn workspace
+// marker only ever lives at the workspace root, regardless of which
+// subdirectory the actual site lives in. Real case this exists for: the
+// Replit Agent's pnpm monorepo workspace, whose app package.json uses
+// pnpm's `catalog:` version protocol — something plain npm can't parse at
+// all (EUNSUPPORTEDPROTOCOL), so npm install must never even run against
+// this kind of repo.
+async function detectPackageManager(siteDir) {
+  if (
+    (await fileExists(path.join(siteDir, 'pnpm-lock.yaml'))) ||
+    (await fileExists(path.join(siteDir, 'pnpm-workspace.yaml')))
+  ) {
+    return 'pnpm';
+  }
+  if (await fileExists(path.join(siteDir, 'yarn.lock'))) {
+    return 'yarn';
+  }
+  return 'npm';
 }
 
 function run(cmd, args, opts = {}) {
@@ -156,37 +185,72 @@ async function cloneOrPull(slug, repo, siteDir, distDir, distPrevDir) {
   }
 }
 
-// buildDir is where npm install/build actually run — siteDir itself for a
-// simple repo, or `<siteDir>/<appDir>` for a monorepo where the real Vite
-// site lives in a subdirectory (see the appDir plumbing in /deploy below).
-async function buildSite(slug, buildDir, distDir, distPrevDir) {
-  // Without an explicit HOME, npm falls back to whatever HOME the deploy-svc
-  // OS user resolves to — which is NOT guaranteed to be writable (a real
-  // EACCES was hit here against this service's own install directory, since
-  // that's what deploy-svc's HOME happened to be set to on the box). Pointed
-  // instead at the site's own build directory, which is definitely writable
-  // by deploy-svc (it lives under SITES_ROOT, chowned to it during setup —
-  // see README) and is fully self-contained regardless of how HOME is set
-  // at the OS level. npm_config_cache is set for the same reason — npm's
-  // cache otherwise also defaults to somewhere under HOME.
-  const npmEnv = { ...process.env, HOME: buildDir, npm_config_cache: path.join(buildDir, '.npm-cache') };
+// siteDir is the repo root; buildDir is where the app's own package.json
+// lives — siteDir itself for a simple repo, or `<siteDir>/<appDir>` for a
+// monorepo where the real Vite site lives in a subdirectory (see the appDir
+// plumbing in /deploy below). For pnpm/yarn, install must run at siteDir —
+// a workspace install run from a nested package directory can't see
+// pnpm-workspace.yaml/the lockfile and fails outright — while the build
+// itself is still scoped to buildDir so `dist/` lands in the right place.
+// Plain npm has no such workspace-root requirement, so it keeps installing
+// and building directly in buildDir, unchanged from before.
+async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
+  const pm = await detectPackageManager(siteDir);
+  const isWorkspace = pm !== 'npm';
+  const rootDir = isWorkspace ? siteDir : buildDir;
+
+  if (isWorkspace && !(await commandExists(pm))) {
+    throw new Error(
+      `${pm} is required for this repo (detected ${pm === 'pnpm' ? 'pnpm-lock.yaml/pnpm-workspace.yaml' : 'yarn.lock'} at the repo root) ` +
+        `but is not available on this host — run \`sudo corepack enable\` on the VPS and retry.`
+    );
+  }
+
+  // Without an explicit HOME, these tools fall back to whatever HOME the
+  // deploy-svc OS user resolves to — which is NOT guaranteed to be writable
+  // (a real EACCES was hit here against this service's own install
+  // directory, since that's what deploy-svc's HOME happened to be set to on
+  // the box). Pointed instead at rootDir — the workspace root for pnpm/yarn,
+  // or buildDir for plain npm — which is definitely writable by deploy-svc
+  // (it lives under SITES_ROOT, chowned to it during setup — see README).
+  const env = { ...process.env, HOME: rootDir };
+  const cleanupDirs = new Set([path.join(buildDir, 'node_modules'), path.join(rootDir, 'node_modules')]);
+
+  let installArgs = ['install'];
+  if (pm === 'pnpm') {
+    // pnpm's store isn't guaranteed to follow HOME alone — set explicitly.
+    const storeDir = path.join(rootDir, '.pnpm-store');
+    installArgs = ['install', '--store-dir', storeDir];
+    cleanupDirs.add(storeDir);
+  } else if (pm === 'yarn') {
+    const cacheDir = path.join(rootDir, '.yarn-cache');
+    installArgs = ['install', '--cache-folder', cacheDir];
+    cleanupDirs.add(cacheDir);
+  } else {
+    const npmCacheDir = path.join(rootDir, '.npm-cache');
+    env.npm_config_cache = npmCacheDir;
+    cleanupDirs.add(npmCacheDir);
+  }
 
   await withDistSnapshot((message) => log(slug, message), distDir, distPrevDir, async () => {
-    log(slug, 'npm install starting');
-    await run('npm', ['install'], { cwd: buildDir, env: npmEnv });
-    log(slug, 'npm install done');
-    log(slug, 'npm run build starting');
-    await run('npm', ['run', 'build'], { cwd: buildDir, env: npmEnv });
-    log(slug, 'npm run build done');
+    log(slug, `${pm} install starting (${isWorkspace ? 'workspace root' : 'app dir'}: ${rootDir})`);
+    await run(pm, installArgs, { cwd: rootDir, env });
+    log(slug, `${pm} install done`);
+    log(slug, `${pm} build starting (${buildDir})`);
+    await run(pm, ['run', 'build'], { cwd: buildDir, env });
+    log(slug, `${pm} build done`);
     if (!(await pathExists(distDir))) throw new Error('build did not produce a dist/ directory');
 
-    // Only dist/ is ever served — node_modules (and the npm cache above)
-    // have no reason to persist between deploys, and across hundreds of
-    // sites they're the single biggest disk cost. A future deploy just
-    // reinstalls.
-    await fs.rm(path.join(buildDir, 'node_modules'), { recursive: true, force: true }).catch(() => {});
-    await fs.rm(path.join(buildDir, '.npm-cache'), { recursive: true, force: true }).catch(() => {});
-    log(slug, 'node_modules and npm cache removed post-build');
+    // Only dist/ is ever served — node_modules and the package-manager
+    // cache/store have no reason to persist between deploys, and across
+    // hundreds of sites they're the single biggest disk cost. A future
+    // deploy just reinstalls. Some of these paths won't exist for a given
+    // package manager/layout (e.g. buildDir === rootDir, or npm never
+    // creates a .pnpm-store) — fs.rm with force:true no-ops on those.
+    for (const dir of cleanupDirs) {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+    log(slug, 'node_modules and package-manager cache/store removed post-build');
   });
 }
 
@@ -320,7 +384,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     await cloneOrPull(slug, repo, siteDir, distDir, distPrevDir);
     log(slug, 'clone/pull done');
 
-    await buildSite(slug, buildDir, distDir, distPrevDir);
+    await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
     log(slug, 'writing caddy config and reloading');

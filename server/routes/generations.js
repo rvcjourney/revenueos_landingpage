@@ -7,6 +7,7 @@ import { runGithubSync } from '../lib/githubSync.js';
 import { runValidation } from '../lib/validate.js';
 import { runDeployment } from '../lib/deploy.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
+import { isAdminUser } from '../lib/admin.js';
 
 const router = Router();
 
@@ -46,22 +47,30 @@ router.get('/:id', async (req, res) => {
     githubRepo = proj?.github_repo || null;
     liveUrl = proj?.live_url || null;
   }
+
+  // Non-admins get `stage`/`stage_status`/`liveUrl`/timestamps only — enough
+  // to drive the friendly SimpleStatus view — never repo names, replId/
+  // replUrl, validation internals, or raw bridge/deploy payloads. This is
+  // enforced here, not just by what the frontend chooses to render, so a
+  // curious user opening devtools' Network tab can't see it either. Fields
+  // set to `undefined` are dropped entirely by JSON.stringify.
+  const admin = isAdminUser(req.user.id);
   res.json({
     stage: data.stage,
     stage_status: data.stage_status,
-    error: data.error_message,
-    replId: getStructuredContent(data.bridge_response)?.replId || null,
-    replUrl: getStructuredContent(data.bridge_response)?.replUrl || null,
-    imageManifest: data.image_manifest || null,
-    generatedImages: data.generated_images || null,
-    githubRepo,
-    validationResult: data.validation_result || null,
+    error: admin ? data.error_message : undefined,
+    replId: admin ? getStructuredContent(data.bridge_response)?.replId || null : undefined,
+    replUrl: admin ? getStructuredContent(data.bridge_response)?.replUrl || null : undefined,
+    imageManifest: admin ? data.image_manifest || null : undefined,
+    generatedImages: admin ? data.generated_images || null : undefined,
+    githubRepo: admin ? githubRepo : undefined,
+    validationResult: admin ? data.validation_result || null : undefined,
     liveUrl,
     projectId: data.project_id || null,
     createdAt: data.created_at,
     updatedAt: data.updated_at,
-    bridgeResponse: data.bridge_response || null,
-    deployResult: data.deploy_result || null,
+    bridgeResponse: admin ? data.bridge_response || null : undefined,
+    deployResult: admin ? data.deploy_result || null : undefined,
   });
 });
 

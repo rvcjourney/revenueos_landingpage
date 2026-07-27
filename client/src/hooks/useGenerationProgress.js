@@ -17,6 +17,29 @@ export const STAGES = [
 
 const FINAL_STAGE_KEY = STAGES[STAGES.length - 1].key;
 
+// User-facing labels for non-admins — the real STAGES list above exposes
+// internal architecture (Replit, GitHub, validation checks) that regular
+// users must never see (admin-only, via ProjectDetail's isAdmin check).
+// Each real stage maps to one of these four friendly phases.
+export const FRIENDLY_PHASES = ['Setting up your site', 'Building', 'Almost ready', 'Live!'];
+
+const FRIENDLY_PHASE_BY_STAGE = {
+  scraping: 0,
+  prompt_compilation: 0,
+  replit_building: 1,
+  image_manifest: 1,
+  image_generation: 1,
+  image_injection: 1,
+  github_sync: 2,
+  validation: 2,
+  deployment: 2,
+  live: 3,
+};
+
+export function friendlyPhaseIndex(stageKey) {
+  return FRIENDLY_PHASE_BY_STAGE[stageKey] ?? 0;
+}
+
 export function isPipelineFinished(data) {
   return (data.stage === FINAL_STAGE_KEY && data.stage_status === 'done') || data.stage_status === 'failed';
 }

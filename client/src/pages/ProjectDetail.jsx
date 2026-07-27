@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, Loader2, GitFork, ImageIcon } from 'lucide-react';
-import { fetchProjects, generate, markGenerationComplete } from '../api.js';
+import { fetchProjects, fetchMe, generate, markGenerationComplete } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
+import SimpleStatus from '../components/SimpleStatus.jsx';
 
 export default function ProjectDetail() {
   const { id } = useParams();
   const [project, setProject] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [activeGenerationId, setActiveGenerationId] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const [changePrompt, setChangePrompt] = useState('');
   const [changeCompanyData, setChangeCompanyData] = useState('');
@@ -30,6 +32,12 @@ export default function ProjectDetail() {
         setActiveGenerationId(found.latestGenerationId);
       })
       .catch((err) => setLoadError(err.message));
+    // Only admin accounts (ADMIN_USER_IDS, server/lib/admin.js) see the full
+    // technical stage tracker/repo/generation details — everyone else gets
+    // SimpleStatus. Defaults to non-admin (the safe choice) if this fails.
+    fetchMe()
+      .then((me) => setIsAdmin(me.isAdmin))
+      .catch(() => {});
   }, [id]);
 
   async function handleMarkComplete() {
@@ -154,8 +162,8 @@ export default function ProjectDetail() {
         <div className="lg:col-span-2 space-y-6">
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-slate-900">Build progress</h2>
-              {progress?.createdAt && (
+              <h2 className="font-semibold text-slate-900">{isAdmin ? 'Build progress' : 'Status'}</h2>
+              {isAdmin && progress?.createdAt && (
                 <span className="text-xs text-slate-400">
                   {formatElapsed(now - new Date(progress.createdAt).getTime())} elapsed
                 </span>
@@ -163,45 +171,49 @@ export default function ProjectDetail() {
             </div>
 
             {progress ? (
-              <>
-                <StageTracker progress={progress} now={now} />
-                {progress.error && (
-                  <p className={`text-sm mt-2 ${progress.stage_status === 'failed' ? 'text-red-600' : 'text-amber-600'}`}>
-                    {progress.error}
-                  </p>
-                )}
-                {progress.stage === 'replit_building' && progress.stage_status === 'running' && (
-                  <button
-                    type="button"
-                    onClick={handleMarkComplete}
-                    className="text-sm text-indigo-600 font-medium hover:underline mt-2"
-                  >
-                    Mark as complete
-                  </button>
-                )}
-                {progress.githubRepo && (
-                  <a
-                    href={`https://github.com/${progress.githubRepo}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mt-3 pt-3 border-t border-slate-100"
-                  >
-                    <GitFork className="w-4 h-4" /> {progress.githubRepo}
-                  </a>
-                )}
-                {progress.validationResult && !progress.validationResult.passed && (
-                  <ul className="list-disc list-inside text-sm text-red-600 mt-2">
-                    {progress.validationResult.checks
-                      .filter((c) => !c.pass)
-                      .map((c) => (
-                        <li key={c.name}>
-                          {c.name}
-                          {c.detail && `: ${c.detail}`}
-                        </li>
-                      ))}
-                  </ul>
-                )}
-              </>
+              isAdmin ? (
+                <>
+                  <StageTracker progress={progress} now={now} />
+                  {progress.error && (
+                    <p className={`text-sm mt-2 ${progress.stage_status === 'failed' ? 'text-red-600' : 'text-amber-600'}`}>
+                      {progress.error}
+                    </p>
+                  )}
+                  {progress.stage === 'replit_building' && progress.stage_status === 'running' && (
+                    <button
+                      type="button"
+                      onClick={handleMarkComplete}
+                      className="text-sm text-indigo-600 font-medium hover:underline mt-2"
+                    >
+                      Mark as complete
+                    </button>
+                  )}
+                  {progress.githubRepo && (
+                    <a
+                      href={`https://github.com/${progress.githubRepo}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mt-3 pt-3 border-t border-slate-100"
+                    >
+                      <GitFork className="w-4 h-4" /> {progress.githubRepo}
+                    </a>
+                  )}
+                  {progress.validationResult && !progress.validationResult.passed && (
+                    <ul className="list-disc list-inside text-sm text-red-600 mt-2">
+                      {progress.validationResult.checks
+                        .filter((c) => !c.pass)
+                        .map((c) => (
+                          <li key={c.name}>
+                            {c.name}
+                            {c.detail && `: ${c.detail}`}
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <SimpleStatus progress={progress} />
+              )
             ) : (
               <p className="text-sm text-slate-400">No build history yet for this project.</p>
             )}

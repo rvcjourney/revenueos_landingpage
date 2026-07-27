@@ -17,6 +17,15 @@ export async function fetchProjects() {
   return res.json();
 }
 
+// { id, email, isAdmin } — isAdmin gates the full technical pipeline view
+// (server/lib/admin.js); the backend enforces this independently in
+// GET /api/generations/:id, not just via what the frontend renders.
+export async function fetchMe() {
+  const res = await fetch('/api/me', { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load account info');
+  return res.json();
+}
+
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
 // websiteUrl?, theme?, projectId? }. No media links — images are fully
 // automated via Gemini now.

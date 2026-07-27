@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js';
-import { callBridgeTool, fetchImageManifest } from './mcpBridge.js';
+import { callBridgeTool, fetchImageManifest, getStructuredContent } from './mcpBridge.js';
 import { setStage } from './stages.js';
 import { generateAndInjectImages } from './imagePipeline.js';
 import { runGithubSync } from './githubSync.js';
@@ -8,10 +8,9 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Called right after replit_building reaches 'done' (from tick() below, or
-// from the manual "Mark as complete" override in routes/generations.js). One
-// retry after 30s if the first attempt fails — the Agent may still be
-// writing image-manifest.json right after it reports the build DONE.
+// Called right after replit_building reaches 'done'. One retry after 30s if
+// the first attempt fails — the Agent may still be writing
+// image-manifest.json right after it reports the build DONE.
 export async function storeImageManifest(generationId, replId) {
   await setStage(generationId, 'image_manifest', 'running');
   let result = await fetchImageManifest(replId);
@@ -39,6 +38,17 @@ export async function storeImageManifest(generationId, replId) {
   await generateAndInjectImages(generationId, replId, result.manifest);
 }
 
+// The single place replit_building flips to done and the downstream chain
+// (image_manifest -> image_generation -> ... -> live) starts. Called from
+// tick()'s DONE detection below, and from routes/generations.js's "Mark as
+// complete" and "resume" endpoints — sharing this one function is what
+// guarantees those paths can never diverge from each other again (see
+// CLAUDE.md §7 — this used to be two separately-written call sites).
+export async function completeBuildAndContinue(generationId, replId) {
+  await setStage(generationId, 'replit_building', 'done');
+  await storeImageManifest(generationId, replId);
+}
+
 // ask_question spends Agent credits per call — default interval is
 // deliberately 30s, not tighter, to keep that spend reasonable. Both are
 // env-overridable, neither is required (see env.js).
@@ -64,12 +74,19 @@ export function startBuildPoll(generationId, replId, deadline = Date.now() + POL
       replId,
       question: 'Is the build finished and the app running? Answer only DONE or IN PROGRESS.',
     });
-    if (!result.ok) return; // transient bridge failure — just try again next tick
-    const answer = (result.data?.structuredContent?.response || '').trim().toUpperCase();
+    if (!result.ok) {
+      // Logged (not just silently skipped) so a run of consistent bridge
+      // failures leaves a trail instead of looking identical to "still
+      // building" — this and the log below are the only diagnostics into
+      // what ask_question actually returned, see CLAUDE.md §7.
+      console.error(`[build-poll:${generationId}] ask_question failed: ${result.data?.error || 'unknown error'}`);
+      return;
+    }
+    const answer = (getStructuredContent(result.data)?.response || '').trim().toUpperCase();
+    console.log(`[build-poll:${generationId}] ask_question answer: "${answer}"`);
     if (answer.startsWith('DONE')) {
       cancelBuildPoll(generationId);
-      await setStage(generationId, 'replit_building', 'done');
-      await storeImageManifest(generationId, replId);
+      await completeBuildAndContinue(generationId, replId);
     }
   };
   const intervalId = setInterval(() => {
@@ -101,7 +118,7 @@ export async function resumeInterruptedPolls() {
     return;
   }
   for (const row of data || []) {
-    const replId = row.bridge_response?.structuredContent?.replId;
+    const replId = getStructuredContent(row.bridge_response)?.replId;
     const deadline = new Date(row.updated_at).getTime() + POLL_TIMEOUT_MS;
     if (!replId || Date.now() > deadline) {
       await setStage(row.id, 'replit_building', 'failed', 'poll lost on restart');

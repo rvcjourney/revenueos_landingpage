@@ -14,6 +14,28 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Per-project_id serialization for the git-mutating section below — two
+// concurrent generations for the SAME project (e.g. a user re-submitting
+// "make changes" before the first finishes) must never push to the same
+// repo at the same time, or one could see the other's commit and falsely
+// conclude its own push landed. Different projects are never blocked by
+// each other — this only chains work for the same project_id onto the same
+// promise tail. Deployment already has its own independent per-slug lock
+// (vps-deploy-service's `inFlight` Set), so this only needs to cover the
+// git create/push/poll section, not the whole downstream validation/deploy
+// chain.
+const projectSyncQueues = new Map(); // project_id -> tail promise
+
+function runExclusiveForProject(projectId, fn) {
+  const previousTail = projectSyncQueues.get(projectId) || Promise.resolve();
+  const result = previousTail.then(fn, fn);
+  // Swallowed so a failure here doesn't poison the queue for the NEXT
+  // generation of this project — this map is only ever used to sequence
+  // work, never to propagate rejections.
+  projectSyncQueues.set(projectId, result.catch(() => {}));
+  return result;
+}
+
 // Exported for validate.js — same GitHub auth pattern, no reason to duplicate it.
 export function githubHeaders() {
   return {
@@ -124,40 +146,41 @@ export async function runGithubSync(generationId, replId) {
   const repoUrl = `https://github.com/${org}/${repoName}`;
   const tokenizedUrl = `https://x-access-token:${process.env.GITHUB_TOKEN}@github.com/${org}/${repoName}.git`;
 
-  const ensured = await ensureRepo(repoName);
-  if (!ensured.ok) {
-    await setStage(generationId, 'github_sync', 'failed', ensured.error);
-    return;
-  }
+  // Everything that actually touches the repo's git state is serialized per
+  // project_id (see runExclusiveForProject above) — a second concurrent
+  // generation for this same project waits its turn rather than racing.
+  const syncResult = await runExclusiveForProject(gen.project_id, async () => {
+    const ensured = await ensureRepo(repoName);
+    if (!ensured.ok) return { ok: false, detail: ensured.error };
 
-  const providerName = process.env.GITHUB_EXPORT_PROVIDER || 'agent';
-  const provider = EXPORT_PROVIDERS[providerName];
-  if (!provider) {
-    await setStage(generationId, 'github_sync', 'failed', `Unknown GITHUB_EXPORT_PROVIDER: ${providerName}`);
-    return;
-  }
+    const providerName = process.env.GITHUB_EXPORT_PROVIDER || 'agent';
+    const provider = EXPORT_PROVIDERS[providerName];
+    if (!provider) return { ok: false, detail: `Unknown GITHUB_EXPORT_PROVIDER: ${providerName}` };
 
-  let result;
-  try {
-    result = await provider({ replId, repoUrl, tokenizedUrl, generationId });
-  } catch (err) {
-    result = { ok: false, detail: err.message };
-  }
-  if (!result.ok) {
-    await setStage(generationId, 'github_sync', 'failed', result.detail);
-    return;
-  }
+    let result;
+    try {
+      result = await provider({ replId, repoUrl, tokenizedUrl, generationId });
+    } catch (err) {
+      result = { ok: false, detail: err.message };
+    }
+    if (!result.ok) return result;
 
-  const pushResult = await waitForPush(org, repoName);
-  if (!pushResult.ok) {
-    const minutes = Math.round(POLL_TIMEOUT_MS / 60000);
-    await setStage(generationId, 'github_sync', 'failed', `Timed out waiting for push after ${minutes} minutes`);
+    const pushResult = await waitForPush(org, repoName);
+    if (!pushResult.ok) {
+      const minutes = Math.round(POLL_TIMEOUT_MS / 60000);
+      return { ok: false, detail: `Timed out waiting for push after ${minutes} minutes` };
+    }
+    return { ok: true, sha: pushResult.sha };
+  });
+
+  if (!syncResult.ok) {
+    await setStage(generationId, 'github_sync', 'failed', syncResult.detail);
     return;
   }
 
   const { error: updateError } = await supabase
     .from('lpb_projects')
-    .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: pushResult.sha })
+    .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: syncResult.sha })
     .eq('id', gen.project_id);
   if (updateError) console.error('Supabase update to lpb_projects (github fields) failed:', updateError);
 
@@ -165,5 +188,5 @@ export async function runGithubSync(generationId, replId) {
 
   // validation only ever runs after a confirmed github_sync — see
   // CLAUDE.md §7 for the full check list.
-  await runValidation(generationId, gen.project_id, org, repoName, pushResult.sha);
+  await runValidation(generationId, gen.project_id, org, repoName, syncResult.sha);
 }

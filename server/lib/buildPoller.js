@@ -58,6 +58,11 @@ const POLL_TIMEOUT_MS = Number(process.env.BUILD_POLL_TIMEOUT_MS) || 20 * 60 * 1
 const activePolls = new Map(); // generationId -> setInterval handle
 
 export function startBuildPoll(generationId, replId, deadline = Date.now() + POLL_TIMEOUT_MS) {
+  // Guards against double-registration (e.g. a duplicate call racing the
+  // first tick's own DONE detection) — without this, the old interval was
+  // silently orphaned/leaked while a second one started, both hitting
+  // ask_question for the same replId concurrently.
+  cancelBuildPoll(generationId);
   const tick = async () => {
     if (Date.now() > deadline) {
       cancelBuildPoll(generationId);

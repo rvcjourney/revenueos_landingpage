@@ -82,10 +82,26 @@ async function detectPackageManager(siteDir) {
   return 'npm';
 }
 
+// A real failure once stored as nothing but "Command failed" in the DB —
+// stderr was empty (the actual diagnostic had gone to stdout instead, as
+// pnpm does for some of its own warnings/errors) and the old code only ever
+// looked at stderr, falling back to execFile's own generic err.message.
+// Combine both streams so a future failure is never blind; capped since a
+// failed build's full log can be huge and the END is what usually has the
+// actual error, not the start.
+const MAX_COMMAND_ERROR_LEN = 4000;
+function formatCommandError(err, stdout, stderr) {
+  const out = stdout?.toString().trim();
+  const errText = stderr?.toString().trim();
+  const parts = [errText, out].filter(Boolean);
+  const combined = parts.length ? parts.join('\n---\n') : err.message;
+  return combined.length > MAX_COMMAND_ERROR_LEN ? `…${combined.slice(-MAX_COMMAND_ERROR_LEN)}` : combined;
+}
+
 function run(cmd, args, opts = {}) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { ...opts, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr?.toString().trim() || err.message));
+      if (err) reject(new Error(formatCommandError(err, stdout, stderr)));
       else resolve(stdout?.toString() || '');
     });
   });
@@ -216,7 +232,15 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
   if (pm === 'pnpm') {
     // pnpm's store isn't guaranteed to follow HOME alone — set explicitly.
     const storeDir = path.join(rootDir, '.pnpm-store');
-    installArgs = ['install', '--store-dir', storeDir];
+    // pnpm 10+ blocks dependency build/postinstall scripts by default and
+    // exits non-zero (ERR_PNPM_IGNORED_BUILDS) unless each one is approved —
+    // a real deploy hit this against esbuild specifically, whose postinstall
+    // downloads/builds the native binary the site's build script actually
+    // needs. Ignoring the non-zero exit would leave a half-functional
+    // install (esbuild present but not built); allowing the builds is the
+    // correct fix, not silencing the check, since the site's own build
+    // depends on what those scripts produce.
+    installArgs = ['install', '--store-dir', storeDir, '--config.dangerously-allow-all-builds=true'];
     cleanupDirs.add(storeDir);
   } else if (pm === 'yarn') {
     const cacheDir = path.join(rootDir, '.yarn-cache');

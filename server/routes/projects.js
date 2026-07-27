@@ -7,6 +7,7 @@ router.get('/', async (req, res) => {
   const { data, error } = await supabase
     .from('lpb_projects')
     .select('*')
+    .eq('user_id', req.user.id)
     .order('created_at', { ascending: false });
 
   if (error) {

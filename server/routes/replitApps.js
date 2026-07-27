@@ -29,7 +29,7 @@ router.post('/import', async (req, res) => {
   const id = makeProjectId(title);
   const { data, error } = await supabase
     .from('lpb_projects')
-    .insert({ id, repl_id: replId, company_name: title || 'Untitled' })
+    .insert({ id, repl_id: replId, company_name: title || 'Untitled', user_id: req.user.id })
     .select()
     .single();
   if (error) {

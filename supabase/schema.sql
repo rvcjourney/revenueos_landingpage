@@ -61,3 +61,14 @@ alter table lpb_generations add column if not exists deploy_result jsonb;
 -- subdirectory (validate.js detects it structurally, see CLAUDE.md §7).
 -- '' (empty string) means the repo root, same as no subdirectory detected.
 alter table lpb_projects add column if not exists app_dir text;
+
+-- Added for multi-user auth (Supabase Auth, see CLAUDE.md). Denormalized
+-- onto both tables — lpb_generations gets its own user_id, not just a join
+-- back to lpb_projects — so every route can filter ownership with a single
+-- .eq('user_id', ...) rather than a join on every request. Nullable because
+-- rows created before auth existed have no owner; see CLAUDE.md for the
+-- one-time manual UPDATE that assigns them to an admin account.
+alter table lpb_projects add column if not exists user_id uuid references auth.users(id);
+alter table lpb_generations add column if not exists user_id uuid references auth.users(id);
+create index if not exists lpb_projects_user_id_idx on lpb_projects(user_id);
+create index if not exists lpb_generations_user_id_idx on lpb_generations(user_id);

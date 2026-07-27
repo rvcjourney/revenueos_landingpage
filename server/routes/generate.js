@@ -127,7 +127,15 @@ router.post('/', upload.array('files'), async (req, res) => {
 
   let existingProject = null;
   if (mode === 'update') {
-    const { data, error } = await supabase.from('lpb_projects').select('*').eq('id', projectId).single();
+    // Scoped to the caller's own project — an id belonging to another user
+    // 404s exactly like a nonexistent one, rather than leaking whether it
+    // exists.
+    const { data, error } = await supabase
+      .from('lpb_projects')
+      .select('*')
+      .eq('id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
     if (error) console.error('Supabase select from lpb_projects failed:', error);
     if (error || !data) {
       return res
@@ -149,6 +157,7 @@ router.post('/', upload.array('files'), async (req, res) => {
       .from('lpb_generations')
       .insert({
         project_id: existingProject?.id || null,
+        user_id: req.user.id,
         user_prompt: prompt,
         company_data: companyData || null,
       })
@@ -223,13 +232,13 @@ router.post('/', upload.array('files'), async (req, res) => {
     const id = makeProjectId(companyName);
     const { data, error } = await supabase
       .from('lpb_projects')
-      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled' })
+      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', user_id: req.user.id })
       .select()
       .single();
     if (error) {
       console.error('Supabase insert into lpb_projects failed:', error);
       supabaseErrors.push(`lpb_projects insert: ${error.message}`);
-      project = { id, repl_id: replId, company_name: companyName || 'Untitled' };
+      project = { id, repl_id: replId, company_name: companyName || 'Untitled', user_id: req.user.id };
     } else {
       project = data;
     }

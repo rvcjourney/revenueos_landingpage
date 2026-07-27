@@ -1,0 +1,77 @@
+import { useEffect, useState } from 'react';
+import { fetchGenerationProgress } from '../api.js';
+
+// Mirrors server/lib/stages.js's STAGES — every stage is implemented.
+export const STAGES = [
+  { key: 'scraping', label: 'Scraping website' },
+  { key: 'prompt_compilation', label: 'Compiling prompt' },
+  { key: 'replit_building', label: 'Building on Replit' },
+  { key: 'image_manifest', label: 'Retrieving image manifest' },
+  { key: 'image_generation', label: 'Generating images' },
+  { key: 'image_injection', label: 'Injecting images' },
+  { key: 'github_sync', label: 'Syncing to GitHub' },
+  { key: 'validation', label: 'Validating' },
+  { key: 'deployment', label: 'Deploying' },
+  { key: 'live', label: 'Live' },
+];
+
+const FINAL_STAGE_KEY = STAGES[STAGES.length - 1].key;
+
+export function isPipelineFinished(data) {
+  return (data.stage === FINAL_STAGE_KEY && data.stage_status === 'done') || data.stage_status === 'failed';
+}
+
+export function stageDisplayStatus(stageKey, progress) {
+  if (!progress?.stage) return 'pending';
+  const currentIdx = STAGES.findIndex((s) => s.key === progress.stage);
+  const idx = STAGES.findIndex((s) => s.key === stageKey);
+  if (idx < currentIdx) return 'done';
+  if (idx > currentIdx) return 'pending';
+  return progress.stage_status;
+}
+
+// Extracted from the original single-file App.jsx's inline polling effect —
+// same behavior, just reusable now that ProjectDetail needs it too: polls
+// every 5s, fetches immediately rather than waiting for the first tick,
+// stops only once the FINAL stage reaches 'done' or any stage 'failed'
+// (every intermediate stage also passes through 'done' on its way to the
+// next one, so stopping on any 'done' would go silent mid-run).
+export function useGenerationProgress(generationId) {
+  const [progress, setProgress] = useState(null);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (!generationId) return;
+    setProgress(null);
+    let intervalId;
+    const poll = async () => {
+      try {
+        const data = await fetchGenerationProgress(generationId);
+        setProgress(data);
+        if (isPipelineFinished(data)) clearInterval(intervalId);
+      } catch {
+        // transient poll error — try again next tick
+      }
+    };
+    poll();
+    intervalId = setInterval(poll, 5000);
+    return () => clearInterval(intervalId);
+  }, [generationId]);
+
+  // Ticks once a second so elapsed-time displays update live, independent of
+  // the 5s poll cadence.
+  useEffect(() => {
+    if (!generationId || !progress || isPipelineFinished(progress)) return;
+    const tickId = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tickId);
+  }, [generationId, progress]);
+
+  return { progress, now };
+}
+
+export function formatElapsed(ms) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}

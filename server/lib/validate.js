@@ -53,29 +53,72 @@ function normalizeForSlugMatch(s) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
+// Two real generations now have this exact directory name, both times a
+// Replit-internal component-preview/canvas tool sitting alongside the real
+// site — not a per-project name collision, a fixed scaffold name. Kept as an
+// explicit belt-and-suspenders check even though the structural signals
+// below (INDEX_HTML_PREVIEW_MARKERS_RE, no-runtime-deps) are what actually
+// need to catch a differently-named future scaffold on their own.
+const KNOWN_SCAFFOLD_PACKAGE_NAMES = new Set(['mockup-sandbox']);
+// Confirmed from a real mockup-sandbox index.html: it self-documents its own
+// purpose ("This file is the entry for ALL routes, including /preview/*
+// canvas iframes"), titles itself "Mockup Canvas", and describes itself as a
+// "UI prototyping sandbox with infinite canvas" in its og/twitter meta tags.
+const INDEX_HTML_PREVIEW_MARKERS_RE = /component preview|mockup canvas|UI prototyping sandbox|\/preview\/\*/i;
+
+async function fetchFileText(org, repoName, sha, filePath) {
+  try {
+    const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/contents/${filePath}?ref=${sha}`, {
+      headers: githubHeaders(),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Buffer.from(data.content || '', 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 // The Agent's workspace is a pnpm monorepo (.replit, pnpm-workspace.yaml,
 // etc. at the repo root) — the actual Vite site lives in a subdirectory
 // whose name varies per generation (observed: artifacts/<slug>/, but this
 // deliberately doesn't hardcode that name). It also isn't necessarily the
-// ONLY vite.config in the repo — a real end-to-end test found a leftover
-// "mockup-sandbox" scaffold alongside the real site, and a naive
-// shallowest-path pick chose the wrong one. Every vite.config directory is
-// scored, not just structurally matched:
+// ONLY vite.config in the repo — every real end-to-end test so far has
+// found a leftover "mockup-sandbox" scaffold (Replit's own component-preview/
+// canvas tool) alongside the real site. A second real generation proved the
+// project-slug itself isn't a reliable signal either: the real app was
+// named after the *company* ("motm-website"), not the slug
+// ("motm-demo2-i6vu") — so slug-match can't be the only defense against
+// picking the scaffold. Every vite.config directory is scored in layers:
 //
+// 0. Scaffold exclusion (runs first, ahead of scoring) — a candidate is
+//    flagged as a known non-app scaffold if ANY of: its package.json `name`
+//    (scope stripped) or directory basename is a known scaffold name
+//    (KNOWN_SCAFFOLD_PACKAGE_NAMES); its package.json has devDependencies
+//    but no non-empty `dependencies` block (a real shipping site has actual
+//    runtime deps; a dev-only tool doesn't); or its index.html matches
+//    INDEX_HTML_PREVIEW_MARKERS_RE. Flagged candidates are excluded from
+//    the scoring below UNLESS every candidate is flagged — never discard
+//    every option just because none looks "real enough".
 // 1. slugMatch (decisive on its own) — the directory's basename, exactly
 //    matching the project slug (see projectSlugBase() above). Exact match
 //    only, deliberately not fuzzy/substring — a loose match risks picking
-//    an unrelated directory that merely contains part of the name.
-// 2. completeness score (0-4) — hasIndexHtml + hasSrcDir + hasPackageJson +
-//    hasBuildScript (the last one needs an extra fetch per candidate with a
-//    package.json, only done here, not for every vite.config blindly) —
-//    this is what prefers a genuinely complete app over a bare scaffold
-//    when there's no slug match to decide it.
-// 3. shallowest path — final tiebreaker only, reached if 1 and 2 are tied.
+//    an unrelated directory that merely contains part of the name. Known
+//    to be an unreliable-on-its-own signal (see above) — it's a fast path
+//    when it fires, not the only line of defense.
+// 2. hasRuntimeDeps booster — prefers a candidate with a real, non-empty
+//    `dependencies` block (a shipping app) over one with only
+//    devDependencies, when slugMatch didn't already decide it.
+// 3. completeness score (0-4) — hasIndexHtml + hasSrcDir + hasPackageJson +
+//    hasBuildScript — prefers a genuinely complete app over a bare scaffold
+//    when nothing above decided it.
+// 4. shallowest path — final tiebreaker only, reached if everything above
+//    is tied.
 //
 // Returns { appDir, confidence, scored } — `scored` has every candidate's
-// full signal breakdown, logged by the caller regardless of which one won.
-// `appDir`/`confidence` are `null` only when no vite.config exists anywhere.
+// full signal breakdown (scaffold-flagged candidates included), logged by
+// the caller regardless of which one won. `appDir`/`confidence` are `null`
+// only when no vite.config exists anywhere.
 async function scoreAppDirCandidates(paths, org, repoName, sha, projectId) {
   const viteConfigDirs = [...new Set(paths.filter((p) => VITE_CONFIG_RE.test(basename(p))).map(dirname))];
   if (!viteConfigDirs.length) {
@@ -89,25 +132,79 @@ async function scoreAppDirCandidates(paths, org, repoName, sha, projectId) {
     const hasIndexHtml = paths.includes(prefixed(dir, 'index.html'));
     const hasSrcDir = paths.some((p) => p.startsWith(prefixed(dir, 'src/')));
     const hasPackageJson = paths.includes(prefixed(dir, 'package.json'));
+
     let hasBuildScript = false;
+    let hasRuntimeDeps = false;
+    let noRuntimeDeps = false; // only meaningful once we've actually parsed a package.json
+    let pkgName = null;
     if (hasPackageJson) {
-      const buildCheck = await checkBuildScript(org, repoName, sha, dir, true);
-      hasBuildScript = buildCheck.pass;
+      const pkgText = await fetchFileText(org, repoName, sha, prefixed(dir, 'package.json'));
+      if (pkgText) {
+        try {
+          const pkg = JSON.parse(pkgText);
+          hasBuildScript = Boolean(pkg.scripts?.build);
+          pkgName = typeof pkg.name === 'string' ? pkg.name.replace(/^@[^/]+\//, '') : null;
+          hasRuntimeDeps = Boolean(pkg.dependencies && Object.keys(pkg.dependencies).length > 0);
+          noRuntimeDeps = !hasRuntimeDeps;
+        } catch {
+          // unparseable package.json — leave all three at their defaults;
+          // this candidate just won't get credit for build_script/deps.
+        }
+      }
     }
+    const isKnownScaffoldName = KNOWN_SCAFFOLD_PACKAGE_NAMES.has(basename(dir)) || KNOWN_SCAFFOLD_PACKAGE_NAMES.has(pkgName);
+
+    let hasPreviewMarkers = false;
+    if (hasIndexHtml) {
+      const htmlText = await fetchFileText(org, repoName, sha, prefixed(dir, 'index.html'));
+      if (htmlText) hasPreviewMarkers = INDEX_HTML_PREVIEW_MARKERS_RE.test(htmlText);
+    }
+
+    const isScaffold = isKnownScaffoldName || noRuntimeDeps || hasPreviewMarkers;
     const slugMatch = Boolean(slugBase) && normalizeForSlugMatch(basename(dir) || dir) === slugBase;
     const score = [hasIndexHtml, hasSrcDir, hasPackageJson, hasBuildScript].filter(Boolean).length;
-    scored.push({ dir, hasIndexHtml, hasSrcDir, hasPackageJson, hasBuildScript, slugMatch, score, depth: pathDepth(dir) });
+    scored.push({
+      dir,
+      hasIndexHtml,
+      hasSrcDir,
+      hasPackageJson,
+      hasBuildScript,
+      hasRuntimeDeps,
+      noRuntimeDeps,
+      isKnownScaffoldName,
+      hasPreviewMarkers,
+      isScaffold,
+      slugMatch,
+      score,
+      depth: pathDepth(dir),
+    });
   }
 
-  scored.sort((a, b) => {
+  // Scaffolds are excluded from the pool we actually pick from — UNLESS
+  // every single candidate is flagged, in which case picking the least-bad
+  // option beats refusing to pick anything.
+  const nonScaffold = scored.filter((c) => !c.isScaffold);
+  const pool = nonScaffold.length ? nonScaffold : scored;
+  const usedScaffoldFallback = nonScaffold.length === 0 && scored.length > 0;
+
+  const ranked = [...pool].sort((a, b) => {
     if (a.slugMatch !== b.slugMatch) return a.slugMatch ? -1 : 1;
+    if (a.hasRuntimeDeps !== b.hasRuntimeDeps) return a.hasRuntimeDeps ? -1 : 1;
     if (a.score !== b.score) return b.score - a.score;
     return a.depth - b.depth;
   });
 
-  const winner = scored[0];
-  const confidence = winner.slugMatch ? 'slug-match' : winner.score === 4 ? 'complete' : winner.hasIndexHtml ? 'partial' : 'low';
-  return { appDir: winner.dir, confidence, scored };
+  const winner = ranked[0];
+  const confidence = winner.slugMatch
+    ? 'slug-match'
+    : winner.hasRuntimeDeps
+      ? 'has-runtime-deps'
+      : winner.score === 4
+        ? 'complete'
+        : winner.hasIndexHtml
+          ? 'partial'
+          : 'low';
+  return { appDir: winner.dir, confidence: usedScaffoldFallback ? `${confidence}-scaffold-fallback` : confidence, scored };
 }
 
 async function checkCommitConfirmed(projectId, org, repoName, sha) {
@@ -197,8 +294,11 @@ export async function runValidation(generationId, projectId, org, repoName, sha)
     const detected = await scoreAppDirCandidates(paths, org, repoName, sha, projectId);
     for (const c of detected.scored) {
       console.log(
-        `[validate:${generationId}] candidate ${c.dir || '(repo root)'}: slugMatch=${c.slugMatch}, score=${c.score}/4 ` +
-          `(index.html=${c.hasIndexHtml}, src/=${c.hasSrcDir}, package.json=${c.hasPackageJson}, build_script=${c.hasBuildScript})`
+        `[validate:${generationId}] candidate ${c.dir || '(repo root)'}: slugMatch=${c.slugMatch}, hasRuntimeDeps=${c.hasRuntimeDeps}, ` +
+          `score=${c.score}/4 (index.html=${c.hasIndexHtml}, src/=${c.hasSrcDir}, package.json=${c.hasPackageJson}, build_script=${c.hasBuildScript})` +
+          (c.isScaffold
+            ? ` — EXCLUDED as scaffold (knownName=${c.isKnownScaffoldName}, noRuntimeDeps=${c.noRuntimeDeps}, previewMarkers=${c.hasPreviewMarkers})`
+            : '')
       );
     }
     console.log(

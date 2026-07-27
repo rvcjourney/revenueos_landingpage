@@ -225,7 +225,14 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
   // the box). Pointed instead at rootDir — the workspace root for pnpm/yarn,
   // or buildDir for plain npm — which is definitely writable by deploy-svc
   // (it lives under SITES_ROOT, chowned to it during setup — see README).
-  const env = { ...process.env, HOME: rootDir };
+  // The Agent's generated vite.config.ts reads process.env.PORT at
+  // config-load time and throws if it's absent — Replit always sets PORT,
+  // this VPS build never does. A real build failed on exactly this. This is
+  // a static build (`vite build`, not `vite serve`) — PORT's actual value is
+  // irrelevant to the output, it only needs to exist so the config doesn't
+  // throw. Defaulted, not forced, in case this host ever legitimately has
+  // its own PORT set for some other reason.
+  const env = { ...process.env, HOME: rootDir, PORT: process.env.PORT || '5000' };
   const cleanupDirs = new Set([path.join(buildDir, 'node_modules'), path.join(rootDir, 'node_modules')]);
 
   let installArgs = ['install'];

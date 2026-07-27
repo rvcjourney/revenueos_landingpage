@@ -171,6 +171,8 @@ Three things a single-VPS deploy service hits well before "hundreds of client si
 
 Command failures (from any package manager, or `git`) capture **both** stdout and stderr (`formatCommandError()`), not stderr alone — a real failure once surfaced as nothing but a bare "Command failed" in the DB because the actual diagnostic (pnpm's `ERR_PNPM_IGNORED_BUILDS` detail) had gone to stdout, which the old wrapper never looked at. Capped at 4000 characters, keeping the *end* of the combined output (where the actual error/summary usually is for these tools, not the start).
 
+**`PORT` is always set in the build env (default `5000`), for every package manager.** The Agent's generated `vite.config.ts` reads `process.env.PORT` at config-load time and throws if it's absent — Replit's own runtime always sets it, this VPS build never did. This is a static `vite build`, not `vite serve` — the actual value is irrelevant to the output, it only needs to exist so the config doesn't throw.
+
 ## Install and run under systemd
 
 ```bash

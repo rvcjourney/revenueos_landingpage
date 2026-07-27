@@ -23,8 +23,22 @@ export async function callBridgeTool(name, args) {
   }
 }
 
+// Confirmed from real stored data: the bridge's tool responses sometimes
+// wrap the payload under an extra `.result` level
+// (`bridge_response.result.structuredContent...`) and sometimes don't
+// (`bridge_response.structuredContent...`) — this is genuinely
+// inconsistent from one call to the next, not a one-off fluke. Every place
+// that reads structuredContent must go through this so it's robust to
+// either shape; a `.structuredContent`-only extraction silently returns
+// null whenever the `.result` wrapper happens to be present, which is
+// exactly what caused replId extraction to fail and the pipeline to stall
+// with no visible error.
+export function getStructuredContent(data) {
+  return data?.result?.structuredContent || data?.structuredContent || null;
+}
+
 export function findReplId(data) {
-  return data?.structuredContent?.replId || null;
+  return getStructuredContent(data)?.replId || null;
 }
 
 export async function fetchImageManifest(replId) {
@@ -34,7 +48,7 @@ export async function fetchImageManifest(replId) {
       'Output the exact contents of the file image-manifest.json at the project root, verbatim, as raw JSON only — no explanation, no markdown formatting, just the JSON array itself.',
   });
   if (!result.ok) return { ok: false, error: result.data?.error || 'ask_question failed' };
-  const raw = (result.data?.structuredContent?.response || '').trim();
+  const raw = (getStructuredContent(result.data)?.response || '').trim();
   const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
   let manifest;
   try {

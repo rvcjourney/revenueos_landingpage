@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { callBridgeTool } from '../lib/mcpBridge.js';
+import { callBridgeTool, getStructuredContent } from '../lib/mcpBridge.js';
 import { makeProjectId } from '../lib/slug.js';
 
 const router = Router();
@@ -11,7 +11,7 @@ router.get('/', async (req, res) => {
   if (!result.ok) {
     return res.status(502).json({ error: 'Failed to list apps from bridge', bridgeResponse: result.data });
   }
-  res.json({ apps: result.data?.structuredContent?.apps || [] });
+  res.json({ apps: getStructuredContent(result.data)?.apps || [] });
 });
 
 router.post('/import', async (req, res) => {

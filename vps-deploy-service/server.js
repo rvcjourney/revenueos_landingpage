@@ -225,14 +225,22 @@ async function buildSite(slug, siteDir, buildDir, distDir, distPrevDir) {
   // the box). Pointed instead at rootDir — the workspace root for pnpm/yarn,
   // or buildDir for plain npm — which is definitely writable by deploy-svc
   // (it lives under SITES_ROOT, chowned to it during setup — see README).
-  // The Agent's generated vite.config.ts reads process.env.PORT at
-  // config-load time and throws if it's absent — Replit always sets PORT,
-  // this VPS build never does. A real build failed on exactly this. This is
-  // a static build (`vite build`, not `vite serve`) — PORT's actual value is
-  // irrelevant to the output, it only needs to exist so the config doesn't
-  // throw. Defaulted, not forced, in case this host ever legitimately has
-  // its own PORT set for some other reason.
-  const env = { ...process.env, HOME: rootDir, PORT: process.env.PORT || '5000' };
+  // The Agent's generated vite.config.ts reads several Replit-injected env
+  // vars at config-load time and throws if any is absent — Replit's own
+  // runtime always sets these, this VPS build never did. Real builds failed
+  // on PORT first, then BASE_PATH, one at a time. This is a static
+  // `vite build` (not `vite serve`) — the actual values are irrelevant to
+  // the output, they only need to exist so the config doesn't throw.
+  // Defaulted, not forced (spread first), in case this host ever
+  // legitimately sets any of these for some other reason. This is a
+  // stopgap for whichever of these a given generated config happens to
+  // read, not an exhaustive list — see the CREATE_PROMPT TODO in CLAUDE.md
+  // §12 for the real fix (the generated config shouldn't hard-require these
+  // at all); if a build ever throws for a var not covered here, the
+  // improved error capture (see below) surfaces the exact missing-var name
+  // in deploy_result.detail so it can be added here immediately.
+  const buildEnvDefaults = { PORT: '5000', BASE_PATH: '/', VITE_BASE_PATH: '/', NODE_ENV: 'production', HOST: '0.0.0.0' };
+  const env = { ...buildEnvDefaults, ...process.env, HOME: rootDir };
   const cleanupDirs = new Set([path.join(buildDir, 'node_modules'), path.join(rootDir, 'node_modules')]);
 
   let installArgs = ['install'];

@@ -17,7 +17,13 @@ export async function callBridgeTool(name, args) {
     }
     // The bridge can return HTTP 200 with a JSON body that still signals
     // failure via `isError: true` — treat that the same as a non-2xx.
-    return { ok: res.ok && data?.isError !== true, data };
+    // Confirmed by a real response during testing: `isError` is subject to
+    // the exact same `.result`-wrapper inconsistency as `structuredContent`
+    // (see getStructuredContent() below) — a response shaped
+    // `{ result: { isError: true, ... } }` has `data.isError === undefined`,
+    // so a top-level-only check silently read it as `ok: true`. Check both.
+    const isError = data?.result?.isError === true || data?.isError === true;
+    return { ok: res.ok && !isError, data };
   } catch (err) {
     return { ok: false, data: { error: err.message } };
   }

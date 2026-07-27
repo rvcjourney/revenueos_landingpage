@@ -1,10 +1,28 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, Loader2, GitFork, ImageIcon } from 'lucide-react';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil } from 'lucide-react';
 import { fetchProjects, fetchMe, generate, markGenerationComplete } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
+import EmptyState from '../components/EmptyState.jsx';
+import Card from '../components/ui/Card.jsx';
+import Field from '../components/ui/Field.jsx';
+import Button from '../components/ui/Button.jsx';
+import Badge from '../components/ui/Badge.jsx';
+import Skeleton from '../components/ui/Skeleton.jsx';
+
+// Mirrors ProjectCard's status logic — prefers the live-polled `progress`
+// once it's loaded, falls back to the project's last-known stage/status
+// from GET /api/projects so the header badge isn't blank on first paint.
+function deriveStatus(progress, project) {
+  const stage = progress?.stage ?? project?.stage;
+  const stageStatus = progress?.stage_status ?? project?.stageStatus;
+  if (!stage) return { tone: 'neutral', label: 'No builds yet' };
+  if (stageStatus === 'failed') return { tone: 'failed', label: 'Failed' };
+  if (stage === 'live' && stageStatus === 'done') return { tone: 'live', label: 'Live' };
+  return { tone: 'running', label: 'Building' };
+}
 
 export default function ProjectDetail() {
   const { id } = useParams();
@@ -80,14 +98,21 @@ export default function ProjectDetail() {
 
   if (!project) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <Loader2 className="w-6 h-6 text-slate-400 animate-spin" />
+      <div className="min-h-screen bg-slate-50">
+        <div className="bg-white border-b border-slate-200 h-[65px] flex items-center px-4 sm:px-6 max-w-6xl mx-auto w-full">
+          <Skeleton className="h-5 w-40" />
+        </div>
+        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
+          <Skeleton className="lg:col-span-3 h-[32rem] rounded-2xl" />
+          <Skeleton className="lg:col-span-2 h-64 rounded-2xl" />
+        </main>
       </div>
     );
   }
 
   const liveUrl = progress?.liveUrl || project.live_url;
   const busy = progress && !isPipelineFinished(progress);
+  const status = deriveStatus(progress, project);
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -97,7 +122,10 @@ export default function ProjectDetail() {
             <ArrowLeft className="w-5 h-5" />
           </Link>
           <div className="flex-1 min-w-0">
-            <h1 className="text-lg font-semibold text-slate-900 truncate">{project.company_name}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-semibold text-slate-900 truncate">{project.company_name}</h1>
+              <Badge tone={status.tone}>{status.label}</Badge>
+            </div>
             <p className="text-xs text-slate-400">{project.id}</p>
           </div>
           {liveUrl && (
@@ -115,52 +143,55 @@ export default function ProjectDetail() {
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
         <div className="lg:col-span-3 space-y-6">
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+          <Card padding="none" className="overflow-hidden">
             {liveUrl ? (
               <iframe title="Live site preview" src={liveUrl} className="w-full h-[32rem] border-0" />
             ) : (
-              <div className="w-full h-[32rem] flex flex-col items-center justify-center text-slate-400 gap-2">
-                <ImageIcon className="w-8 h-8" />
-                <p className="text-sm">The live preview will appear here once deployment finishes.</p>
-              </div>
+              <EmptyState
+                bordered={false}
+                className="h-[32rem]"
+                icon={ImageIcon}
+                title="Your live preview will appear here"
+                description="Once deployment finishes, the deployed site shows up right on this page."
+              />
             )}
-          </div>
+          </Card>
 
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-            <h2 className="font-semibold text-slate-900 mb-3">Make changes</h2>
+          <Card>
+            <div className="flex items-center gap-2 mb-1">
+              <Pencil className="w-4 h-4 text-indigo-600" />
+              <h2 className="font-semibold text-slate-900">Make changes</h2>
+            </div>
+            <p className="text-sm text-slate-500 mb-4">Describe what you'd like different and we'll rebuild it.</p>
             <form onSubmit={handleMakeChanges} className="space-y-3">
-              <textarea
+              <Field
+                as="textarea"
+                label="What should change?"
                 required
                 rows={3}
-                placeholder="Describe what you'd like to change…"
+                placeholder="Make the hero headline punchier and add a pricing section…"
                 value={changePrompt}
                 onChange={(e) => setChangePrompt(e.target.value)}
                 disabled={busy}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500 disabled:bg-slate-50"
               />
-              <textarea
+              <Field
+                as="textarea"
+                label="Additional company data (optional)"
                 rows={2}
-                placeholder="Additional company data (optional)"
                 value={changeCompanyData}
                 onChange={(e) => setChangeCompanyData(e.target.value)}
                 disabled={busy}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500 disabled:bg-slate-50"
               />
               {submitError && <p className="text-sm text-red-600">{submitError}</p>}
-              <button
-                type="submit"
-                disabled={submitting || busy}
-                className="flex items-center gap-2 bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors"
-              >
-                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <Button type="submit" loading={submitting} disabled={busy}>
                 {busy ? 'A generation is already in progress…' : 'Submit change'}
-              </button>
+              </Button>
             </form>
-          </div>
+          </Card>
         </div>
 
         <div className="lg:col-span-2 space-y-6">
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+          <Card>
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-semibold text-slate-900">{isAdmin ? 'Build progress' : 'Status'}</h2>
               {isAdmin && progress?.createdAt && (
@@ -217,7 +248,7 @@ export default function ProjectDetail() {
             ) : (
               <p className="text-sm text-slate-400">No build history yet for this project.</p>
             )}
-          </div>
+          </Card>
         </div>
       </main>
     </div>

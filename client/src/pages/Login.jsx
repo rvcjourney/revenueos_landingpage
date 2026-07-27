@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { supabase } from '../supabaseClient.js';
 import { useAuth } from '../hooks/useAuth.js';
+import Card from '../components/ui/Card.jsx';
+import Button from '../components/ui/Button.jsx';
 
 export default function Login() {
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [isSignUp, setIsSignUp] = useState(false);
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -28,8 +31,12 @@ export default function Login() {
     setLoading(true);
     setError('');
     setMessage('');
+    // full_name lands in user_metadata — Dashboard's "Welcome back" greeting
+    // reads it from there the same way it already reads Google sign-in's
+    // auto-populated name. Optional: an empty string here just means the
+    // greeting falls back to the email's local part instead.
     const { data, error: authError } = isSignUp
-      ? await supabase.auth.signUp({ email, password })
+      ? await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName.trim() } } })
       : await supabase.auth.signInWithPassword({ email, password });
     if (authError) {
       setError(authError.message);
@@ -56,14 +63,16 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-slate-50 to-indigo-50/40 px-4">
       <div className="w-full max-w-sm">
         <div className="flex items-center justify-center gap-2 mb-8">
-          <Sparkles className="w-6 h-6 text-indigo-600" />
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center">
+            <Sparkles className="w-4 h-4 text-white" />
+          </div>
           <span className="text-lg font-semibold text-slate-900">Landing Page Builder</span>
         </div>
 
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
+        <Card padding="lg">
           <h1 className="text-xl font-semibold text-slate-900 mb-1">
             {isSignUp ? 'Create your account' : 'Welcome back'}
           </h1>
@@ -104,13 +113,21 @@ export default function Login() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3">
+            {isSignUp && (
+              <input
+                placeholder="Your name (optional)"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+              />
+            )}
             <input
               type="email"
               required
               placeholder="Email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
             />
             <input
               type="password"
@@ -119,18 +136,13 @@ export default function Login() {
               placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
             />
             {error && <p className="text-sm text-red-600">{error}</p>}
             {message && <p className="text-sm text-emerald-600">{message}</p>}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white rounded-lg py-2.5 text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors"
-            >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            <Button type="submit" loading={loading} fullWidth>
               {isSignUp ? 'Sign up' : 'Sign in'}
-            </button>
+            </Button>
           </form>
 
           <p className="text-sm text-slate-500 text-center mt-5">
@@ -147,7 +159,7 @@ export default function Login() {
               {isSignUp ? 'Sign in' : 'Sign up'}
             </button>
           </p>
-        </div>
+        </Card>
       </div>
     </div>
   );

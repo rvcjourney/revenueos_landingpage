@@ -9,7 +9,7 @@ How the site-generation prompts work, where each piece is built, and how to edit
 `server/prompts/masterPrompt.js` exports two large template strings, pasted in verbatim by the project owner:
 
 - **`CREATE_PROMPT`** — the instruction sent as `create_app_from_prompt`'s `appDescription` when building a brand-new project. Contains three placeholders: `{{COMPANY_DATA}}`, `{{USER_PREFERENCES}}`, `{{COMPANY}}`.
-- **`MEDIA_PROMPT`** — sent as `update_app_using_prompt`'s `changeDescription` in a follow-up call, right after a new project is created, but only if the user supplied media links. It has no placeholders — it's used as-is (`fill(MEDIA_PROMPT, {})` is a no-op, called anyway for consistency with the rest of the pipeline).
+- **`MEDIA_PROMPT`** — **historical, not called by anything anymore.** It used to be sent as `update_app_using_prompt`'s `changeDescription` in a follow-up call right after a new project was created, but only if the user had supplied media links. **Media links (the whole URL-link-based media feature) were removed end-to-end, UI and backend**, once the Gemini image pipeline (`CLAUDE.md` §7) made manual media URLs unnecessary — there's no `mediaLinks` field on `POST /api/generate` anymore (`docs/API.md`) and nothing in `generate.js` references `MEDIA_PROMPT`. It's kept exported from `masterPrompt.js` only for reference/history.
 
 Both are plain JS template literals — no build step, no compilation. To change either, edit the text between the `==== CREATE_PROMPT ====` / `==== MEDIA_PROMPT ====` comment markers in `masterPrompt.js` directly; keep the placeholder tokens (`{{...}}`) intact if you want that data to keep flowing in.
 
@@ -41,9 +41,9 @@ None of this lives in `masterPrompt.js` — the templates only *consume* these v
 
 If `websiteUrl` isn't provided, or the fetch/parse fails for any reason, this step is skipped/caught and a message is pushed into the API response's `warnings` array — the rest of the pipeline continues with an empty scraped-text string, it doesn't fail the request.
 
-## The media `curl` block
+## The media `curl` block (removed)
 
-Also not part of either template. If the user supplies media links, `buildMediaDownloadInstructions(mediaLinks)` builds a plain-text block ("Before building, download these files into the project using curl:" + one `curl -L "<url>" -o <dest>` line per link) and it's appended directly onto the end of the already-`fill()`ed `CREATE_PROMPT` text, right before it's sent as `appDescription`. Destination paths: videos → `public/hero-1.mp4, hero-2.mp4…` in upload order, images → `public/images/image-1.<ext>…`, logos → `public/logos/logo-1.<ext>…`, extension guessed from the URL (falling back to `mp4` for video / `png` otherwise).
+**This no longer exists — historical section, kept so this doc isn't silently missing an explanation if you find a reference to it in old code/commits.** There used to be a `buildMediaDownloadInstructions(mediaLinks)` helper that built a plain-text curl-download block and appended it to the filled `CREATE_PROMPT` text, driven by a `mediaLinks` field the New Project form collected. The entire feature (form fields, backend field, helper function, `MEDIA_PROMPT` follow-up call above) was removed end-to-end once the Gemini image-manifest pipeline (below) made manual media URLs unnecessary. `POST /api/generate` has no `mediaLinks` field today (`docs/API.md`).
 
 ## The image-manifest contract
 

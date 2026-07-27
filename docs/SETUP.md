@@ -34,8 +34,11 @@ DEPLOY_SERVICE_URL=
 DEPLOY_SERVICE_TOKEN=
 PORT=3001
 ALLOWED_ORIGINS=http://localhost:5173
+ADMIN_USER_IDS=
 ```
-`GITHUB_TOKEN`/`GITHUB_ORG` are required, same as the vars above them — the server exits on boot with a clear message if either is missing. `DEPLOY_SERVICE_URL`/`DEPLOY_SERVICE_TOKEN` are required *conditionally* — only when `DEPLOY_PROVIDER` is `vps_service`, which is the default, so in practice they're required unless you explicitly set `DEPLOY_PROVIDER=ssh`. Everything else in `.env.example` (Gemini, poll intervals, provider selectors) is optional with sensible defaults; see `CLAUDE.md` §4 for the full table.
+`GITHUB_TOKEN`/`GITHUB_ORG` are required, same as the vars above them — the server exits on boot with a clear message if either is missing. `DEPLOY_SERVICE_URL`/`DEPLOY_SERVICE_TOKEN` are required *conditionally* — only when `DEPLOY_PROVIDER` is `vps_service`, which is the default, so in practice they're required unless you explicitly set `DEPLOY_PROVIDER=ssh`. `ADMIN_USER_IDS` is optional (comma-separated Supabase user ids) — leave blank during initial setup; fill it in with your own user id once you've signed up once, if you want your account to see the full technical pipeline view instead of the friendly simplified status (`CLAUDE.md` §6.5). Everything else in `.env.example` (Gemini, poll intervals, provider selectors) is optional with sensible defaults; see `CLAUDE.md` §4 for the full table.
+
+**A separate `vps-deploy-service/.env` also exists**, for that standalone service alone — not needed to run this app in dev unless you're also standing up a real deploy target. See `vps-deploy-service/.env.example` and `CLAUDE.md` §4.1 for its vars.
 
 **`server/.env` holds real credentials once filled in — never delete or modify it after that point.** It's git-ignored, so it can't be recovered from version control if it's lost. See `CLAUDE.md` §4 for the full rule.
 

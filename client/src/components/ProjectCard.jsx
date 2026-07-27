@@ -1,25 +1,12 @@
 import { Link } from 'react-router-dom';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, Pencil } from 'lucide-react';
+import Badge from './ui/Badge.jsx';
 
-const STATUS_STYLES = {
-  live: 'bg-emerald-100 text-emerald-700',
-  failed: 'bg-red-100 text-red-700',
-  running: 'bg-amber-100 text-amber-700',
-  default: 'bg-slate-100 text-slate-600',
-};
-
-function statusLabel(project) {
-  if (project.stageStatus === 'failed') return 'Failed';
-  if (project.stage === 'live' && project.stageStatus === 'done') return 'Live';
-  if (project.stage) return 'Building';
-  return 'No builds yet';
-}
-
-function statusStyle(project) {
-  if (project.stageStatus === 'failed') return STATUS_STYLES.failed;
-  if (project.stage === 'live' && project.stageStatus === 'done') return STATUS_STYLES.live;
-  if (project.stage) return STATUS_STYLES.running;
-  return STATUS_STYLES.default;
+function projectStatus(project) {
+  if (project.stageStatus === 'failed') return { tone: 'failed', label: 'Failed' };
+  if (project.stage === 'live' && project.stageStatus === 'done') return { tone: 'live', label: 'Live' };
+  if (project.stage) return { tone: 'running', label: 'Building' };
+  return { tone: 'neutral', label: 'No builds yet' };
 }
 
 // Company-initials placeholder used whenever no hero image has been
@@ -33,34 +20,49 @@ function initials(name) {
     .toUpperCase();
 }
 
+// A single <Link> can't wrap the whole card AND contain a second, separately
+// clickable "Update" link — nested <a> tags are invalid HTML and browsers
+// handle the clicks unpredictably. Two sibling Links (thumbnail/name, and
+// the explicit Update affordance) both point at the same project detail
+// page instead, which is where the update flow already lives.
 export default function ProjectCard({ project }) {
+  const status = projectStatus(project);
   return (
-    <Link
-      to={`/projects/${project.id}`}
-      className="group bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all"
-    >
-      <div className="h-32 bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center">
+    <div className="group bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all">
+      <Link to={`/projects/${project.id}`} className="block h-32 bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center">
         {project.thumbnailUrl ? (
           <img src={project.thumbnailUrl} alt="" className="w-full h-full object-cover" />
         ) : (
           <span className="text-2xl font-semibold text-white/90">{initials(project.company_name)}</span>
         )}
-      </div>
+      </Link>
       <div className="p-4">
         <div className="flex items-start justify-between gap-2 mb-1.5">
-          <h3 className="font-medium text-slate-900 truncate">{project.company_name}</h3>
-          <span className={`shrink-0 text-xs font-medium px-2 py-0.5 rounded-full ${statusStyle(project)}`}>
-            {statusLabel(project)}
-          </span>
+          <Link to={`/projects/${project.id}`} className="min-w-0">
+            <h3 className="font-medium text-slate-900 truncate hover:text-indigo-600 transition-colors">
+              {project.company_name}
+            </h3>
+          </Link>
+          <Badge tone={status.tone} className="shrink-0">
+            {status.label}
+          </Badge>
         </div>
-        {project.live_url ? (
-          <span className="flex items-center gap-1 text-sm text-slate-500 truncate">
-            {project.live_url.replace(/^https?:\/\//, '')} <ExternalLink className="w-3 h-3 shrink-0" />
-          </span>
-        ) : (
-          <span className="text-sm text-slate-400">Not deployed yet</span>
-        )}
+        <div className="flex items-center justify-between gap-2">
+          {project.live_url ? (
+            <span className="flex items-center gap-1 text-sm text-slate-500 truncate min-w-0">
+              {project.live_url.replace(/^https?:\/\//, '')} <ExternalLink className="w-3 h-3 shrink-0" />
+            </span>
+          ) : (
+            <span className="text-sm text-slate-400">Not deployed yet</span>
+          )}
+          <Link
+            to={`/projects/${project.id}`}
+            className="shrink-0 flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+          >
+            <Pencil className="w-3.5 h-3.5" /> Update
+          </Link>
+        </div>
       </div>
-    </Link>
+    </div>
   );
 }

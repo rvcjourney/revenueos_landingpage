@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowLeft, Sparkles } from 'lucide-react';
 import { generate } from '../api.js';
+import Card from '../components/ui/Card.jsx';
+import Field from '../components/ui/Field.jsx';
+import Button from '../components/ui/Button.jsx';
+import ThemeSelector from '../components/ThemeSelector.jsx';
 
 export default function NewProject() {
   const navigate = useNavigate();
@@ -33,85 +37,72 @@ export default function NewProject() {
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-8">
-      <div className="max-w-xl mx-auto">
+      <div className="max-w-2xl mx-auto">
         <Link to="/" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mb-6">
           <ArrowLeft className="w-4 h-4" /> Back to dashboard
         </Link>
 
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
-          <h1 className="text-xl font-semibold text-slate-900 mb-1">New Project</h1>
-          <p className="text-sm text-slate-500 mb-6">Describe the site you want — we'll build it for you.</p>
+        <Card padding="lg">
+          <div className="flex items-center gap-2 mb-1">
+            <Sparkles className="w-5 h-5 text-indigo-600" />
+            <h1 className="text-xl font-semibold text-slate-900">New Project</h1>
+          </div>
+          <p className="text-sm text-slate-500 mb-8">Describe the site you want — we'll design, build, and deploy it.</p>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Company name</label>
-              <input
+          <form onSubmit={handleSubmit} className="space-y-8">
+            <section className="space-y-4">
+              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Basics</h2>
+              <Field
+                label="Company name"
                 required
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                placeholder="Acme Corp"
               />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">What do you want built?</label>
-              <textarea
+              <Field
+                as="textarea"
+                label="What do you want built?"
                 required
                 rows={5}
-                placeholder="Describe the landing page you want…"
+                placeholder="A landing page for a project management SaaS aimed at small teams, with a hero, feature highlights, pricing, and a signup CTA…"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                helperText="The more specific you are, the closer the first draft will be to what you want."
               />
-            </div>
+            </section>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Company data (optional)</label>
-              <textarea
+            <section className="space-y-4 pt-6 border-t border-slate-100">
+              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Company details (optional)</h2>
+              <Field
+                as="textarea"
+                label="Company data"
                 rows={4}
-                placeholder="Services, differentiators, stats, contact details…"
+                placeholder="Services, differentiators, stats, clients, contact details…"
                 value={companyData}
                 onChange={(e) => setCompanyData(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                helperText="Anything you paste here gets folded into the copy we write."
               />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Company website (optional)</label>
-              <input
+              <Field
+                label="Company website"
                 placeholder="https://example.com"
                 value={websiteUrl}
                 onChange={(e) => setWebsiteUrl(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
+                helperText="We'll scrape it for tone and facts to match your existing brand."
               />
-            </div>
+            </section>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Theme</label>
-              <select
-                value={theme}
-                onChange={(e) => setTheme(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm focus:border-indigo-500 focus:ring-indigo-500"
-              >
-                <option value="default">Default (match my website)</option>
-                <option value="dark">Dark</option>
-                <option value="warm">Warm</option>
-                <option value="light">Light</option>
-              </select>
-            </div>
+            <section className="space-y-4 pt-6 border-t border-slate-100">
+              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Theme</h2>
+              <ThemeSelector value={theme} onChange={setTheme} />
+            </section>
 
             {error && <p className="text-sm text-red-600">{error}</p>}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white rounded-lg py-2.5 text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors"
-            >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              {loading ? 'Generating…' : 'Generate'}
-            </button>
+            <Button type="submit" size="lg" loading={loading} fullWidth>
+              {loading ? 'Generating…' : 'Generate my site'}
+            </Button>
           </form>
-        </div>
+        </Card>
       </div>
     </div>
   );

@@ -13,6 +13,28 @@ const LOG = '[pseo:read-site]';
 // actual fix.
 const HEADER_NAME_RE = /header|nav(bar)?|navigation|top-?bar/i;
 
+// react-helmet-async checked first — it's the maintained, modern successor;
+// plain react-helmet is effectively unmaintained but still common in older
+// projects, so still worth detecting on its own.
+const HELMET_PACKAGES = ['react-helmet-async', 'react-helmet'];
+
+// "meta"/"seo" are common enough word fragments that a loose substring test
+// would false-positive (e.g. a "Metadata.tsx" unrelated to head tags) — only
+// "seo" is distinctive enough to substring-match; "head"/"meta" alone must
+// match the WHOLE basename, so this never collides with e.g. "Header.tsx"
+// (already handled by HEADER_NAME_RE as a layout component, not a meta one).
+const META_COMPONENT_EXACT_NAMES = new Set(['seo', 'head', 'meta', 'metatags', 'seohead', 'headseo', 'pageseo', 'pagehead', 'documenthead']);
+function isMetaComponentBasename(basename) {
+  const lower = basename.toLowerCase();
+  return META_COMPONENT_EXACT_NAMES.has(lower) || lower.includes('seo');
+}
+
+function reactMajorVersion(reactDepVersion) {
+  if (typeof reactDepVersion !== 'string') return null;
+  const match = reactDepVersion.match(/(\d+)/);
+  return match ? parseInt(match[1], 10) : null;
+}
+
 // Same shape every time, whatever went wrong — a downstream caller never has
 // to guard against a missing key, only against null/empty values within it.
 function emptyProfile(errors) {
@@ -26,6 +48,12 @@ function emptyProfile(errors) {
     routingFile: null,
     existingPages: [],
     componentConventions: null,
+    metaHandling: {
+      approach: 'none-detected',
+      componentPath: null,
+      packageName: null,
+      notes: 'Not detected — profile extraction failed before this could be checked.',
+    },
     errors,
   };
 }
@@ -132,6 +160,74 @@ function extractExistingPages(routerText) {
     pages.push({ path: pathMatch[1], title: compMatch ? humanizeComponentName(compMatch[1]) : pathMatch[1] });
   }
   return pages;
+}
+
+// Detects how the site currently sets <title>/meta description/head tags,
+// so a generated PSEO page can match the same mechanism instead of
+// introducing a second, inconsistent one. Checked in priority order: an
+// installed Helmet package is the strongest, cheapest signal (already-parsed
+// package.json deps, no extra fetch); then a custom SEO/Head/Meta wrapper
+// component; then a direct document.title assignment; then React 19's
+// native <title>/<meta> support, corroborated by an actual JSX literal, not
+// just the React version alone. The document.title/native-react19 checks
+// only scan `routerText` (already fetched for existingPages, see below) —
+// not a full-repo scan — same minimal-extra-fetches philosophy as the rest
+// of this file. Never throws; same shape regardless of what's found.
+function detectMetaHandling({ deps, relPaths, routerText, appDir }) {
+  const metaComponentMatcher = { test: (basename) => isMetaComponentBasename(basename) };
+  const componentPathRel = findComponentPath(relPaths, metaComponentMatcher);
+  const componentPath = componentPathRel ? toAbsolute(appDir, componentPathRel) : null;
+
+  const helmetPackageName = HELMET_PACKAGES.find((pkg) => deps[pkg]) || null;
+  if (helmetPackageName) {
+    const importConfirmed =
+      routerText && (routerText.includes(`from '${helmetPackageName}'`) || routerText.includes(`from "${helmetPackageName}"`));
+    return {
+      approach: helmetPackageName,
+      componentPath,
+      packageName: helmetPackageName,
+      notes:
+        `${helmetPackageName} found in package.json dependencies${importConfirmed ? ', confirmed via import in the routing file' : ''}.` +
+        (componentPath ? ` A custom wrapper component was also found at ${componentPath}.` : ''),
+    };
+  }
+
+  if (componentPath) {
+    return {
+      approach: 'custom-seo-component',
+      componentPath,
+      packageName: null,
+      notes: `No helmet package found; a custom SEO/meta component was found at ${componentPath}.`,
+    };
+  }
+
+  if (routerText && /document\.title\s*=/.test(routerText)) {
+    return {
+      approach: 'none-detected',
+      componentPath: null,
+      packageName: null,
+      notes:
+        'No helmet package or custom SEO component found; direct document.title assignment detected in the routing file — pages likely set the title imperatively.',
+    };
+  }
+
+  const reactMajor = reactMajorVersion(deps.react);
+  const hasNativeHeadTags = routerText && /<title[\s>]|<meta\s/.test(routerText);
+  if (reactMajor >= 19 && hasNativeHeadTags) {
+    return {
+      approach: 'native-react19',
+      componentPath: null,
+      packageName: null,
+      notes: `React ${reactMajor} detected with native <title>/<meta> JSX usage found in the routing file.`,
+    };
+  }
+
+  return {
+    approach: 'none-detected',
+    componentPath: null,
+    packageName: null,
+    notes: 'No meta/head management approach (Helmet package, custom SEO component, document.title, or React 19 native tags) could be detected from the files scanned.',
+  };
 }
 
 // Reads a project's deployed site repo (GitHub, same source of truth
@@ -254,8 +350,9 @@ export async function readSiteProfile(project) {
     ['src/App.tsx', 'src/App.jsx'].find((p) => relPaths.includes(p)) ||
     null;
   let existingPages = [];
+  let routerText = null;
   if (routingFileRel) {
-    const routerText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, routingFileRel));
+    routerText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, routingFileRel));
     if (routerText) {
       existingPages = extractExistingPages(routerText);
       if (!existingPages.length) errors.push(`Found routing file ${routingFileRel} but no <Route> entries were parseable from it`);
@@ -273,6 +370,8 @@ export async function readSiteProfile(project) {
     usesUiSubfolder: componentsDir ? relPaths.some((p) => p.startsWith(`${componentsDir}/ui/`)) : false,
   };
 
+  const metaHandling = detectMetaHandling({ deps, relPaths, routerText, appDir });
+
   const routingFile = routingFileRel ? toAbsolute(appDir, routingFileRel) : null;
   const profile = {
     appDir,
@@ -283,6 +382,7 @@ export async function readSiteProfile(project) {
     footerComponentPath: footerComponentPath ? toAbsolute(appDir, footerComponentPath) : null,
     routingFile,
     existingPages,
+    metaHandling,
     componentConventions,
     errors,
   };
@@ -290,7 +390,8 @@ export async function readSiteProfile(project) {
   console.log(
     `${LOG} profile built — framework=${profile.framework} styling=${profile.stylingApproach} ` +
       `header=${profile.headerComponentPath || 'none'} footer=${profile.footerComponentPath || 'none'} ` +
-      `routingFile=${profile.routingFile || 'none'} pages=${profile.existingPages.length} errors=${errors.length}`
+      `routingFile=${profile.routingFile || 'none'} pages=${profile.existingPages.length} ` +
+      `metaHandling=${profile.metaHandling.approach} errors=${errors.length}`
   );
   return profile;
 }

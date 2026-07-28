@@ -13,8 +13,19 @@ const TLS_MODE = process.env.CADDY_TLS_MODE || 'http01';
 // subject to Let's Encrypt's ~50-certificates-per-registered-domain-per-week
 // limit, which WILL be hit once dozens of new client sites are onboarded in
 // the same week. Migrate to wildcardSiteConfig() before that happens.
+//
+// Every generated site is a wouter/react-router SPA — every route beyond `/`
+// is client-side only, so a direct/hard load of any deep link (e.g.
+// /services, or a PSEO page) has no matching file on disk and must still
+// serve index.html for the JS router to take over; without this, Caddy 404s
+// anything that isn't `/` itself. `try_files {path} /index.html` handles
+// both cases correctly: a real static asset (JS/CSS/an image that DOES
+// exist) matches {path} first and is served as-is, and only a path with no
+// matching file on disk falls through to index.html. Must come before
+// file_server — try_files is what may rewrite the request URI, and
+// file_server then serves whatever URI it was left with.
 function http01SiteConfig({ subdomain, distDir }) {
-  return `${subdomain} {\n\troot * ${distDir}\n\tfile_server\n\tencode gzip\n}\n`;
+  return `${subdomain} {\n\troot * ${distDir}\n\ttry_files {path} /index.html\n\tfile_server\n\tencode gzip\n}\n`;
 }
 
 // Not implemented — the migration target. Once b2botix.ai's DNS moves to a

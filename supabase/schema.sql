@@ -72,3 +72,44 @@ alter table lpb_projects add column if not exists user_id uuid references auth.u
 alter table lpb_generations add column if not exists user_id uuid references auth.users(id);
 create index if not exists lpb_projects_user_id_idx on lpb_projects(user_id);
 create index if not exists lpb_generations_user_id_idx on lpb_generations(user_id);
+
+-- PSEO module (Phase 1 scaffold, see CLAUDE.md §14) — fully separate from the
+-- main generation pipeline above. One lpb_pseo_plans row per monthly planning
+-- cycle per project; one lpb_pseo_entries row per keyword/page within a plan.
+-- project_id/user_id are denormalized onto entries too (not just reached via
+-- a join back through plan_id), same reasoning as lpb_generations.user_id
+-- above — every route can filter ownership/project with a single .eq() per
+-- table instead of a join.
+create table if not exists lpb_pseo_plans (
+  id uuid primary key default gen_random_uuid(),
+  project_id text references lpb_projects(id),
+  user_id uuid references auth.users(id),
+  month_index int not null,
+  publish_rate int,
+  status text not null default 'draft',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists lpb_pseo_entries (
+  id uuid primary key default gen_random_uuid(),
+  plan_id uuid references lpb_pseo_plans(id),
+  project_id text references lpb_projects(id),
+  user_id uuid references auth.users(id),
+  keyword text,
+  topic text,
+  page_type text,
+  seo_notes text,
+  geo_notes text,
+  aeo_notes text,
+  status text not null default 'pending',
+  scheduled_date date,
+  live_url text,
+  page_path text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists lpb_pseo_plans_project_id_idx on lpb_pseo_plans(project_id);
+create index if not exists lpb_pseo_plans_user_id_idx on lpb_pseo_plans(user_id);
+create index if not exists lpb_pseo_entries_plan_id_idx on lpb_pseo_entries(plan_id);
+create index if not exists lpb_pseo_entries_project_id_idx on lpb_pseo_entries(project_id);
+create index if not exists lpb_pseo_entries_user_id_idx on lpb_pseo_entries(user_id);

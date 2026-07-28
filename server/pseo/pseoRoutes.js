@@ -1,0 +1,190 @@
+import { Router } from 'express';
+import { supabase } from '../lib/supabase.js';
+import { generatePlan } from './plannerAgent.js';
+
+const router = Router();
+
+// POST /api/pseo/plans — body { projectId }
+// Generates the next monthly PSEO plan for a project: pulls stored company
+// context + prior months' keywords, calls the planner agent, and persists
+// one lpb_pseo_plans row plus its lpb_pseo_entries rows. Phase 1 scaffold
+// only — no scheduling/publish logic here yet, see CLAUDE.md §14.
+router.post('/plans', async (req, res) => {
+  const { projectId } = req.body;
+  // DIAGNOSTIC (temporary — see the PSEO-hang investigation): confirms the
+  // request is even reaching this handler at all, and with what identity.
+  console.log(`[pseo:plans] request received — projectId=${projectId} userId=${req.user?.id}`);
+
+  try {
+    if (!projectId) return res.status(400).json({ error: 'projectId is required' });
+
+    // Scoped to the caller's own project — an id belonging to another user
+    // 404s exactly like a nonexistent one, same convention as generate.js's
+    // update-mode project lookup.
+    const { data: project, error: projectError } = await supabase
+      .from('lpb_projects')
+      .select('*')
+      .eq('id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
+    console.log(
+      `[pseo:plans] project ownership check — found=${!!project} error=${projectError?.message || 'none'}`
+    );
+    if (projectError || !project) {
+      return res.status(404).json({ error: 'project not found' });
+    }
+
+    // company_data/scraped_text live on lpb_generations, not lpb_projects —
+    // pull them from this project's most recent generation, the same
+    // plain-queries-plus-merge pattern projects.js already uses for
+    // stage/thumbnail. Not scoped to mode="new" specifically — an update-mode
+    // generation's company_data (raw free text) is still better context than
+    // nothing if that's all that exists for this project.
+    const { data: latestGeneration } = await supabase
+      .from('lpb_generations')
+      .select('company_data, scraped_text')
+      .eq('project_id', projectId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const { data: latestPlan, error: latestPlanError } = await supabase
+      .from('lpb_pseo_plans')
+      .select('month_index')
+      .eq('project_id', projectId)
+      .order('month_index', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (latestPlanError) {
+      console.error('Supabase select from lpb_pseo_plans failed:', latestPlanError);
+      return res.status(500).json({ error: latestPlanError.message });
+    }
+    const monthIndex = (latestPlan?.month_index || 0) + 1;
+
+    // Only meaningful from month 2 onward, but harmless (and simpler) to always
+    // fetch — reads state fresh from the DB rather than trusting anything held
+    // in memory across requests.
+    const { data: priorEntries, error: priorEntriesError } = await supabase
+      .from('lpb_pseo_entries')
+      .select('keyword')
+      .eq('project_id', projectId);
+    if (priorEntriesError) {
+      console.error('Supabase select from lpb_pseo_entries failed:', priorEntriesError);
+      return res.status(500).json({ error: priorEntriesError.message });
+    }
+    const existingKeywords = (priorEntries || []).map((e) => e.keyword).filter(Boolean);
+
+    let entries;
+    try {
+      console.log(
+        `[pseo:plans] calling generatePlan — monthIndex=${monthIndex} existingKeywords=${existingKeywords.length}`
+      );
+      entries = await generatePlan(
+        {
+          company_name: project.company_name,
+          live_url: project.live_url,
+          company_data: latestGeneration?.company_data || null,
+          scraped_text: latestGeneration?.scraped_text || null,
+        },
+        monthIndex,
+        existingKeywords
+      );
+      console.log(`[pseo:plans] generatePlan returned — entryCount=${entries.length}`);
+    } catch (err) {
+      console.error('[pseo:plans] generatePlan threw:', err);
+      return res.status(502).json({ error: `Planner agent failed: ${err.message}` });
+    }
+
+    console.log(`[pseo:plans] inserting lpb_pseo_plans row — monthIndex=${monthIndex}`);
+    const { data: plan, error: planError } = await supabase
+      .from('lpb_pseo_plans')
+      .insert({ project_id: projectId, user_id: req.user.id, month_index: monthIndex, status: 'draft' })
+      .select()
+      .single();
+    if (planError) {
+      console.error('Supabase insert into lpb_pseo_plans failed:', planError);
+      return res.status(500).json({ error: planError.message });
+    }
+    console.log(`[pseo:plans] plan inserted — planId=${plan.id}, inserting ${entries.length} entries`);
+
+    const { data: insertedEntries, error: entriesError } = await supabase
+      .from('lpb_pseo_entries')
+      .insert(
+        entries.map((entry) => ({
+          plan_id: plan.id,
+          project_id: projectId,
+          user_id: req.user.id,
+          keyword: entry.keyword,
+          topic: entry.topic,
+          page_type: entry.page_type,
+          seo_notes: entry.seo_notes,
+          geo_notes: entry.geo_notes,
+          aeo_notes: entry.aeo_notes,
+          status: 'pending',
+        }))
+      )
+      .select();
+    if (entriesError) {
+      console.error('Supabase insert into lpb_pseo_entries failed:', entriesError);
+      return res.status(500).json({ error: entriesError.message, plan });
+    }
+    console.log(`[pseo:plans] entries inserted — count=${insertedEntries.length}, responding 200`);
+
+    res.json({ plan, entries: insertedEntries });
+  } catch (err) {
+    // DIAGNOSTIC: catch-all so an unexpected throw anywhere above (a bug, a
+    // client library throwing instead of returning {error}, etc.) can never
+    // leave the request hanging with no response and no server-side trace.
+    console.error('[pseo:plans] unhandled error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
+// GET /api/pseo/plans/:projectId — all plans + their entries for a project,
+// user-scoped, ordered by month_index. Always reads from the DB rather than
+// any in-memory state, so progress is fully persistent across arbitrarily
+// long gaps between sessions.
+router.get('/plans/:projectId', async (req, res) => {
+  const { projectId } = req.params;
+
+  const { data: plans, error: plansError } = await supabase
+    .from('lpb_pseo_plans')
+    .select('*')
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .order('month_index', { ascending: true });
+  if (plansError) {
+    console.error('Supabase select from lpb_pseo_plans failed:', plansError);
+    return res.status(500).json({ error: plansError.message });
+  }
+
+  if (!plans.length) {
+    return res.json([]);
+  }
+
+  const { data: entries, error: entriesError } = await supabase
+    .from('lpb_pseo_entries')
+    .select('*')
+    .in(
+      'plan_id',
+      plans.map((p) => p.id)
+    )
+    .eq('user_id', req.user.id)
+    .order('created_at', { ascending: true });
+  if (entriesError) {
+    console.error('Supabase select from lpb_pseo_entries failed:', entriesError);
+    return res.status(500).json({ error: entriesError.message });
+  }
+
+  const entriesByPlan = new Map();
+  for (const entry of entries) {
+    if (!entriesByPlan.has(entry.plan_id)) entriesByPlan.set(entry.plan_id, []);
+    entriesByPlan.get(entry.plan_id).push(entry);
+  }
+
+  res.json(plans.map((plan) => ({ ...plan, entries: entriesByPlan.get(plan.id) || [] })));
+});
+
+export default router;

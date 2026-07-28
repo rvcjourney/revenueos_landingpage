@@ -6,6 +6,7 @@ import generateRouter from './routes/generate.js';
 import replitAppsRouter from './routes/replitApps.js';
 import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
+import pseoRouter from './pseo/pseoRoutes.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 
@@ -28,6 +29,7 @@ app.use('/api/generate', generateRouter);
 app.use('/api/replit-apps', replitAppsRouter);
 app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
+app.use('/api/pseo', pseoRouter);
 
 const port = process.env.PORT || 3001;
 app.listen(port, () => console.log(`Server listening on :${port}`));

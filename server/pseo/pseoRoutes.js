@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { generatePlan } from './plannerAgent.js';
 import { readSiteProfile } from './readSite.js';
+import { researchCompetitors } from './competitorResearch.js';
 
 const router = Router();
 
@@ -224,6 +225,29 @@ router.post('/read-site', async (req, res) => {
     // for a genuinely unexpected bug, same convention as POST /plans' own
     // catch-all above.
     console.error('[pseo:read-site] unhandled error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/pseo/research — body { keyword }. Test endpoint for the
+// "competitor research" agent (step 2 of the page-generation pipeline,
+// CLAUDE.md §14) — just runs researchCompetitors() and returns whatever it
+// found. Takes a raw keyword string, not a project/entry id, since this is
+// standalone testing before it's wired into the plan-entry flow; no
+// persistence, no chaining into any further step.
+router.post('/research', async (req, res) => {
+  const { keyword } = req.body;
+  if (!keyword) return res.status(400).json({ error: 'keyword is required' });
+
+  try {
+    const result = await researchCompetitors(keyword);
+    res.json(result);
+  } catch (err) {
+    // researchCompetitors is designed to never throw (it degrades to the
+    // same shape with `errors` populated instead) — this is only a safety
+    // net for a genuinely unexpected bug, same convention as the other test
+    // endpoints above.
+    console.error('[pseo:competitor] unhandled error:', err);
     res.status(500).json({ error: err.message });
   }
 });

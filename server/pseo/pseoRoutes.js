@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase.js';
 import { generatePlan } from './plannerAgent.js';
 import { readSiteProfile } from './readSite.js';
 import { researchCompetitors } from './competitorResearch.js';
+import { planPage } from './pagePlanner.js';
 
 const router = Router();
 
@@ -249,6 +250,75 @@ router.post('/research', async (req, res) => {
     // endpoints above.
     console.error('[pseo:competitor] unhandled error:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/pseo/plan-page — body { projectId, entryId }. Test endpoint for
+// the "page planner" agent (step 3 of the page-generation pipeline, CLAUDE.md
+// §14) — chains step 1 (read-site) -> step 2 (competitor research, honoring
+// PSEO_RESEARCH_FIXTURE) -> step 3 (page planner) for one real plan entry and
+// returns all three so a bad blueprint can be traced back to bad input from
+// an earlier step. No persistence, no chaining into content writing/page
+// creation.
+router.post('/plan-page', async (req, res) => {
+  const { projectId, entryId } = req.body;
+  if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
+
+  // Scoped to the caller's own project — same convention as every other
+  // route above.
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  // Scoped to both this project AND this user, not just the user — an entry
+  // id that's real but belongs to a different project than projectId still
+  // 404s, same don't-leak-which-part-was-wrong principle as elsewhere.
+  const { data: entry, error: entryError } = await supabase
+    .from('lpb_pseo_entries')
+    .select('*')
+    .eq('id', entryId)
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (entryError || !entry) {
+    return res.status(404).json({ error: 'entry not found' });
+  }
+
+  // company_data lives on lpb_generations, not lpb_projects — same lookup as
+  // POST /plans above.
+  const { data: latestGeneration } = await supabase
+    .from('lpb_generations')
+    .select('company_data')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  try {
+    const siteProfile = await readSiteProfile(project);
+    const competitorInsights = await researchCompetitors(entry.keyword);
+    const blueprint = await planPage({
+      entry,
+      companyData: latestGeneration?.company_data || null,
+      siteProfile,
+      competitorInsights,
+    });
+    res.json({ siteProfile, competitorInsights, blueprint });
+  } catch (err) {
+    // Unlike readSiteProfile()/researchCompetitors(), planPage() is designed
+    // to THROW on a malformed blueprint rather than degrade to a partial
+    // result (a broken blueprint isn't safely usable by a content-writing
+    // step) — so a genuine failure here is expected to be possible, not just
+    // an unexpected-bug safety net. Same 502 convention as POST /plans'
+    // "Planner agent failed" for an AI-call failure.
+    console.error('[pseo:page-planner] unhandled error:', err);
+    res.status(502).json({ error: err.message });
   }
 });
 

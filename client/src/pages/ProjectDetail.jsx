@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil } from 'lucide-react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText } from 'lucide-react';
 import { fetchProjects, fetchMe, generate, markGenerationComplete } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
@@ -26,6 +26,7 @@ function deriveStatus(progress, project) {
 
 export default function ProjectDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [project, setProject] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [activeGenerationId, setActiveGenerationId] = useState(null);
@@ -128,6 +129,9 @@ export default function ProjectDetail() {
             </div>
             <p className="text-xs text-slate-400">{project.id}</p>
           </div>
+          <Button variant="secondary" size="md" className="shrink-0" onClick={() => navigate(`/projects/${project.id}/pseo`)}>
+            <FileText className="w-4 h-4" /> Content plan
+          </Button>
           {liveUrl && (
             <a
               href={liveUrl}

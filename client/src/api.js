@@ -56,3 +56,46 @@ export async function fetchGenerationProgress(id) {
 export async function markGenerationComplete(id) {
   await fetch(`/api/generations/${id}/complete`, { method: 'POST', headers: await authHeaders() });
 }
+
+// PSEO (see CLAUDE.md §14) — phase 2 plan/entry viewing+editing. Returns []
+// if no plan has ever been generated for this project yet.
+export async function fetchPseoPlans(projectId) {
+  const res = await fetch(`/api/pseo/plans/${projectId}`, { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load content plan');
+  return res.json();
+}
+
+// Takes 2-4 minutes (a single large Claude call) — the caller is expected to
+// show its own waiting state for the duration, there's no polling here.
+export async function generatePseoPlan(projectId) {
+  const res = await fetch('/api/pseo/plans', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to generate content plan');
+  return data;
+}
+
+export async function updatePseoEntry(id, fields) {
+  const res = await fetch(`/api/pseo/entries/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify(fields),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update entry');
+  return data;
+}
+
+export async function bulkUpdatePseoEntries(ids, status) {
+  const res = await fetch('/api/pseo/entries/bulk', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ ids, status }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to bulk-update entries');
+  return data;
+}

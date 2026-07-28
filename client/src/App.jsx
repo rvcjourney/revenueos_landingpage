@@ -5,6 +5,7 @@ import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import NewProject from './pages/NewProject.jsx';
 import ProjectDetail from './pages/ProjectDetail.jsx';
+import PseoPlan from './pages/PseoPlan.jsx';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -44,6 +45,14 @@ export default function App() {
           element={
             <RequireAuth>
               <ProjectDetail />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/pseo"
+          element={
+            <RequireAuth>
+              <PseoPlan />
             </RequireAuth>
           }
         />

@@ -3,6 +3,9 @@ const TONES = {
   failed: 'bg-red-100 text-red-700',
   running: 'bg-amber-100 text-amber-700',
   neutral: 'bg-slate-100 text-slate-600',
+  // Added for PSEO entry statuses (CLAUDE.md §14) — approved doesn't map
+  // cleanly onto any existing tone's meaning, so it gets its own.
+  approved: 'bg-indigo-100 text-indigo-700',
 };
 
 // Generalizes the status-pill pattern that used to be inline in

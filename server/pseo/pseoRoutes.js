@@ -4,6 +4,12 @@ import { generatePlan } from './plannerAgent.js';
 
 const router = Router();
 
+const ENTRY_STATUSES = ['pending', 'approved', 'scheduled', 'published'];
+// Only these are user-editable via PATCH — plan_id/project_id/user_id/id/
+// created_at/scheduled_date/live_url/page_path are either identity columns
+// or owned by a later phase (scheduler/publish) that doesn't exist yet.
+const ENTRY_EDITABLE_FIELDS = ['keyword', 'topic', 'page_type', 'seo_notes', 'geo_notes', 'aeo_notes', 'status'];
+
 // POST /api/pseo/plans — body { projectId }
 // Generates the next monthly PSEO plan for a project: pulls stored company
 // context + prior months' keywords, calls the planner agent, and persists
@@ -185,6 +191,75 @@ router.get('/plans/:projectId', async (req, res) => {
   }
 
   res.json(plans.map((plan) => ({ ...plan, entries: entriesByPlan.get(plan.id) || [] })));
+});
+
+// PATCH /api/pseo/entries/bulk — body { ids: [...], status }. Bulk approve
+// (or any other single-status bulk transition) in one round trip instead of
+// looping the single-entry PATCH below client-side. Registered before
+// PATCH /entries/:id so Express doesn't match "bulk" as an :id value.
+router.patch('/entries/bulk', async (req, res) => {
+  const { ids, status } = req.body;
+  if (!Array.isArray(ids) || !ids.length) {
+    return res.status(400).json({ error: 'ids must be a non-empty array' });
+  }
+  if (!ENTRY_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${ENTRY_STATUSES.join(', ')}` });
+  }
+
+  // .eq('user_id', ...) is what actually enforces ownership here — ids the
+  // caller doesn't own are silently excluded from the update rather than
+  // erroring, same "matching rows only" semantics as every other user-scoped
+  // update in this codebase.
+  const { data, error } = await supabase
+    .from('lpb_pseo_entries')
+    .update({ status })
+    .in('id', ids)
+    .eq('user_id', req.user.id)
+    .select();
+  if (error) {
+    console.error('Supabase bulk update to lpb_pseo_entries failed:', error);
+    return res.status(500).json({ error: error.message });
+  }
+
+  res.json({ entries: data });
+});
+
+// PATCH /api/pseo/entries/:id — updates one entry's editable fields. Only
+// keys in ENTRY_EDITABLE_FIELDS that are actually present in the body are
+// applied — everything else on the row (plan_id, project_id, timestamps,
+// the not-yet-used scheduling/publish columns) is left untouched.
+router.patch('/entries/:id', async (req, res) => {
+  const { id } = req.params;
+
+  if (Object.prototype.hasOwnProperty.call(req.body, 'status') && !ENTRY_STATUSES.includes(req.body.status)) {
+    return res.status(400).json({ error: `status must be one of: ${ENTRY_STATUSES.join(', ')}` });
+  }
+
+  const updates = {};
+  for (const field of ENTRY_EDITABLE_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+      updates[field] = req.body[field];
+    }
+  }
+  if (!Object.keys(updates).length) {
+    return res.status(400).json({ error: 'No editable fields provided' });
+  }
+
+  // Scoped to the caller's own entry — an id belonging to another user 404s
+  // exactly like a nonexistent one, same convention used everywhere else in
+  // this codebase (generate.js's project lookup, POST /plans above).
+  const { data, error } = await supabase
+    .from('lpb_pseo_entries')
+    .update(updates)
+    .eq('id', id)
+    .eq('user_id', req.user.id)
+    .select()
+    .single();
+  if (error || !data) {
+    return res.status(404).json({ error: 'entry not found' });
+  }
+
+  res.json(data);
 });
 
 export default router;

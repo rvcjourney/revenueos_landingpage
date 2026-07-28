@@ -3,8 +3,8 @@ import Anthropic from '@anthropic-ai/sdk';
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 const LOG = '[pseo:content-writer]';
-const MAX_TOKENS = 4000; // one section/FAQ-batch/answer-first block per call — plenty of headroom
-const SECTION_RETRIES = 1; // "retry once, then include an error marker and continue" per CLAUDE.md §14
+const MAX_TOKENS = 4000; // one section/FAQ-answer/answer-first block per call — plenty of headroom
+const SECTION_RETRIES = 1; // "retry once, then degrade" per CLAUDE.md §14 — an error marker for a section, but a dropped item for FAQ (see the FAQ loop below)
 
 // Word-budget control — confirmed in real testing the writer overshoots
 // badly (~6,300 words) against a fixed word target without an explicit
@@ -141,7 +141,7 @@ function normalizeActionPath(rawPath, validPaths) {
   return '/';
 }
 
-// Shared by both buildSectionPrompt() and buildFaqPrompt() — same
+// Shared by both buildSectionPrompt() and buildFaqAnswerPrompt() — same
 // real-links-only, no-anchors instruction either way.
 function formatInternalLinksBlock(internalLinks) {
   return internalLinks.length
@@ -211,37 +211,46 @@ Rules:
 - Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
-function buildFaqPrompt({ faqItems, blueprint, companyData, internalLinks }) {
-  const list = faqItems
-    .map((f, i) => `${i + 1}. Q: ${f.question}\n   Guidance: ${f.answerGuidance || 'Answer directly and concisely.'}`)
-    .join('\n');
+// One question per call, plain HTML out — deliberately NOT a batched JSON
+// array anymore. Confirmed in real testing: a single batched call returning
+// a JSON array of all answers is a genuine fragility source (one malformed
+// array — "Expected ',' or ']' after array element" — poisoned every answer
+// with the same error string, which then also leaked into the FAQPage
+// JSON-LD, i.e. a page that would have shipped broken). Per-question plain
+// text has no array-level JSON to break in the first place, and matches the
+// same reliable pattern already used for section bodies and the
+// answer-first block (stripCodeFence(), no JSON.parse at all).
+function buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks }) {
   const internalLinksBlock = formatInternalLinksBlock(internalLinks);
-  return `You are writing the FAQ section for a web page about "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}".
+  return `You are writing the answer to ONE frequently-asked question for a web page about "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}".
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
 
-For each question below, write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short <ul> if genuinely list-like) — snippet/voice-answer friendly, answering the question directly in the first sentence. Follow each question's guidance. Never invent a specific statistic/figure/source URL — use neutral attributive phrasing and an inline [STAT: <what's needed>] marker if a stat is genuinely needed (same rule as the rest of the page).
+Question: ${faqItem?.question}
+Guidance: ${faqItem?.answerGuidance || 'Answer directly and concisely.'}
 
-Available internal links (use naturally ONLY if genuinely relevant to a specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
+Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short <ul> if genuinely list-like) — snippet/voice-answer friendly, answering the question directly in the first sentence. Never invent a specific statistic/figure/source URL — use neutral attributive phrasing and an inline [STAT: <what's needed>] marker if a stat is genuinely needed (same rule as the rest of the page).
+
+Available internal links (use naturally ONLY if genuinely relevant to this specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
 ${internalLinksBlock}
 
-Questions:
-${list}
-
-Output STRICT JSON only — no prose before or after, no markdown code fences. A JSON array of exactly ${faqItems.length} strings, in the same order as the questions above, where each string is that question's answer as HTML:
-["<p>...</p>", "<p>...</p>", ...]`;
+Output ONLY the HTML for this answer — no prose commentary, no code fences, no JSON, no restating the question.`;
 }
 
 // Turns a page blueprint (step 3) into full page content, section by
 // section — step 4 of the page-generation pipeline (CLAUDE.md §14). Each
-// outline section is its own streaming Claude call (never a plain
-// messages.create(), same confirmed-necessary reason as plannerAgent.js/
-// pagePlanner.js) so a long overall run never looks hung and one bad
-// section can't take down the whole page. Never throws — every failure
-// (a section, the FAQ, or the answer-first block) retries once and then
-// degrades to an inline error marker for just that piece, logged clearly,
-// so the rest of the page still comes back usable.
+// outline section, each FAQ answer, and the answer-first block are all
+// their own streaming Claude call (never a plain messages.create(), same
+// confirmed-necessary reason as plannerAgent.js/pagePlanner.js) so a long
+// overall run never looks hung and one bad piece can't take down the whole
+// page. Never throws, and never writes an error string into content either
+// (confirmed in real testing that a batched-FAQ parse failure did exactly
+// that, leaking into the FAQPage JSON-LD too): a section or the
+// answer-first block retries once and then degrades to an inline error
+// marker for just that piece; a FAQ answer retries once and then is
+// dropped entirely rather than degraded, since a missing FAQ item is
+// harmless but a visibly broken one (in prose AND structured data) isn't.
 export async function writePageContent({ blueprint, companyData, siteProfile }) {
   console.log(`${LOG} starting — pageType="${blueprint?.pageType}" primaryKeyword="${blueprint?.primaryKeyword}"`);
 
@@ -313,32 +322,27 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
   }
 
   const faqItems = Array.isArray(blueprint?.faq) ? blueprint.faq : [];
-  let faq = [];
+  const faq = [];
   if (faqItems.length) {
-    console.log(`${LOG} writing FAQ section — ${faqItems.length} questions`);
-    const faqAttempt = await callWithRetry('FAQ section', () =>
-      streamClaudeText(buildFaqPrompt({ faqItems, blueprint, companyData, internalLinks }))
-    );
-    if (faqAttempt.error) {
-      console.error(`${LOG} FAQ generation FAILED after retry: ${faqAttempt.error}`);
-      faq = faqItems.map((f) => ({ question: f.question, answerHtml: `<p><em>[Answer generation failed: ${faqAttempt.error}]</em></p>` }));
-    } else {
-      try {
-        const parsed = JSON.parse(stripCodeFence(faqAttempt.text));
-        if (!Array.isArray(parsed)) throw new Error('FAQ response was not a JSON array');
-        faq = faqItems.map((f, i) => ({
-          question: f.question,
-          answerHtml: typeof parsed[i] === 'string' ? parsed[i] : '<p><em>[Missing answer for this question]</em></p>',
-        }));
-        console.log(`${LOG} FAQ section done — ${faq.length} answers`);
-      } catch (err) {
-        console.error(`${LOG} FAQ response failed to parse: ${err.message}`);
-        faq = faqItems.map((f) => ({
-          question: f.question,
-          answerHtml: `<p><em>[Answer generation failed: could not parse response — ${err.message}]</em></p>`,
-        }));
+    console.log(`${LOG} writing FAQ section — ${faqItems.length} questions, one call per question`);
+    for (let i = 0; i < faqItems.length; i++) {
+      const faqItem = faqItems[i];
+      console.log(`${LOG} writing FAQ answer ${i + 1}/${faqItems.length}: "${faqItem?.question}"`);
+      const attempt = await callWithRetry(`FAQ answer "${faqItem?.question}"`, () =>
+        streamClaudeText(buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks }))
+      );
+      if (attempt.error) {
+        // Never write a generation-error string into content — it would
+        // land in both the rendered FAQ AND the FAQPage JSON-LD (confirmed
+        // this exact failure mode shipped broken in real testing). A page
+        // with fewer good FAQs beats one with visible error strings in it,
+        // so this question is dropped entirely rather than degraded.
+        console.error(`${LOG} FAQ answer ${i + 1}/${faqItems.length} FAILED after retry — dropping this question: ${attempt.error}`);
+        continue;
       }
+      faq.push({ question: faqItem?.question, answerHtml: stripCodeFence(attempt.text) });
     }
+    console.log(`${LOG} FAQ section done — ${faq.length}/${faqItems.length} answers generated`);
   } else {
     console.log(`${LOG} no FAQ items in blueprint — skipping FAQ generation`);
   }

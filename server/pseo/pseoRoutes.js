@@ -5,6 +5,7 @@ import { readSiteProfile } from './readSite.js';
 import { researchCompetitors } from './competitorResearch.js';
 import { planPage } from './pagePlanner.js';
 import { writePageContent } from './contentWriter.js';
+import { renderPageTsx } from './renderPage.js';
 
 const router = Router();
 
@@ -377,6 +378,71 @@ router.post('/write-content', async (req, res) => {
     // here almost certainly came from planPage()'s own malformed-blueprint
     // check, same as POST /plan-page's catch above.
     console.error('[pseo:content-writer] unhandled error:', err);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// POST /api/pseo/render-page — body { projectId, entryId }. Test endpoint
+// for the deterministic .tsx renderer (step 6 of the page-generation
+// pipeline, CLAUDE.md §14) — chains steps 1 -> 2 -> 3 -> 4 -> 6 for one real
+// plan entry and returns the generated source for review. renderPageTsx()
+// itself makes NO Claude call (deterministic, from a fixed template) — every
+// Claude-heavy step here is 1/2/3/4, same as POST /write-content. Does NOT
+// write the file to the repo, register a route, or deploy anything — that's
+// step 7, not built yet.
+router.post('/render-page', async (req, res) => {
+  const { projectId, entryId } = req.body;
+  if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  const { data: entry, error: entryError } = await supabase
+    .from('lpb_pseo_entries')
+    .select('*')
+    .eq('id', entryId)
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (entryError || !entry) {
+    return res.status(404).json({ error: 'entry not found' });
+  }
+
+  const { data: latestGeneration } = await supabase
+    .from('lpb_generations')
+    .select('company_data')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const companyData = latestGeneration?.company_data || null;
+
+  try {
+    const siteProfile = await readSiteProfile(project);
+    const competitorInsights = await researchCompetitors(entry.keyword);
+    const blueprint = await planPage({ entry, companyData, siteProfile, competitorInsights });
+    const content = await writePageContent({ blueprint, companyData, siteProfile });
+    const rendered = renderPageTsx({
+      content,
+      blueprint,
+      siteProfile,
+      entry,
+      slug: entry.keyword,
+      companyName: project.company_name,
+    });
+    res.json(rendered);
+  } catch (err) {
+    // renderPageTsx() itself is synchronous and never throws (no I/O, no
+    // Claude call) — a throw reaching here came from one of the earlier
+    // steps, same as POST /write-content's catch above.
+    console.error('[pseo:render-page] unhandled error:', err);
     res.status(502).json({ error: err.message });
   }
 });

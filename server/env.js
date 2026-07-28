@@ -15,6 +15,7 @@ const REQUIRED_ENV_VARS = [
   'SUPABASE_KEY',
   'GITHUB_TOKEN',
   'GITHUB_ORG',
+  'SERPAPI_API_KEY',
 ];
 
 const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);

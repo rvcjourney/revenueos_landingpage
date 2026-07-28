@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { generatePlan } from './plannerAgent.js';
+import { readSiteProfile } from './readSite.js';
 
 const router = Router();
 
@@ -191,6 +192,40 @@ router.get('/plans/:projectId', async (req, res) => {
   }
 
   res.json(plans.map((plan) => ({ ...plan, entries: entriesByPlan.get(plan.id) || [] })));
+});
+
+// POST /api/pseo/read-site — body { projectId }. Test endpoint for the
+// "read the site" agent (step 1 of the page-generation pipeline, CLAUDE.md
+// §14) — just runs readSiteProfile() and returns whatever it found. Does NOT
+// persist the profile anywhere or trigger any further step; that wiring is
+// deliberately deferred until the profile shape itself has been reviewed.
+router.post('/read-site', async (req, res) => {
+  const { projectId } = req.body;
+  if (!projectId) return res.status(400).json({ error: 'projectId is required' });
+
+  // Same ownership check as POST /plans above — an id belonging to another
+  // user 404s exactly like a nonexistent one.
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  try {
+    const profile = await readSiteProfile(project);
+    res.json(profile);
+  } catch (err) {
+    // readSiteProfile is designed to never throw (it degrades to a partial
+    // profile with `errors` populated instead) — this is only a safety net
+    // for a genuinely unexpected bug, same convention as POST /plans' own
+    // catch-all above.
+    console.error('[pseo:read-site] unhandled error:', err);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // PATCH /api/pseo/entries/bulk — body { ids: [...], status }. Bulk approve

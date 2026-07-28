@@ -119,7 +119,9 @@ async function fetchFileText(org, repoName, sha, filePath) {
 // full signal breakdown (scaffold-flagged candidates included), logged by
 // the caller regardless of which one won. `appDir`/`confidence` are `null`
 // only when no vite.config exists anywhere.
-async function scoreAppDirCandidates(paths, org, repoName, sha, projectId) {
+// Exported for server/pseo/readSite.js (CLAUDE.md §14 phase 3) — app-dir
+// detection is genuinely shared logic now, not duplicated there.
+export async function scoreAppDirCandidates(paths, org, repoName, sha, projectId) {
   const viteConfigDirs = [...new Set(paths.filter((p) => VITE_CONFIG_RE.test(basename(p))).map(dirname))];
   if (!viteConfigDirs.length) {
     return { appDir: null, confidence: null, scored: [] };

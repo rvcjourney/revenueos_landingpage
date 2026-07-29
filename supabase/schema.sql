@@ -113,3 +113,42 @@ create index if not exists lpb_pseo_plans_user_id_idx on lpb_pseo_plans(user_id)
 create index if not exists lpb_pseo_entries_plan_id_idx on lpb_pseo_entries(plan_id);
 create index if not exists lpb_pseo_entries_project_id_idx on lpb_pseo_entries(project_id);
 create index if not exists lpb_pseo_entries_user_id_idx on lpb_pseo_entries(user_id);
+
+-- Persists the page-generation pipeline's two Claude-heavy outputs (step 3's
+-- blueprint, step 4's written content) directly on the entry, so re-rendering
+-- or re-publishing the same entry can reuse them instead of re-running
+-- planPage()/writePageContent() (and researchCompetitors()'s SerpAPI call)
+-- every time — see CLAUDE.md §14's publish/render endpoints.
+alter table lpb_pseo_entries add column if not exists generated_content jsonb;
+alter table lpb_pseo_entries add column if not exists page_blueprint jsonb;
+
+-- Set explicitly by publishPage.js at the exact moment an entry's status
+-- flips to 'published' (same "app code sets the timestamp, no DB trigger"
+-- convention as lpb_generations.updated_at, CLAUDE.md §9) — added so the
+-- "All Generated Pages" view (§14) can show a real publish date instead of
+-- falling back to created_at (which reflects planning time, not publish
+-- time, and can be weeks earlier). Null for any entry published before this
+-- column existed.
+alter table lpb_pseo_entries add column if not exists published_at timestamptz;
+
+-- Auto-publish scheduler (CLAUDE.md §14) — one row per PROJECT, not per
+-- plan: "publish N pages/day" is a steady-state pacing setting for a
+-- project's whole PSEO effort, not something that should reset or need
+-- re-configuring every time a new monthly lpb_pseo_plans row is created, and
+-- a project can have several plans whose approved entries are all eligible
+-- for the same daily pace regardless of which plan they came from. project_id
+-- is unique — one schedule per project, upserted by server/pseo/pseoRoutes.js's
+-- POST /schedule.
+create table if not exists lpb_pseo_schedule (
+  id uuid primary key default gen_random_uuid(),
+  project_id text references lpb_projects(id) unique,
+  user_id uuid references auth.users(id),
+  auto_publish_enabled boolean not null default false,
+  pages_per_day int not null default 1,
+  publish_hour int not null default 9,
+  last_run_date date,
+  timezone text not null default 'UTC',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists lpb_pseo_schedule_user_id_idx on lpb_pseo_schedule(user_id);

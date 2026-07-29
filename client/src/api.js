@@ -121,3 +121,105 @@ export async function publishPseoEntry(projectId, entryId) {
   if (!res.ok) throw new Error(data.error || 'Failed to publish page');
   return data;
 }
+
+// Read-only listing of every published (+ scheduled) page for a project,
+// across all its plans (server/pseo/pseoRoutes.js's GET /published-pages/
+// :projectId, CLAUDE.md §14). No Claude calls — a plain DB read. Returns
+// { pages: [...], total }.
+export async function fetchPublishedPages(projectId) {
+  const res = await fetch(`/api/pseo/published-pages/${projectId}`, { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load published pages');
+  return res.json();
+}
+
+// Current auto-publish schedule for a project (server/pseo/pseoRoutes.js's
+// GET /schedule/:projectId, CLAUDE.md §14) — always returns a full settings
+// object, defaulting to auto-publish off if nothing's been saved yet.
+export async function fetchPseoSchedule(projectId) {
+  const res = await fetch(`/api/pseo/schedule/${projectId}`, { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load auto-publish schedule');
+  return res.json();
+}
+
+// Saves (upserts) a project's auto-publish schedule (POST /api/pseo/schedule).
+export async function savePseoSchedule(projectId, { autoPublishEnabled, pagesPerDay, publishHour }) {
+  const res = await fetch('/api/pseo/schedule', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, autoPublishEnabled, pagesPerDay, publishHour }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to save auto-publish schedule');
+  return data;
+}
+
+// Loads an entry's saved content for the page editor (server/pseo/
+// pseoRoutes.js's GET /entry-content/:entryId, CLAUDE.md §14). Throws a clear
+// message if the entry has no saved content yet (never been published).
+export async function fetchEntryContent(entryId) {
+  const res = await fetch(`/api/pseo/entry-content/${entryId}`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load page content');
+  return data;
+}
+
+// Saves an edited content object as a draft — does NOT publish (see
+// rerenderPseoEntry below for that). Returns { ok, content }.
+export async function savePseoEntryContent(entryId, content) {
+  const res = await fetch(`/api/pseo/entry-content/${entryId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ content }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to save changes');
+  return data;
+}
+
+// Regenerates ONE piece of an entry's content via AI — the only paid
+// operation in the page editor (one section/lead/CTA/FAQ-answer per call,
+// not a full-page regeneration). sectionId is one of "answerFirst", "cta",
+// "section:<index>", or "faq:<index>". Saves the result server-side
+// immediately; returns the updated piece plus the full merged content.
+export async function regeneratePseoSection(entryId, sectionId, instruction) {
+  const res = await fetch('/api/pseo/regenerate-section', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ entryId, sectionId, instruction }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to regenerate section');
+  return data;
+}
+
+// Re-renders + re-publishes an entry from its already-saved content — never
+// regenerates, never spends a Claude/SerpAPI call (POST /api/pseo/rerender).
+// This is what the editor's "Publish changes" button calls.
+export async function rerenderPseoEntry(projectId, entryId) {
+  const res = await fetch('/api/pseo/rerender', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, entryId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to publish changes');
+  return data;
+}
+
+// Bulk-adds keywords to a project's plan from an uploaded CSV file — no
+// Claude calls, just parsing + row inserts (server/pseo/pseoRoutes.js's
+// POST /entries/upload, CLAUDE.md §14). Returns
+// { added, skipped, duplicates, warnings, planId? }.
+export async function uploadPseoKeywords(projectId, file) {
+  const formData = new FormData();
+  formData.append('projectId', projectId);
+  formData.append('file', file);
+  const res = await fetch('/api/pseo/entries/upload', {
+    method: 'POST',
+    body: formData,
+    headers: await authHeaders(),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to upload keywords');
+  return data;
+}

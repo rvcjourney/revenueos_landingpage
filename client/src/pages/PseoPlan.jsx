@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Check, Undo2, Pencil, ChevronDown, ChevronRight, FileText, ExternalLink } from 'lucide-react';
+import { ArrowLeft, Check, Undo2, Pencil, PenLine, ChevronDown, ChevronRight, FileText, ExternalLink, Upload } from 'lucide-react';
 import {
   fetchProjects,
   fetchPseoPlans,
@@ -8,6 +8,9 @@ import {
   updatePseoEntry,
   bulkUpdatePseoEntries,
   publishPseoEntry,
+  uploadPseoKeywords,
+  fetchPseoSchedule,
+  savePseoSchedule,
 } from '../api.js';
 import Card from '../components/ui/Card.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -25,6 +28,7 @@ const EMPTY_DRAFT = { keyword: '', topic: '', page_type: '', seo_notes: '', geo_
 
 function PseoEntryRow({
   entry,
+  projectId,
   selected,
   onToggleSelect,
   expanded,
@@ -38,6 +42,7 @@ function PseoEntryRow({
   onPublish,
   publishing,
   publishError,
+  publishDisabled,
 }) {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
 
@@ -159,7 +164,21 @@ function PseoEntryRow({
             <ExternalLink className="w-3 h-3" />
           </a>
         )}
-        <Button variant={entry.status === 'published' ? 'secondary' : 'primary'} size="md" loading={publishing} onClick={onPublish}>
+        {entry.generated_content && (
+          <Link
+            to={`/projects/${projectId}/pseo/edit/${entry.id}`}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600"
+          >
+            <PenLine className="w-3.5 h-3.5" /> Edit page
+          </Link>
+        )}
+        <Button
+          variant={entry.status === 'published' ? 'secondary' : 'primary'}
+          size="md"
+          loading={publishing}
+          disabled={publishDisabled}
+          onClick={onPublish}
+        >
           {entry.status === 'published' ? 'Re-publish' : 'Publish'}
         </Button>
         {publishing && (
@@ -187,6 +206,17 @@ export default function PseoPlan() {
   const [bulkSaving, setBulkSaving] = useState(false);
   const [publishingId, setPublishingId] = useState(null);
   const [publishErrors, setPublishErrors] = useState({}); // { [entryId]: message }
+  const [batchPublishing, setBatchPublishing] = useState(false);
+  const [batchPlanId, setBatchPlanId] = useState(null); // which plan's "Publish selected" is running, for that button's own progress label
+  const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0 });
+  const [uploadingKeywords, setUploadingKeywords] = useState(false);
+  const [uploadSummary, setUploadSummary] = useState('');
+  const [uploadError, setUploadError] = useState('');
+  const [schedule, setSchedule] = useState(null); // null = still loading; the last-SAVED settings, drives the status line
+  const [scheduleDraft, setScheduleDraft] = useState({ autoPublishEnabled: false, pagesPerDay: 1, publishHour: 9 });
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleSaved, setScheduleSaved] = useState(false);
+  const [scheduleError, setScheduleError] = useState('');
 
   useEffect(() => {
     fetchProjects()
@@ -195,6 +225,16 @@ export default function PseoPlan() {
     fetchPseoPlans(id)
       .then(setPlans)
       .catch((err) => setLoadError(err.message));
+    fetchPseoSchedule(id)
+      .then((data) => {
+        setSchedule(data);
+        setScheduleDraft({
+          autoPublishEnabled: data.autoPublishEnabled,
+          pagesPerDay: data.pagesPerDay,
+          publishHour: data.publishHour,
+        });
+      })
+      .catch(() => {}); // non-critical — the settings card just won't render until this resolves
   }, [id]);
 
   function replaceEntry(updated) {
@@ -231,6 +271,66 @@ export default function PseoPlan() {
       setGenerateError(err.message);
     } finally {
       setGenerating(false);
+    }
+  }
+
+  // Bulk-adds keywords from an uploaded CSV — zero Claude calls, just
+  // parsing + row inserts server-side (POST /api/pseo/entries/upload,
+  // CLAUDE.md §14), so this is cheap/safe to try repeatedly. On success,
+  // re-fetches the full plan list rather than merging locally, since the
+  // upload may have created a brand-new plan (if none existed yet) that
+  // isn't in local state at all.
+  async function handleUploadKeywords(e) {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // reset so selecting the same file again still fires onChange
+    if (!file) return;
+
+    setUploadingKeywords(true);
+    setUploadSummary('');
+    setUploadError('');
+    try {
+      const result = await uploadPseoKeywords(id, file);
+      const parts = [`Added ${result.added} keyword${result.added === 1 ? '' : 's'}`];
+      if (result.duplicates) parts.push(`skipped ${result.duplicates} duplicate${result.duplicates === 1 ? '' : 's'}`);
+      if (result.skipped) parts.push(`skipped ${result.skipped} empty row${result.skipped === 1 ? '' : 's'}`);
+      let summary = `${parts.join(', ')}.`;
+      if (result.warnings?.length) {
+        summary += ` ${result.warnings.length} row warning${result.warnings.length === 1 ? '' : 's'} — see console.`;
+        console.warn('[pseo:upload] warnings:', result.warnings);
+      }
+      setUploadSummary(summary);
+
+      const refreshed = await fetchPseoPlans(id);
+      setPlans(refreshed);
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setUploadingKeywords(false);
+    }
+  }
+
+  // Saves the auto-publish schedule as one unit (toggle + pages/day +
+  // publish hour together) rather than auto-saving the toggle alone — keeps
+  // this a single, predictable "Save" action instead of partial saves racing
+  // a user still mid-typing the number fields.
+  async function handleSaveSchedule() {
+    setSavingSchedule(true);
+    setScheduleError('');
+    setScheduleSaved(false);
+    try {
+      const saved = await savePseoSchedule(id, scheduleDraft);
+      setSchedule(saved);
+      setScheduleDraft({
+        autoPublishEnabled: saved.autoPublishEnabled,
+        pagesPerDay: saved.pagesPerDay,
+        publishHour: saved.publishHour,
+      });
+      setScheduleSaved(true);
+      setTimeout(() => setScheduleSaved(false), 2500);
+    } catch (err) {
+      setScheduleError(err.message);
+    } finally {
+      setSavingSchedule(false);
     }
   }
 
@@ -292,6 +392,50 @@ export default function PseoPlan() {
     } finally {
       setPublishingId(null);
     }
+  }
+
+  // Publishes every selected entry in this plan, one at a time — STRICTLY
+  // sequential, never parallel, since each publish commits + deploys to the
+  // same project repo (CLAUDE.md §14's publish-batch note). Reuses the exact
+  // same publishPseoEntry() call the single-entry Publish button uses, just
+  // looped client-side rather than via the server-side POST /publish-batch
+  // (kept as a standalone alternative for a future scheduler) — this avoids
+  // one large batch's total runtime (which can be many minutes) being bound
+  // by a single HTTP request's timeout, and lets each row update live as its
+  // own publish finishes rather than all-or-nothing at the end. One entry
+  // failing is recorded in publishErrors and does NOT stop the loop.
+  async function handleBulkPublish(planId, planEntries) {
+    const ids = planEntries.map((e) => e.id).filter((entryId) => selectedIds.has(entryId));
+    if (!ids.length) return;
+
+    setBatchPublishing(true);
+    setBatchPlanId(planId);
+    setBatchProgress({ done: 0, total: ids.length });
+
+    for (let i = 0; i < ids.length; i++) {
+      const entryId = ids[i];
+      const entry = planEntries.find((e) => e.id === entryId);
+      if (entry) {
+        setPublishingId(entryId);
+        setPublishErrors((prev) => {
+          const next = { ...prev };
+          delete next[entryId];
+          return next;
+        });
+
+        try {
+          const result = await publishPseoEntry(id, entryId);
+          replaceEntry({ ...entry, status: 'published', live_url: result.liveUrl, page_path: result.routePath });
+        } catch (err) {
+          setPublishErrors((prev) => ({ ...prev, [entryId]: err.message }));
+        }
+      }
+      setBatchProgress({ done: i + 1, total: ids.length });
+    }
+
+    setPublishingId(null);
+    setBatchPublishing(false);
+    setBatchPlanId(null);
   }
 
   async function handleBulkApprove(planEntries) {
@@ -364,10 +508,108 @@ export default function PseoPlan() {
             <h1 className="text-lg font-semibold text-slate-900 truncate">Content plan</h1>
             <p className="text-xs text-slate-400 truncate">{project?.company_name || id}</p>
           </div>
+          <Link
+            to={`/projects/${id}/pseo/pages`}
+            className="text-sm font-medium text-indigo-600 hover:underline shrink-0 whitespace-nowrap"
+          >
+            View all generated pages →
+          </Link>
         </div>
       </header>
 
       <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {plans !== null && (
+          <Card>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Bulk-add keywords</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Upload a CSV — we'll add each keyword as a new plan entry. No AI credits used.
+                </p>
+              </div>
+              <label
+                className={`inline-flex items-center gap-2 rounded-lg border-2 border-dashed px-4 py-2 text-sm transition-colors ${
+                  uploadingKeywords
+                    ? 'border-slate-200 text-slate-400 cursor-not-allowed'
+                    : 'border-slate-300 text-slate-600 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40'
+                }`}
+              >
+                <Upload className="w-4 h-4 text-slate-400" />
+                {uploadingKeywords ? 'Uploading…' : 'Upload keywords (CSV)'}
+                <input
+                  type="file"
+                  accept=".csv"
+                  disabled={uploadingKeywords}
+                  onChange={handleUploadKeywords}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {uploadSummary && <p className="text-xs text-slate-600 mt-3">{uploadSummary}</p>}
+            {uploadError && <p className="text-xs text-red-600 mt-3">{uploadError}</p>}
+          </Card>
+        )}
+
+        {schedule === null ? (
+          <Skeleton className="h-24 rounded-2xl" />
+        ) : (
+          <Card>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Auto-publish</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {schedule.autoPublishEnabled
+                    ? `Auto-publishing ${schedule.pagesPerDay} page${schedule.pagesPerDay === 1 ? '' : 's'}/day at ${String(schedule.publishHour).padStart(2, '0')}:00 ${schedule.timezone}`
+                    : 'Manual — publish pages yourself using the Publish buttons below.'}
+                </p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={scheduleDraft.autoPublishEnabled}
+                  onChange={(e) => setScheduleDraft((d) => ({ ...d, autoPublishEnabled: e.target.checked }))}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-200 rounded-full peer-checked:bg-indigo-600 transition-colors" />
+                <div className="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
+              </label>
+            </div>
+
+            {scheduleDraft.autoPublishEnabled && (
+              <div className="grid grid-cols-2 gap-3 mt-4 max-w-xs">
+                <Field
+                  label="Pages per day"
+                  type="number"
+                  min={1}
+                  value={scheduleDraft.pagesPerDay}
+                  onChange={(e) => setScheduleDraft((d) => ({ ...d, pagesPerDay: e.target.value }))}
+                />
+                <Field
+                  label="Publish hour (0-23)"
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={scheduleDraft.publishHour}
+                  onChange={(e) => setScheduleDraft((d) => ({ ...d, publishHour: e.target.value }))}
+                />
+              </div>
+            )}
+
+            <p className="text-xs text-slate-400 mt-3">
+              When on, we'll automatically publish up to {scheduleDraft.pagesPerDay || 'N'} approved page
+              {Number(scheduleDraft.pagesPerDay) === 1 ? '' : 's'} per day to your site. Turn off to publish manually.
+            </p>
+
+            <div className="flex items-center gap-3 mt-3">
+              <Button size="md" loading={savingSchedule} onClick={handleSaveSchedule}>
+                Save
+              </Button>
+              {scheduleSaved && <span className="text-xs text-emerald-600">Saved</span>}
+            </div>
+            {scheduleError && <p className="text-xs text-red-600 mt-2">{scheduleError}</p>}
+          </Card>
+        )}
+
         {plans === null && (
           <div className="space-y-4">
             <Skeleton className="h-32 rounded-2xl" />
@@ -428,20 +670,38 @@ export default function PseoPlan() {
                     <Button
                       variant="secondary"
                       size="md"
-                      disabled={!selectedInPlan}
+                      disabled={!selectedInPlan || batchPublishing}
                       loading={bulkSaving}
                       onClick={() => handleBulkApprove(plan.entries)}
                     >
                       Approve selected {selectedInPlan ? `(${selectedInPlan})` : ''}
                     </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={!selectedInPlan || batchPublishing}
+                      loading={batchPlanId === plan.id}
+                      onClick={() => handleBulkPublish(plan.id, plan.entries)}
+                    >
+                      {batchPlanId === plan.id
+                        ? `Publishing ${batchProgress.done}/${batchProgress.total}…`
+                        : `Publish selected ${selectedInPlan ? `(${selectedInPlan})` : ''}`}
+                    </Button>
                   </div>
                 </div>
+
+                {batchPlanId === plan.id && (
+                  <p className="text-xs text-slate-500 mb-3">
+                    Publishing one page at a time — this can take a while for a large batch. Don't close this tab.
+                  </p>
+                )}
 
                 <div>
                   {plan.entries.map((entry) => (
                     <PseoEntryRow
                       key={entry.id}
                       entry={entry}
+                      projectId={id}
                       selected={selectedIds.has(entry.id)}
                       onToggleSelect={() => toggleSelected(entry.id)}
                       expanded={expandedIds.has(entry.id) || editingId === entry.id}
@@ -455,6 +715,7 @@ export default function PseoPlan() {
                       onPublish={() => handlePublish(entry)}
                       publishing={publishingId === entry.id}
                       publishError={publishErrors[entry.id]}
+                      publishDisabled={batchPublishing && publishingId !== entry.id}
                     />
                   ))}
                 </div>

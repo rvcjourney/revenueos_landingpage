@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText } from 'lucide-react';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe } from 'lucide-react';
 import { fetchProjects, fetchMe, generate, markGenerationComplete } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
@@ -131,6 +131,14 @@ export default function ProjectDetail() {
           </div>
           <Button variant="secondary" size="md" className="shrink-0" onClick={() => navigate(`/projects/${project.id}/pseo`)}>
             <FileText className="w-4 h-4" /> Content plan
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            className="shrink-0"
+            onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}
+          >
+            <Globe className="w-4 h-4" /> All pages
           </Button>
           {liveUrl && (
             <a

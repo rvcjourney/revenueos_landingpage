@@ -6,6 +6,8 @@ import Dashboard from './pages/Dashboard.jsx';
 import NewProject from './pages/NewProject.jsx';
 import ProjectDetail from './pages/ProjectDetail.jsx';
 import PseoPlan from './pages/PseoPlan.jsx';
+import PseoPages from './pages/PseoPages.jsx';
+import PseoPageEditor from './pages/PseoPageEditor.jsx';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -53,6 +55,22 @@ export default function App() {
           element={
             <RequireAuth>
               <PseoPlan />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/pseo/pages"
+          element={
+            <RequireAuth>
+              <PseoPages />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/pseo/edit/:entryId"
+          element={
+            <RequireAuth>
+              <PseoPageEditor />
             </RequireAuth>
           }
         />

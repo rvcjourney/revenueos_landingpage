@@ -55,7 +55,10 @@ function inferPagesDir(siteProfile) {
 
 // Relative import specifier from one repo-root-relative file path to
 // another, extension stripped (a real TS/JS import never includes it).
-function relativeImportPath(fromFilePath, toFilePathWithExt) {
+// Exported for the (temporary) Insights-hub demo endpoint in
+// pseoRoutes.js — same repo-relative-path-to-import-specifier logic, no
+// reason to reimplement it a second time.
+export function relativeImportPath(fromFilePath, toFilePathWithExt) {
   const fromDir = path.posix.dirname(fromFilePath);
   const toNoExt = toFilePathWithExt.replace(/\.(tsx|ts|jsx|js)$/, '');
   let rel = path.posix.relative(fromDir, toNoExt);
@@ -124,12 +127,36 @@ function resolveCtaPath(rawPath, validPaths) {
   return '/contact';
 }
 
-// Every [STAT: ...] marker (left in place by contentWriter.js, step 4) gets
-// wrapped so a later sourcing pass (step 5, not yet built) can find and
-// style them — the marker text itself is untouched.
-function wrapStatMarkers(html) {
+// Every [STAT: ...] marker (left in place by contentWriter.js, step 4) is a
+// literal "[STAT: ...]" bracket in the writer's text — confirmed on a real
+// live page, it renders as raw, visibly-broken placeholder text since step 5
+// (sourcing/replacing them with a real figure) hasn't been built yet. Strips
+// it out of the VISIBLE html entirely rather than styling it in place —
+// content.statMarkers (a separate field contentWriter.js already computes
+// from the original text) still carries every occurrence for that future
+// sourcing pass; this only touches what actually gets rendered. Also
+// collapses the double space a removed marker typically leaves behind, and
+// pulls in any leftover space before trailing punctuation/a closing
+// parenthesis, so the surrounding "according to industry research"-style
+// phrasing still reads as one clean sentence once the bracket text is gone.
+function stripStatMarkers(html) {
   if (!html) return html;
-  return html.replace(/\[STAT:[^\]]*\]/g, (match) => `<span class="pseo-stat-pending">${match}</span>`);
+  return html
+    .replace(/\s*\[STAT:[^\]]*\]\s*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+([.,;:!?)])/g, '$1')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+}
+
+// Shared by buildContainerStyle/buildScopedStyleBlock below — finds which of
+// a list of candidate custom-property names the site's own detected theme
+// tokens actually has (never assumes one exists that wasn't detected).
+// Exported for the (temporary) Insights-hub demo endpoint in pseoRoutes.js,
+// so its own theme-token color picking follows the exact same
+// never-invent-a-token rule as every real generated PSEO page.
+export function findToken(props, names) {
+  return names.find((n) => props[n]) || null;
 }
 
 // Only sets color/background if the site's actual detected tokens name a
@@ -145,7 +172,7 @@ function buildContainerStyle(siteProfile) {
     backgroundColor: ['background', 'bg', 'color-background'],
   };
   for (const [cssProp, names] of Object.entries(candidates)) {
-    const found = names.find((n) => props[n]);
+    const found = findToken(props, names);
     if (found) style[cssProp] = `var(--${found})`;
   }
   return style;
@@ -156,23 +183,190 @@ function styleObjectToTsx(styleObj) {
   return `{{ ${entries.join(', ')} }}`;
 }
 
-// The site's plain CSS stylesheet has no idea what pseo-cta-button/
-// pseo-faq-item/pseo-stat-pending are (this renderer invented those class
-// names) — without this, they're unstyled. Prefers a real detected
-// primary/accent custom property if readSiteProfile found one, falling back
-// to the same var(--color-primary)/var(--color-primary-foreground) names
-// the task itself names as the example, then a hardcoded color as the final
-// fallback — never assumes a token exists that wasn't actually detected.
+// The site's plain CSS stylesheet has no idea what .pseo-content/
+// pseo-cta-button/pseo-faq-item are (this renderer invented those class
+// names) — without this, injected content (via dangerouslySetInnerHTML) has
+// no heading hierarchy at all, since the site's own global styles never
+// reach it: h1/h2/h3/p all render identically. This block is what actually
+// gives the page a designed look — scoped entirely under `.pseo-content`
+// (the class on <main>, see mainTsx below) so it never leaks out and affects
+// the rest of the site.
+//
+// Font sizes/weights/spacing are a fixed, sane prose scale — readSiteProfile
+// doesn't track typography tokens today, so there's nothing to detect there
+// and a hardcoded scale is the correct call (same reasoning buildContainerStyle
+// already uses for maxWidth/padding/lineHeight). Colors are the one category
+// that IS wired to the site's own detected tokens, same "never invent a
+// color the site doesn't have" principle as buildContainerStyle: a matching
+// custom property falls back through var(--color-primary, ...)-style chains
+// exactly like the CTA button already did, and text colors that have no
+// detected token fall back to `inherit` (whatever the page's own
+// Layout/body already set), never a hardcoded guess — this is what makes the
+// result actually match a dark theme instead of assuming a light one.
+// `cardBgVar`/`borderVar` use the same rgba-on-dark fallback the (temporary)
+// Insights-hub demo scaffold already uses for the same reason — this
+// renderer targets sites the pipeline itself generates dark-themed by
+// default (CLAUDE.md §6/§8's theme instructions), so a subtle white overlay
+// reads as "a shade lighter than the page" on a dark background; a real
+// detected card/border token always wins over that fallback when present.
 function buildScopedStyleBlock(siteProfile) {
   const props = siteProfile?.themeTokens?.customProperties || {};
-  const primaryName = ['primary', 'accent', 'color-primary'].find((n) => props[n]);
-  const primaryFgName = ['primary-foreground', 'accent-foreground', 'color-primary-foreground'].find((n) => props[n]);
+  const primaryName = findToken(props, ['primary', 'accent', 'color-primary']);
+  const primaryFgName = findToken(props, ['primary-foreground', 'accent-foreground', 'color-primary-foreground']);
+  const foregroundName = findToken(props, ['foreground', 'text', 'color-text']);
+  const mutedName = findToken(props, ['muted-foreground', 'secondary-foreground', 'color-muted', 'muted']);
+  const cardBgName = findToken(props, ['card', 'color-card', 'muted']);
+  const borderName = findToken(props, ['border', 'color-border']);
+
   const primaryVar = primaryName ? `var(--${primaryName}, var(--color-primary, #2563eb))` : 'var(--color-primary, #2563eb)';
   const primaryFgVar = primaryFgName
     ? `var(--${primaryFgName}, var(--color-primary-foreground, #ffffff))`
     : 'var(--color-primary-foreground, #ffffff)';
+  const foregroundVar = foregroundName ? `var(--${foregroundName}, inherit)` : 'inherit';
+  const mutedVar = mutedName ? `var(--${mutedName}, inherit)` : 'inherit';
+  const cardBgVar = cardBgName ? `var(--${cardBgName}, rgba(255,255,255,0.04))` : 'rgba(255,255,255,0.04)';
+  const borderVar = borderName ? `var(--${borderName}, rgba(255,255,255,0.12))` : 'rgba(255,255,255,0.12)';
 
-  return `.pseo-cta-button {
+  return `.pseo-content {
+  font-size: 1.0625rem;
+}
+.pseo-content h1 {
+  font-size: 2.25rem;
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 0 0 1rem;
+  color: ${foregroundVar};
+}
+.pseo-content h2 {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 3rem 0 1.25rem;
+  color: ${foregroundVar};
+}
+.pseo-content h3 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 2.25rem 0 0.75rem;
+  color: ${foregroundVar};
+}
+.pseo-content p {
+  margin: 0 0 1.25rem;
+  color: ${foregroundVar};
+}
+.pseo-content ul,
+.pseo-content ol {
+  margin: 0 0 1.25rem;
+  padding-left: 1.5rem;
+}
+.pseo-content ul {
+  list-style: disc;
+}
+.pseo-content ol {
+  list-style: decimal;
+}
+.pseo-content li {
+  margin-bottom: 0.5rem;
+  color: ${foregroundVar};
+}
+.pseo-content li::marker {
+  color: ${primaryVar};
+}
+.pseo-content a {
+  color: ${primaryVar};
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pseo-content a:hover {
+  opacity: 0.85;
+}
+.pseo-content dl {
+  margin: 0 0 1.25rem;
+}
+.pseo-content dt {
+  font-weight: 600;
+  margin-top: 1rem;
+  color: ${foregroundVar};
+}
+.pseo-content dd {
+  margin: 0.25rem 0 0;
+  color: ${mutedVar};
+}
+.pseo-content .pseo-lead {
+  font-size: 1.25rem;
+  line-height: 1.6;
+  margin-bottom: 2rem;
+  color: ${foregroundVar};
+}
+.pseo-content .pseo-lead p:last-child {
+  margin-bottom: 0;
+}
+.pseo-content .pseo-faq {
+  margin-bottom: 1rem;
+}
+.pseo-content .pseo-faq-item {
+  border: 1px solid ${borderVar};
+  border-radius: 0.75rem;
+  background-color: ${cardBgVar};
+  margin-bottom: 1rem;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+.pseo-content .pseo-faq-item:hover {
+  border-color: ${primaryVar};
+}
+.pseo-content .pseo-faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.1rem 1.25rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: ${foregroundVar};
+  cursor: pointer;
+  list-style: none;
+}
+.pseo-content .pseo-faq-item summary::-webkit-details-marker {
+  display: none;
+}
+.pseo-content .pseo-faq-item summary::after {
+  content: "+";
+  flex-shrink: 0;
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1;
+  color: ${primaryVar};
+}
+.pseo-content .pseo-faq-item[open] summary::after {
+  content: "\\2212";
+}
+.pseo-content .pseo-faq-item .pseo-faq-answer {
+  padding: 0 1.25rem 1.25rem;
+  color: ${mutedVar};
+}
+.pseo-content .pseo-faq-item .pseo-faq-answer p:last-child {
+  margin-bottom: 0;
+}
+.pseo-content .pseo-cta {
+  margin-top: 3rem;
+  padding: 2.5rem 2rem;
+  text-align: center;
+  border: 1px solid ${borderVar};
+  border-radius: 1rem;
+  background-color: ${cardBgVar};
+}
+.pseo-content .pseo-cta h2 {
+  margin-top: 0;
+}
+.pseo-content .pseo-cta-download {
+  color: ${mutedVar};
+  font-size: 0.9375rem;
+  margin-top: 0.75rem;
+  margin-bottom: 0;
+}
+.pseo-content .pseo-cta-button {
   display: inline-block;
   margin-top: 1rem;
   padding: 0.75rem 1.5rem;
@@ -181,17 +375,6 @@ function buildScopedStyleBlock(siteProfile) {
   text-decoration: none;
   background-color: ${primaryVar};
   color: ${primaryFgVar};
-}
-.pseo-faq-item {
-  margin-bottom: 1.5rem;
-}
-.pseo-faq-item h3 {
-  margin-bottom: 0.5rem;
-  font-weight: 600;
-}
-.pseo-stat-pending {
-  font-style: italic;
-  opacity: 0.75;
 }`;
 }
 
@@ -256,14 +439,32 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
   // not a blind guess about arbitrary third-party code. If that assumption
   // ever breaks for a real site, that's a later refinement, same as the
   // plain-<a>-vs-react-router-<Link> note below.
-  const navbarImport = siteProfile?.headerComponentPath
-    ? `import Navbar from '${relativeImportPath(filePath, siteProfile.headerComponentPath)}';`
+  //
+  // Layout-first, Navbar/Footer as a fallback: confirmed on a real site
+  // (motm-demo2) that pages don't import Navbar/Footer directly at all —
+  // every page is wrapped in one <Layout> component that provides the
+  // header/footer/chrome itself. If siteProfile ever has no detected
+  // Layout (a future site built differently), this falls back to composing
+  // Navbar/<main>/Footer directly, the original behavior.
+  const usesLayout = Boolean(siteProfile?.layoutComponentPath);
+  const layoutImport = usesLayout
+    ? `import Layout from '${relativeImportPath(filePath, siteProfile.layoutComponentPath)}';`
     : null;
-  const footerImport = siteProfile?.footerComponentPath
-    ? `import Footer from '${relativeImportPath(filePath, siteProfile.footerComponentPath)}';`
-    : null;
-  if (!navbarImport) console.log(`${LOG} no headerComponentPath in siteProfile — Navbar will be omitted from the render`);
-  if (!footerImport) console.log(`${LOG} no footerComponentPath in siteProfile — Footer will be omitted from the render`);
+  const navbarImport =
+    !usesLayout && siteProfile?.headerComponentPath
+      ? `import Navbar from '${relativeImportPath(filePath, siteProfile.headerComponentPath)}';`
+      : null;
+  const footerImport =
+    !usesLayout && siteProfile?.footerComponentPath
+      ? `import Footer from '${relativeImportPath(filePath, siteProfile.footerComponentPath)}';`
+      : null;
+  if (usesLayout) {
+    console.log(`${LOG} using detected Layout component at ${siteProfile.layoutComponentPath}`);
+  } else {
+    console.log(`${LOG} no layoutComponentPath in siteProfile — falling back to raw Navbar/Footer composition`);
+    if (!navbarImport) console.log(`${LOG} no headerComponentPath in siteProfile — Navbar will be omitted from the render`);
+    if (!footerImport) console.log(`${LOG} no footerComponentPath in siteProfile — Footer will be omitted from the render`);
+  }
 
   const faqSchema = buildFaqSchema(content?.faq);
   const articleSchema = buildArticleSchema({ content, companyName });
@@ -271,8 +472,10 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
 
   const containerStyleTsx = styleObjectToTsx(buildContainerStyle(siteProfile));
 
+  // pseo-lead: slightly larger, distinct styling so this reads as an intro
+  // summary — not just the first paragraph of the same body text.
   const answerFirstTsx = content?.answerFirst
-    ? `        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(wrapStatMarkers(content.answerFirst))} }} />`
+    ? `        <div className="pseo-lead" dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(content.answerFirst))} }} />`
     : '';
 
   // The writer (step 4) sometimes emits its own "Frequently Asked Questions"
@@ -293,21 +496,23 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
       const tag = safeHeadingTag(section?.level);
       return [
         `        <${tag}>{${jsExpr(section?.heading)}}</${tag}>`,
-        `        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(wrapStatMarkers(section?.bodyHtml))} }} />`,
+        `        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(section?.bodyHtml))} }} />`,
       ].join('\n');
     })
     .join('\n\n');
 
+  // <details>/<summary> gives a real accordion with zero JS — the browser
+  // handles the open/close state (and its own [open] attribute) natively.
   const faqItems = Array.isArray(content?.faq) ? content.faq : [];
   const faqTsx = faqItems.length
-    ? `        <section aria-label="Frequently Asked Questions">
+    ? `        <section aria-label="Frequently Asked Questions" className="pseo-faq">
           <h2>{"Frequently Asked Questions"}</h2>
 ${faqItems
   .map(
-    (f) => `          <div className="pseo-faq-item">
-            <h3>{${jsExpr(f?.question)}}</h3>
-            <div dangerouslySetInnerHTML={{ __html: ${jsExpr(wrapStatMarkers(f?.answerHtml))} }} />
-          </div>`
+    (f) => `          <details className="pseo-faq-item">
+            <summary>{${jsExpr(f?.question)}}</summary>
+            <div className="pseo-faq-answer" dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(f?.answerHtml))} }} />
+          </details>`
   )
   .join('\n')}
         </section>`
@@ -320,9 +525,13 @@ ${faqItems
   const ctaBodyTsx = cta.bodyHtml
     ? `          <div dangerouslySetInnerHTML={{ __html: ${jsExpr(cta.bodyHtml)} }} />\n`
     : '';
-  const ctaDownloadTsx = cta.downloadOffer ? `          <p>{${jsExpr(cta.downloadOffer)}}</p>\n` : '';
-  const ctaStyleTsx = styleObjectToTsx({ marginTop: '3rem', padding: '2rem', textAlign: 'center' });
-  const ctaTsx = `        <section className="pseo-cta" style=${ctaStyleTsx}>
+  const ctaDownloadTsx = cta.downloadOffer
+    ? `          <p className="pseo-cta-download">{${jsExpr(cta.downloadOffer)}}</p>\n`
+    : '';
+  // Bordered/filled card (.pseo-cta in the scoped stylesheet above) instead
+  // of an inline style object — background/border both use the same
+  // detected-token-with-fallback pattern as everything else in that block.
+  const ctaTsx = `        <section className="pseo-cta" aria-label="Call to action">
           <h2>{${jsExpr(cta.headline || 'Ready to get started?')}}</h2>
 ${ctaBodyTsx}          <a href={${jsExpr(primaryActionPath)}} className="pseo-cta-button">{${jsExpr(ctaLabel)}}</a>
 ${ctaDownloadTsx}        </section>`;
@@ -334,14 +543,30 @@ ${ctaDownloadTsx}        </section>`;
     .filter(Boolean)
     .join('\n');
 
+  const mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
+${answerFirstTsx}${answerFirstTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${ctaTsx}
+      </main>`;
+
+  // <Helmet> stays a sibling ahead of <Layout>, not nested inside it — since
+  // HelmetProvider is already at the site's app root, Helmet works from
+  // anywhere in the tree, so there's no reason to couple its placement to
+  // whichever chrome-wrapping strategy (Layout vs. raw Navbar/Footer) this
+  // particular site happens to use.
+  const bodyTsx = usesLayout
+    ? `      <Layout>\n${mainTsx}\n      </Layout>`
+    : `${navbarImport ? '      <Navbar />\n' : ''}${mainTsx}\n${footerImport ? '      <Footer />' : ''}`;
+
   const tsxSource = `import { Helmet } from 'react-helmet-async';
-${navbarImport ? `${navbarImport}\n` : ''}${footerImport ? `${footerImport}\n` : ''}
+${layoutImport ? `${layoutImport}\n` : ''}${navbarImport ? `${navbarImport}\n` : ''}${footerImport ? `${footerImport}\n` : ''}
 // Generated by the PSEO page-generation pipeline (step 6 — CLAUDE.md §14).
 // Deterministically assembled, no LLM involved in this file's own
 // generation. Uses react-helmet-async for head tags (the meta approach
 // detected for this site by step 1's readSiteProfile) — if a future site
 // uses a different approach (custom SEO component, react-helmet,
-// React 19 native tags), that branching is a later refinement.
+// React 19 native tags), that branching is a later refinement. Wraps
+// content in the site's detected <Layout> component (which provides its
+// own header/footer/chrome) if one was found; falls back to composing
+// Navbar/<main>/Footer directly otherwise.
 export default function ${componentName}() {
   return (
     <>
@@ -351,10 +576,8 @@ export default function ${componentName}() {
 ${scopedStyleTsx}
 ${scriptTags}
       </Helmet>
-${navbarImport ? '      <Navbar />\n' : ''}      <main style=${containerStyleTsx}>
-${answerFirstTsx}${answerFirstTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${ctaTsx}
-      </main>
-${footerImport ? '      <Footer />\n' : ''}    </>
+${bodyTsx}
+    </>
   );
 }
 `;

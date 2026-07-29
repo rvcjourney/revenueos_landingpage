@@ -13,6 +13,15 @@ const LOG = '[pseo:read-site]';
 // actual fix.
 const HEADER_NAME_RE = /header|nav(bar)?|navigation|top-?bar/i;
 
+// Confirmed on a real site (motm-demo2): pages don't import Navbar/Footer
+// directly at all — every page is wrapped in a single <Layout> component
+// (sibling to Header/Footer in the same folder, e.g.
+// src/components/layout/Layout.tsx) that provides the header/footer/chrome
+// itself. "layout" is distinctive enough as a substring match (unlike
+// "head"/"meta" in META_COMPONENT_EXACT_NAMES below, it isn't a common
+// English word fragment likely to false-positive against unrelated files).
+const LAYOUT_NAME_RE = /layout/i;
+
 // react-helmet-async checked first — it's the maintained, modern successor;
 // plain react-helmet is effectively unmaintained but still common in older
 // projects, so still worth detecting on its own.
@@ -45,6 +54,7 @@ function emptyProfile(errors) {
     themeTokens: null,
     headerComponentPath: null,
     footerComponentPath: null,
+    layoutComponentPath: null,
     routingFile: null,
     existingPages: [],
     componentConventions: null,
@@ -52,6 +62,16 @@ function emptyProfile(errors) {
       approach: 'none-detected',
       componentPath: null,
       packageName: null,
+      notes: 'Not detected — profile extraction failed before this could be checked.',
+    },
+    blogStructure: {
+      detected: false,
+      listingPagePath: null,
+      postsArrayName: null,
+      postFields: null,
+      postTemplatePath: null,
+      listingRoute: null,
+      postRoutePattern: null,
       notes: 'Not detected — profile extraction failed before this could be checked.',
     },
     errors,
@@ -230,6 +250,288 @@ function detectMetaHandling({ deps, relPaths, routerText, appDir }) {
   };
 }
 
+// ---- Blog/insights structure detection ----
+// The PSEO pipeline needs to inject generated pages into a site's EXISTING
+// blog/insights section, but every generated site's blog (if it even has
+// one) was built independently by the Agent — there's no fixed structure to
+// hardcode, so this has to be detected at runtime the same way
+// theme/header/footer/routing already are above. Best-effort throughout,
+// same discipline as the rest of this file: every step degrades to
+// null/false + a note rather than throwing, and nothing here is a real
+// JS/TS parser (see extractBalancedBlock's own caveat above) — regex/
+// bracket-matching heuristics only.
+
+// A "starts with" test, not an exact-basename match — confirmed on a real
+// site (motm-demo2, Agent-generated): the listing page is named
+// InsightsPage.tsx and its post template InsightsPostPage.tsx, neither of
+// which is the bare keyword. Still anchored at the START of the basename
+// (not a free substring test) to avoid the worst false-positive risk — a
+// totally unrelated word that merely contains "blog"/"news" somewhere in
+// the middle wouldn't match, same discipline as META_COMPONENT_EXACT_NAMES
+// above, just loosened enough to catch the *Page/*Index/*List suffix
+// conventions real generated code actually uses.
+const BLOG_KEYWORD_RE = /^(insights|blog|articles|news)/i;
+
+// A basename matching BLOG_KEYWORD_RE above is the SINGLE-POST template, not
+// the listing page, if it also contains one of these markers — e.g.
+// "InsightsPostPage" starts with "insights" AND contains "post". "article"
+// is checked as singular only (a negative lookahead blocks a following "s")
+// specifically so this never self-matches the "articles" listing keyword —
+// "ArticlesPage" must NOT be flagged as a post template just because
+// "Articles" contains the substring "Article".
+const POST_TEMPLATE_MARKER_RE = /post|detail|single|article(?!s)/i;
+
+// Mirrors extractBalancedBlock's brace-matching approach but for square
+// brackets, starting from a known "[" index instead of searching for one.
+function extractBalancedArrayFrom(text, fromIndex, maxLength = 8000) {
+  if (text[fromIndex] !== '[') return null;
+  let depth = 0;
+  for (let i = fromIndex; i < text.length && i < fromIndex + maxLength; i++) {
+    if (text[i] === '[') depth++;
+    else if (text[i] === ']') {
+      depth--;
+      if (depth === 0) return text.slice(fromIndex, i + 1);
+    }
+  }
+  return null; // unbalanced within maxLength — not worth guessing further
+}
+
+// Same brace-matching as extractBalancedBlock, but starting the search for
+// the opening "{" from an arbitrary offset rather than a regex match — used
+// here to find the FIRST object literal inside an already-extracted array.
+function extractFirstBraceBlockFrom(text, fromIndex, maxLength = 3000) {
+  const openIdx = text.indexOf('{', fromIndex);
+  if (openIdx === -1) return null;
+  let depth = 0;
+  for (let i = openIdx; i < text.length && i < openIdx + maxLength; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}') {
+      depth--;
+      if (depth === 0) return text.slice(openIdx, i + 1);
+    }
+  }
+  return null;
+}
+
+// Best-effort top-level-ish key scan of an object literal's raw text — a key
+// is only counted if immediately preceded by "{" or "," (ignoring
+// whitespace), which filters out most non-key colons (ternaries, etc.)
+// without a real parser. May still pick up a nested object's own keys since
+// this isn't depth-aware beyond that one check — acceptable for a
+// best-effort field list, same caveat as extractBalancedBlock.
+function extractObjectFieldNames(objectText) {
+  if (!objectText) return null;
+  const re = /[{,]\s*['"]?([A-Za-z_$][A-Za-z0-9_$]*)['"]?\s*:/g;
+  const fields = [];
+  let m;
+  while ((m = re.exec(objectText))) {
+    if (!fields.includes(m[1])) fields.push(m[1]);
+  }
+  return fields.length ? fields : null;
+}
+
+// Finds a declared array whose variable name mentions "post" or "article"
+// (posts, blogPosts, articles, newsArticles, ...) — matches the task's own
+// examples without matching an unrelated array that just happens to live in
+// the same file (nav items, feature lists, ...). Deliberately NOT a fallback
+// to "the first array literal found" — that would false-positive constantly.
+function detectPostsArray(listingText) {
+  if (!listingText) return { postsArrayName: null, postFields: null };
+  // Optional "(?::[^=]+)?" covers a TS type annotation between the name and
+  // "=" (e.g. "const posts: Post[] = [").
+  const declRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*\[/g;
+  let match;
+  let chosen = null;
+  while ((match = declRe.exec(listingText))) {
+    if (/post|article/i.test(match[1])) {
+      chosen = match;
+      break; // first matching declaration wins — same earliest-wins spirit as findShallowest
+    }
+  }
+  if (!chosen) return { postsArrayName: null, postFields: null };
+
+  const arrayStartIdx = chosen.index + chosen[0].length - 1; // index of the "["
+  const arrayText = extractBalancedArrayFrom(listingText, arrayStartIdx);
+  if (!arrayText) return { postsArrayName: chosen[1], postFields: null };
+
+  const firstObjectText = extractFirstBraceBlockFrom(arrayText, 1); // 1 to skip the array's own leading "["
+  return { postsArrayName: chosen[1], postFields: extractObjectFieldNames(firstObjectText) };
+}
+
+// Scans the routing file's <Route> tags for the listing route (matched to
+// the listing page's own component name) and, from there, a sibling dynamic
+// route ("/<base>/:something"-shaped) for the single-post template. Wouter
+// and react-router v6 both use the same ":param" syntax and a similar
+// `path="..." component={X}` / `element={<X />}` JSX shape, so one scan
+// covers both — this codebase's actual generated sites use wouter (CLAUDE.md
+// §14), but nothing here assumes it specifically.
+function detectBlogRoutes(routerText, listingComponentName) {
+  const result = { listingRoute: null, postRoutePattern: null, postComponentName: null };
+  if (!routerText || !listingComponentName) return result;
+
+  const tags = routerText.match(/<Route\b[^>]*\/?>/gi) || [];
+  const routes = [];
+  for (const tag of tags) {
+    const pathMatch = tag.match(/path=["']([^"']+)["']/);
+    if (!pathMatch) continue;
+    const compMatch = tag.match(/element=\{<\s*([A-Za-z0-9_]+)/) || tag.match(/component=\{?\s*([A-Za-z0-9_]+)/);
+    routes.push({ path: pathMatch[1], component: compMatch ? compMatch[1] : null });
+  }
+
+  const listingRouteEntry = routes.find((r) => r.component && r.component.toLowerCase() === listingComponentName.toLowerCase());
+  if (!listingRouteEntry) return result;
+  result.listingRoute = listingRouteEntry.path;
+
+  const base = listingRouteEntry.path.replace(/\/$/, '');
+  const postRouteEntry = routes.find((r) => r.path.startsWith(`${base}/`) && /:[A-Za-z0-9_]+/.test(r.path));
+  if (postRouteEntry) {
+    result.postRoutePattern = postRouteEntry.path;
+    result.postComponentName = postRouteEntry.component;
+  }
+  return result;
+}
+
+// Standalone and never throws — always returns the same shape. Called once
+// from readSiteProfile after the routing file has already been fetched
+// (routerText, reused from the existingPages step rather than re-fetched),
+// and only fetches the ONE additional file this detection genuinely needs:
+// whichever listing-page candidate it's currently examining.
+async function detectBlogStructure({ org, repoName, ref, appDir, relPaths, routerText }) {
+  console.log(`${LOG} detecting blog structure`);
+
+  // Every file that starts with a blog keyword, split into listing
+  // candidates and post-template candidates by whether their basename also
+  // carries a Post/Detail/Single/Article(singular) marker — see
+  // POST_TEMPLATE_MARKER_RE above. A file can only be one or the other.
+  const blogPageFiles = relPaths
+    .filter((p) => /\.(jsx|tsx|js|ts)$/.test(p) && /^src\/pages\//i.test(p) && BLOG_KEYWORD_RE.test(basenameNoExt(p)))
+    .sort((a, b) => pathDepth(a) - pathDepth(b));
+  const listingCandidates = blogPageFiles.filter((p) => !POST_TEMPLATE_MARKER_RE.test(basenameNoExt(p)));
+  const postTemplateCandidates = blogPageFiles.filter((p) => POST_TEMPLATE_MARKER_RE.test(basenameNoExt(p)));
+
+  if (!blogPageFiles.length) {
+    console.log(`${LOG} blog structure — no file under src/pages/ starting with Insights/Blog/Articles/News`);
+    return {
+      detected: false,
+      listingPagePath: null,
+      postsArrayName: null,
+      postFields: null,
+      postTemplatePath: null,
+      listingRoute: null,
+      postRoutePattern: null,
+      notes: 'No page under src/pages/ starting with Insights, Blog, Articles, or News (case-insensitive) — this site likely has no blog/insights section.',
+    };
+  }
+  if (!listingCandidates.length) {
+    console.log(
+      `${LOG} blog structure — found ${blogPageFiles.length} blog-keyword file(s) (${blogPageFiles.join(', ')}) but every one looks like a post template, not a listing page`
+    );
+    return {
+      detected: false,
+      listingPagePath: null,
+      postsArrayName: null,
+      postFields: null,
+      postTemplatePath: null,
+      listingRoute: null,
+      postRoutePattern: null,
+      notes: `Found ${blogPageFiles.length} blog-related file(s) (${blogPageFiles.join(', ')}), but every one looks like a single-post template (contains Post/Detail/Single/Article) — no listing page found.`,
+    };
+  }
+  console.log(
+    `${LOG} blog structure — ${listingCandidates.length} listing-page candidate(s): ${listingCandidates.join(', ')}` +
+      (postTemplateCandidates.length ? `; ${postTemplateCandidates.length} post-template candidate(s): ${postTemplateCandidates.join(', ')}` : '')
+  );
+
+  for (const candidateRel of listingCandidates) {
+    const text = await fetchFileText(org, repoName, ref, toAbsolute(appDir, candidateRel));
+    if (!text) {
+      console.log(`${LOG} blog structure — could not fetch ${candidateRel}, skipping`);
+      continue;
+    }
+
+    const { postsArrayName, postFields } = detectPostsArray(text);
+    const hasMapOverList = /\.map\s*\(/.test(text);
+    if (!postsArrayName && !hasMapOverList) {
+      console.log(`${LOG} blog structure — ${candidateRel} has a matching filename but no posts array or .map() found, skipping`);
+      continue;
+    }
+    console.log(
+      `${LOG} blog structure — confirmed listing page ${candidateRel} (postsArrayName=${postsArrayName || 'none'}, fields=${postFields ? postFields.join(',') : 'none'})`
+    );
+
+    const listingComponentName = basenameNoExt(candidateRel);
+    const { listingRoute, postRoutePattern, postComponentName } = detectBlogRoutes(routerText, listingComponentName);
+
+    // Route-based detection first (below) — it's corroborated by an actual
+    // <Route>, not just a filename guess. Only if that doesn't resolve to a
+    // real file (e.g. the routed component name doesn't match its own
+    // file's basename) does this fall back to the filename-marker candidate
+    // found above — preferring one that shares the listing's own keyword
+    // prefix (e.g. both "insights"), in case a site somehow has more than
+    // one blog-like section.
+    let postTemplatePath = null;
+    let postTemplateSource = null;
+    if (postComponentName) {
+      const templateRel = findShallowest(
+        relPaths,
+        (p) => /\.(jsx|tsx|js|ts)$/.test(p) && basenameNoExt(p).toLowerCase() === postComponentName.toLowerCase()
+      );
+      if (templateRel) {
+        postTemplatePath = toAbsolute(appDir, templateRel);
+        postTemplateSource = 'route';
+      }
+    }
+    if (!postTemplatePath && postTemplateCandidates.length) {
+      const listingKeyword = (listingComponentName.match(BLOG_KEYWORD_RE) || [])[0]?.toLowerCase();
+      const fallbackRel =
+        postTemplateCandidates.find((p) => listingKeyword && basenameNoExt(p).toLowerCase().startsWith(listingKeyword)) ||
+        postTemplateCandidates[0];
+      if (fallbackRel) {
+        postTemplatePath = toAbsolute(appDir, fallbackRel);
+        postTemplateSource = 'filename';
+        console.log(`${LOG} blog structure — post template resolved via filename fallback: ${fallbackRel}`);
+      }
+    }
+
+    // `detected` requires the two things an injector actually needs to act
+    // (where to inject, and the array to append to) — the template/route
+    // fields enrich the result but a missing one only downgrades `notes`,
+    // not `detected` itself.
+    const notesParts = [];
+    if (!postsArrayName) notesParts.push('listing page found via .map() over a list, but no confidently-named posts/articles array could be identified');
+    if (!listingRoute) notesParts.push('could not find a <Route> wired to the listing component in the routing file');
+    if (listingRoute && !postRoutePattern) notesParts.push('found the listing route but no sibling dynamic (":slug"-style) route for individual posts');
+    if (!postTemplatePath) {
+      notesParts.push('could not identify a single-post template file (neither via the routing file nor a Post/Detail/Single/Article-named file)');
+    } else if (postTemplateSource === 'filename') {
+      notesParts.push(`post template resolved by filename (${postTemplatePath}), not confirmed via a <Route>`);
+    }
+
+    return {
+      detected: Boolean(postsArrayName),
+      listingPagePath: toAbsolute(appDir, candidateRel),
+      postsArrayName,
+      postFields,
+      postTemplatePath,
+      listingRoute,
+      postRoutePattern,
+      notes: notesParts.length ? notesParts.join('; ') : 'Blog listing page, posts array, single-post template, and route pattern all detected.',
+    };
+  }
+
+  console.log(`${LOG} blog structure — ${listingCandidates.length} listing candidate(s) found by name but none corroborated by a posts array or .map()`);
+  return {
+    detected: false,
+    listingPagePath: null,
+    postsArrayName: null,
+    postFields: null,
+    postTemplatePath: null,
+    listingRoute: null,
+    postRoutePattern: null,
+    notes: `Found ${listingCandidates.length} candidate listing page(s) (${listingCandidates.join(', ')}), but none contained a recognizable posts/articles array or .map() over a list — likely not a real blog listing page.`,
+  };
+}
+
 // Reads a project's deployed site repo (GitHub, same source of truth
 // validate.js already uses — never Replit directly) and extracts a
 // structured "site profile" downstream PSEO page-generation steps can use to
@@ -345,6 +647,14 @@ export async function readSiteProfile(project) {
   if (!headerComponentPath) errors.push('No header component found');
   if (!footerComponentPath) errors.push('No footer component found');
 
+  // Checked independently of header/footer above — a site can have both a
+  // Layout wrapper AND standalone Header/Footer files (Layout likely
+  // composes them internally), so this isn't an either/or detection.
+  const layoutComponentPath = findComponentPath(relPaths, LAYOUT_NAME_RE);
+  if (!layoutComponentPath) {
+    errors.push('No Layout component found — a generated page will fall back to raw Navbar/Footer composition');
+  }
+
   const routingFileRel =
     findShallowest(relPaths, (p) => /\.(jsx|tsx|js|ts)$/.test(p) && /^(routes?|router)$/i.test(basenameNoExt(p))) ||
     ['src/App.tsx', 'src/App.jsx'].find((p) => relPaths.includes(p)) ||
@@ -371,6 +681,8 @@ export async function readSiteProfile(project) {
   };
 
   const metaHandling = detectMetaHandling({ deps, relPaths, routerText, appDir });
+  const blogStructure = await detectBlogStructure({ org, repoName, ref, appDir, relPaths, routerText });
+  if (!blogStructure.detected) errors.push(`Blog structure not detected: ${blogStructure.notes}`);
 
   const routingFile = routingFileRel ? toAbsolute(appDir, routingFileRel) : null;
   const profile = {
@@ -380,9 +692,11 @@ export async function readSiteProfile(project) {
     themeTokens,
     headerComponentPath: headerComponentPath ? toAbsolute(appDir, headerComponentPath) : null,
     footerComponentPath: footerComponentPath ? toAbsolute(appDir, footerComponentPath) : null,
+    layoutComponentPath: layoutComponentPath ? toAbsolute(appDir, layoutComponentPath) : null,
     routingFile,
     existingPages,
     metaHandling,
+    blogStructure,
     componentConventions,
     errors,
   };
@@ -390,8 +704,9 @@ export async function readSiteProfile(project) {
   console.log(
     `${LOG} profile built — framework=${profile.framework} styling=${profile.stylingApproach} ` +
       `header=${profile.headerComponentPath || 'none'} footer=${profile.footerComponentPath || 'none'} ` +
+      `layout=${profile.layoutComponentPath || 'none'} ` +
       `routingFile=${profile.routingFile || 'none'} pages=${profile.existingPages.length} ` +
-      `metaHandling=${profile.metaHandling.approach} errors=${errors.length}`
+      `metaHandling=${profile.metaHandling.approach} blog=${profile.blogStructure.detected ? 'detected' : 'none'} errors=${errors.length}`
   );
   return profile;
 }

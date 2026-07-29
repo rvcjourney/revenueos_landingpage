@@ -26,7 +26,13 @@ function delay(ms) {
 // necessary but never sufficient for 'live', same principle as
 // waitForPush() there.
 
-async function deployViaVpsService({ repoFullName, slug, subdomain, appDir }) {
+// Exported for server/pseo/publishPage.js (CLAUDE.md §14, page-generation
+// pipeline step 7) — a PSEO publish triggers the exact same VPS deploy
+// service call as the main pipeline (it's a full site redeploy, not a
+// page-only update; the new page just comes along for the ride since App.tsx
+// now routes to it), so it reuses this rather than duplicating the request
+// shape/error handling.
+export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir }) {
   try {
     const res = await fetch(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
       method: 'POST',
@@ -57,7 +63,11 @@ const DEPLOY_PROVIDERS = { vps_service: deployViaVpsService, ssh: deployViaSsh }
 // could 502. 'live' is the one stage a human trusts without double-checking,
 // so this is the safety net: a couple of retries over ~30s, independent of
 // which provider ran.
-async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
+// Exported for server/pseo/publishPage.js — same reasoning as
+// deployViaVpsService above: one canonical live-check implementation
+// (retry count/delay) shared by the main pipeline and PSEO publishing,
+// rather than a second copy that could quietly drift out of sync.
+export async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
       const res = await fetch(liveUrl, { redirect: 'follow' });

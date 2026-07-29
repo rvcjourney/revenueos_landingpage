@@ -26,7 +26,13 @@ function delay(ms) {
 // chain.
 const projectSyncQueues = new Map(); // project_id -> tail promise
 
-function runExclusiveForProject(projectId, fn) {
+// Exported for server/pseo/publishPage.js (CLAUDE.md §14, page-generation
+// pipeline step 7) — a PSEO publish's own git-mutating section (read head
+// sha -> build tree -> commit -> update ref) needs the exact same per-project
+// serialization as this file's own git_sync stage, for the exact same reason:
+// a PSEO publish racing a concurrent "make changes" push to the same repo
+// could otherwise land on a stale base and silently lose one of the two.
+export function runExclusiveForProject(projectId, fn) {
   const previousTail = projectSyncQueues.get(projectId) || Promise.resolve();
   const result = previousTail.then(fn, fn);
   // Swallowed so a failure here doesn't poison the queue for the NEXT

@@ -5,9 +5,22 @@ import { readSiteProfile } from './readSite.js';
 import { researchCompetitors } from './competitorResearch.js';
 import { planPage } from './pagePlanner.js';
 import { writePageContent } from './contentWriter.js';
-import { renderPageTsx } from './renderPage.js';
+import { renderPageTsx, relativeImportPath, findToken } from './renderPage.js';
+import { publishPage, fetchFileText, insertPageImport, insertOrReplaceRoute, commitFilesToRepo } from './publishPage.js';
+import { deployViaVpsService, checkLive } from '../lib/deploy.js';
+import { runExclusiveForProject } from '../lib/githubSync.js';
 
 const router = Router();
+
+// Same local constant as publishPage.js/deploy.js — not exported from either,
+// so duplicated here rather than threading a new export through for one use.
+const DOMAIN_SUFFIX = 'b2botix.ai';
+
+// DIAGNOSTIC (temporary — see the deploy-staleness investigation): the
+// specific page path a redeploy currently isn't picking up, hardcoded here
+// only for isolating that one incident. Not meant to be a general-purpose
+// per-page live-check.
+const DIAGNOSTIC_NEW_PAGE_PATH = '/b2b-lead-generation-for-manufacturing-companies';
 
 const ENTRY_STATUSES = ['pending', 'approved', 'scheduled', 'published'];
 // Only these are user-editable via PATCH — plan_id/project_id/user_id/id/
@@ -388,8 +401,8 @@ router.post('/write-content', async (req, res) => {
 // plan entry and returns the generated source for review. renderPageTsx()
 // itself makes NO Claude call (deterministic, from a fixed template) — every
 // Claude-heavy step here is 1/2/3/4, same as POST /write-content. Does NOT
-// write the file to the repo, register a route, or deploy anything — that's
-// step 7, not built yet.
+// write the file to the repo, register a route, or deploy anything — see
+// POST /publish below for the step that actually does.
 router.post('/render-page', async (req, res) => {
   const { projectId, entryId } = req.body;
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
@@ -446,6 +459,419 @@ router.post('/render-page', async (req, res) => {
     res.status(502).json({ error: err.message });
   }
 });
+
+// POST /api/pseo/publish — body { projectId, entryId }. The full, real
+// "keyword -> live page" pipeline (steps 1 -> 2 -> 3 -> 4 -> 6 -> 7,
+// CLAUDE.md §14) — chains everything from site profiling through actually
+// publishing the page: writes the new page file + updated routing file to
+// GitHub in one commit, redeploys the site, live-checks the new page's own
+// URL, and marks the entry published. This is manually triggered for a
+// single entry — no scheduler, no batch, no daily automation wraps around
+// this yet.
+router.post('/publish', async (req, res) => {
+  const { projectId, entryId } = req.body;
+  if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  const { data: entry, error: entryError } = await supabase
+    .from('lpb_pseo_entries')
+    .select('*')
+    .eq('id', entryId)
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (entryError || !entry) {
+    return res.status(404).json({ error: 'entry not found' });
+  }
+
+  const { data: latestGeneration } = await supabase
+    .from('lpb_generations')
+    .select('company_data')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const companyData = latestGeneration?.company_data || null;
+
+  try {
+    const siteProfile = await readSiteProfile(project);
+    const competitorInsights = await researchCompetitors(entry.keyword);
+    const blueprint = await planPage({ entry, companyData, siteProfile, competitorInsights });
+    const content = await writePageContent({ blueprint, companyData, siteProfile });
+    const rendered = renderPageTsx({
+      content,
+      blueprint,
+      siteProfile,
+      entry,
+      slug: entry.keyword,
+      companyName: project.company_name,
+    });
+    const publishResult = await publishPage({ project, rendered, entry, siteProfile });
+    res.json(publishResult);
+  } catch (err) {
+    // publishPage() throws a step-tagged error message (e.g. "[deploy] ...")
+    // for any genuine failure — never leaves a partial-publish state silently.
+    console.error('[pseo:publish] unhandled error:', err);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// POST /api/pseo/redeploy — body { projectId }. Diagnostic-only endpoint to
+// isolate the deploy-timing issue: redeploys the project's CURRENT main
+// (whatever the deploy service's cloneOrPull() fetches at invocation time)
+// with no content regeneration — no read-site, no competitor research, no
+// Claude call, no GitHub write. Exactly the same deployViaVpsService() call
+// publishPage() makes (step 7), reused directly rather than duplicated, then
+// live-checks both the site root and the specific page path that was found
+// 404ing, so a stale-checkout race can be isolated without re-spending Claude
+// credits on a full publish. Not part of the page-generation pipeline proper
+// — a standalone debugging tool for this one incident.
+router.post('/redeploy', async (req, res) => {
+  const { projectId } = req.body;
+  if (!projectId) return res.status(400).json({ error: 'projectId is required' });
+
+  // Same ownership check as every other route above — an id belonging to
+  // another user 404s exactly like a nonexistent one.
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('id, github_repo, subdomain, app_dir')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+  if (!project.github_repo) {
+    return res.status(400).json({ error: 'project has no github_repo — has github_sync ever succeeded for it?' });
+  }
+
+  const slug = project.id;
+  const subdomain = project.subdomain || `${slug}.${DOMAIN_SUFFIX}`;
+  const appDir = project.app_dir || '';
+  const rootUrl = `https://${subdomain}`;
+  const newPageUrl = `https://${subdomain}${DIAGNOSTIC_NEW_PAGE_PATH}`;
+
+  console.log(`[pseo:redeploy] starting — project=${slug} repo=${project.github_repo} appDir="${appDir}"`);
+
+  try {
+    const deployResult = await deployViaVpsService({ repoFullName: project.github_repo, slug, subdomain, appDir });
+    console.log(
+      `[pseo:redeploy] deploy call returned — ok=${deployResult.ok} liveUrl=${deployResult.liveUrl || 'n/a'} detail=${deployResult.detail || 'none'}`
+    );
+
+    let rootLive = false;
+    let newPageLive = false;
+    if (deployResult.ok) {
+      console.log(`[pseo:redeploy] checking root — ${rootUrl}`);
+      rootLive = await checkLive(rootUrl);
+      console.log(`[pseo:redeploy] root live=${rootLive}`);
+
+      console.log(`[pseo:redeploy] checking new page — ${newPageUrl}`);
+      newPageLive = await checkLive(newPageUrl);
+      console.log(`[pseo:redeploy] new page live=${newPageLive}`);
+    }
+
+    const result = {
+      deployOk: deployResult.ok,
+      rootLive,
+      newPageLive,
+      details: {
+        repo: project.github_repo,
+        slug,
+        subdomain,
+        appDir,
+        rootUrl,
+        newPageUrl,
+        deployDetail: deployResult.detail || null,
+        deployLiveUrl: deployResult.liveUrl || null,
+      },
+    };
+    console.log(`[pseo:redeploy] done — deployOk=${result.deployOk} rootLive=${rootLive} newPageLive=${newPageLive}`);
+    res.json(result);
+  } catch (err) {
+    // deployViaVpsService()/checkLive() are both designed to never throw
+    // (they normalize failures into { ok: false }/false returns instead) —
+    // this is only a safety net for a genuinely unexpected bug, same
+    // convention as every other route's catch-all above.
+    console.error('[pseo:redeploy] unhandled error:', err);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// TEMPORARY DEMO SCAFFOLDING — remove after demo.
+//
+// The Replit Agent build path (githubSync.js's `agent` export provider) has
+// proven unreliable for building a real Insights hub page, so this bypasses
+// it entirely: the hub page is generated deterministically (no Claude call,
+// same philosophy as renderPage.js's step 6) and committed straight to
+// GitHub via the same Git Data API sequence publishPage.js already uses for
+// real PSEO publishes (step 7) — reused via the exports above
+// (fetchFileText/insertPageImport/insertOrReplaceRoute/commitFilesToRepo),
+// not duplicated. This whole block — the helper function, the route, and
+// nothing else in this file — should be deleted once the demo is done; it
+// has no place in the real page-generation pipeline (CLAUDE.md §14) and was
+// never part of its planned 7 steps.
+// ============================================================================
+
+const jsExprDemo = (value) => JSON.stringify(value ?? '');
+
+// Deterministically builds the Insights hub .tsx: a responsive grid of cards,
+// one per already-published PSEO page (keyword as title, linking to its
+// route), or a simple "coming soon" message if none are published yet. Same
+// scoped-style-block-with-detected-theme-tokens approach as renderPage.js
+// (colors via findToken()/var(--...) with a safe fallback, never inventing a
+// token the site doesn't have) so the hub visually matches real PSEO pages.
+function buildInsightsHubTsx({ siteProfile, publishedEntries, companyName, appDir }) {
+  const componentName = 'Insights';
+  const filePath = appDir ? `${appDir}/src/pages/Insights.tsx` : 'src/pages/Insights.tsx';
+
+  const usesLayout = Boolean(siteProfile?.layoutComponentPath);
+  const layoutImport = usesLayout
+    ? `import Layout from '${relativeImportPath(filePath, siteProfile.layoutComponentPath)}';`
+    : null;
+
+  const props = siteProfile?.themeTokens?.customProperties || {};
+  const foregroundName = findToken(props, ['foreground', 'text', 'color-text']);
+  const backgroundName = findToken(props, ['background', 'bg', 'color-background']);
+  const primaryName = findToken(props, ['primary', 'accent', 'color-primary']);
+  const mutedName = findToken(props, ['muted-foreground', 'secondary-foreground', 'color-muted', 'muted']);
+  const cardBgName = findToken(props, ['card', 'color-card', 'muted']);
+  const borderName = findToken(props, ['border', 'color-border']);
+
+  const foregroundVar = foregroundName ? `var(--${foregroundName}, inherit)` : 'inherit';
+  const backgroundVar = backgroundName ? `var(--${backgroundName}, inherit)` : 'inherit';
+  const primaryVar = primaryName ? `var(--${primaryName}, var(--color-primary, #2563eb))` : 'var(--color-primary, #2563eb)';
+  const mutedVar = mutedName ? `var(--${mutedName}, inherit)` : 'inherit';
+  const cardBgVar = cardBgName ? `var(--${cardBgName}, rgba(255,255,255,0.04))` : 'rgba(255,255,255,0.04)';
+  const borderVar = borderName ? `var(--${borderName}, rgba(255,255,255,0.12))` : 'rgba(255,255,255,0.12)';
+
+  const styleBlock = `.insights-hub {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+  color: ${foregroundVar};
+  background-color: ${backgroundVar};
+}
+.insights-hub h1 {
+  font-size: 2.25rem;
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+}
+.insights-hub .insights-subhead {
+  color: ${mutedVar};
+  margin-bottom: 2.5rem;
+}
+.insights-hub .insights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1.5rem;
+}
+.insights-hub .insights-card {
+  display: block;
+  padding: 1.5rem;
+  border-radius: 0.75rem;
+  border: 1px solid ${borderVar};
+  background-color: ${cardBgVar};
+  color: ${foregroundVar};
+  text-decoration: none;
+  transition: border-color 0.15s ease;
+}
+.insights-hub .insights-card:hover {
+  border-color: ${primaryVar};
+}
+.insights-hub .insights-card h2 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin: 0;
+  color: ${primaryVar};
+}
+.insights-hub .insights-empty {
+  color: ${mutedVar};
+}`;
+
+  const cardsTsx = publishedEntries
+    .map(
+      (e) => `          <a href={${jsExprDemo(e.page_path)}} className="insights-card">
+            <h2>{${jsExprDemo(e.keyword)}}</h2>
+          </a>`
+    )
+    .join('\n');
+
+  const bodyContentTsx = publishedEntries.length
+    ? `        <div className="insights-grid">\n${cardsTsx}\n        </div>`
+    : `        <p className="insights-empty">{${jsExprDemo('More insights coming soon.')}}</p>`;
+
+  const subhead = `Practical guidance and industry insights${companyName ? ` from ${companyName}` : ''}.`;
+  const metaDescription = `Insights and resources${companyName ? ` from ${companyName}` : ''}.`;
+
+  const innerTsx = `      <div className="insights-hub">
+        <h1>{${jsExprDemo('Insights')}}</h1>
+        <p className="insights-subhead">{${jsExprDemo(subhead)}}</p>
+${bodyContentTsx}
+      </div>`;
+
+  const bodyTsx = usesLayout ? `      <Layout>\n${innerTsx}\n      </Layout>` : innerTsx;
+
+  const tsxSource = `import { Helmet } from 'react-helmet-async';
+${layoutImport ? `${layoutImport}\n` : ''}
+// TEMPORARY DEMO SCAFFOLDING — remove after demo. Deterministically built by
+// POST /api/pseo/build-insights-hub (server/pseo/pseoRoutes.js), bypassing
+// the unreliable Replit Agent build entirely — same GitHub-API-injection
+// approach as the real PSEO publish pipeline (CLAUDE.md §14, step 7), just
+// for one hand-authored hub page instead of a content-writer-produced one.
+export default function ${componentName}() {
+  return (
+    <>
+      <Helmet>
+        <title>{${jsExprDemo('Insights')}}</title>
+        <meta name="description" content={${jsExprDemo(metaDescription)}} />
+        <style dangerouslySetInnerHTML={{ __html: ${jsExprDemo(styleBlock)} }} />
+      </Helmet>
+${bodyTsx}
+    </>
+  );
+}
+`;
+
+  return { tsxSource, filePath, componentName };
+}
+
+// POST /api/pseo/build-insights-hub — body { projectId }. TEMPORARY DEMO
+// SCAFFOLDING (see the block comment above) — builds a real Insights hub
+// page ourselves (deterministic, no Claude, no Replit Agent) and injects it
+// straight into the repo via the same GitHub Git Data API path
+// publishPage() uses, since the Agent build for this page has proven
+// unreliable. Reuses fetchFileText/insertPageImport/insertOrReplaceRoute/
+// commitFilesToRepo from publishPage.js and runExclusiveForProject from
+// githubSync.js rather than re-implementing any of the git-mutating logic.
+router.post('/build-insights-hub', async (req, res) => {
+  const { projectId } = req.body;
+  if (!projectId) return res.status(400).json({ error: 'projectId is required' });
+
+  console.log(`[pseo:insights-hub] request received — projectId=${projectId} userId=${req.user?.id}`);
+
+  // Same ownership check as every other route above.
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+  if (!project.github_repo) {
+    return res.status(400).json({ error: 'project has no github_repo — has github_sync ever succeeded for it?' });
+  }
+
+  try {
+    console.log(`[pseo:insights-hub] reading site profile — project=${project.id}`);
+    const siteProfile = await readSiteProfile(project);
+    if (!siteProfile?.routingFile) {
+      return res.status(400).json({ error: 'could not determine routingFile from siteProfile — cannot locate App.tsx' });
+    }
+
+    const { data: publishedEntries, error: entriesError } = await supabase
+      .from('lpb_pseo_entries')
+      .select('keyword, page_path, live_url')
+      .eq('project_id', projectId)
+      .eq('user_id', req.user.id)
+      .eq('status', 'published');
+    if (entriesError) {
+      console.error('[pseo:insights-hub] Supabase select from lpb_pseo_entries failed:', entriesError);
+      return res.status(500).json({ error: entriesError.message });
+    }
+    const entries = publishedEntries || [];
+    console.log(`[pseo:insights-hub] found ${entries.length} published PSEO page(s)`);
+
+    const appDir = siteProfile.appDir ?? project.app_dir ?? '';
+    const { tsxSource, filePath, componentName } = buildInsightsHubTsx({
+      siteProfile,
+      publishedEntries: entries,
+      companyName: project.company_name,
+      appDir,
+    });
+    console.log(`[pseo:insights-hub] generated ${componentName} — filePath=${filePath}`);
+
+    const slashIdx = project.github_repo.indexOf('/');
+    const org = project.github_repo.slice(0, slashIdx);
+    const repoName = project.github_repo.slice(slashIdx + 1);
+    const routingFilePath = siteProfile.routingFile;
+    const branch = 'main';
+
+    console.log(`[pseo:insights-hub] fetching current routing file — ${routingFilePath}`);
+    const currentAppTsx = await fetchFileText(org, repoName, branch, routingFilePath);
+
+    console.log(`[pseo:insights-hub] inserting import + replacing /insights route`);
+    let updatedAppTsx;
+    try {
+      updatedAppTsx = insertPageImport(currentAppTsx, componentName);
+      updatedAppTsx = insertOrReplaceRoute(updatedAppTsx, { routePath: '/insights', componentName });
+    } catch (err) {
+      throw new Error(`[insert route] ${err.message}`);
+    }
+
+    // Same per-project_id serialization as publishPage.js's own git-mutating
+    // section — this writes to the same repo/routing file a concurrent PSEO
+    // publish could also be touching.
+    console.log(`[pseo:insights-hub] committing ${filePath} + ${routingFilePath}`);
+    const commitSha = await runExclusiveForProject(project.id, () =>
+      commitFilesToRepo(
+        org,
+        repoName,
+        branch,
+        [
+          { path: filePath, content: tsxSource },
+          { path: routingFilePath, content: updatedAppTsx },
+        ],
+        'pseo: build Insights hub page (temporary demo scaffolding)'
+      )
+    );
+    console.log(`[pseo:insights-hub] commit pushed — sha=${commitSha}`);
+
+    const slug = project.id;
+    const subdomain = project.subdomain || `${slug}.b2botix.ai`;
+    const deployAppDir = project.app_dir || '';
+
+    console.log(`[pseo:insights-hub] triggering deploy — repo=${project.github_repo} slug=${slug}`);
+    const deployResult = await deployViaVpsService({ repoFullName: project.github_repo, slug, subdomain, appDir: deployAppDir });
+    if (!deployResult.ok) {
+      console.error(`[pseo:insights-hub] deploy failed — ${deployResult.detail}`);
+      return res.status(502).json({ error: `[deploy] ${deployResult.detail || 'deploy failed'}`, commitSha });
+    }
+    console.log(`[pseo:insights-hub] deploy reported success`);
+
+    const liveUrl = `https://${subdomain}/insights`;
+    console.log(`[pseo:insights-hub] live-checking — ${liveUrl}`);
+    const reachable = await checkLive(liveUrl);
+    if (!reachable) {
+      console.error(`[pseo:insights-hub] live-check failed — ${liveUrl}`);
+      return res.status(502).json({
+        error: `[live-check] deployed but ${liveUrl} did not respond OK after retries`,
+        commitSha,
+      });
+    }
+    console.log(`[pseo:insights-hub] confirmed live — ${liveUrl}`);
+
+    res.json({ ok: true, liveUrl, commitSha, publishedPageCount: entries.length });
+  } catch (err) {
+    console.error('[pseo:insights-hub] unhandled error:', err);
+    res.status(502).json({ error: err.message });
+  }
+});
+// ============================================================================
+// END TEMPORARY DEMO SCAFFOLDING
+// ============================================================================
 
 // PATCH /api/pseo/entries/bulk — body { ids: [...], status }. Bulk approve
 // (or any other single-status bulk transition) in one round trip instead of

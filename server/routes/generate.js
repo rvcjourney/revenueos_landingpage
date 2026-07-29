@@ -2,6 +2,8 @@ import { Router } from 'express';
 import multer from 'multer';
 import Anthropic from '@anthropic-ai/sdk';
 import * as cheerio from 'cheerio';
+import { PDFParse } from 'pdf-parse';
+import mammoth from 'mammoth';
 import { supabase } from '../lib/supabase.js';
 import { callBridgeTool, findReplId } from '../lib/mcpBridge.js';
 import { makeProjectId } from '../lib/slug.js';
@@ -57,7 +59,7 @@ async function scrapeWebsite(url) {
   }
 }
 
-function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText }) {
+function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText }) {
   return `Compile this into a COMPANY_DATA block: company name, positioning, what they do, services, target customers, pain points, differentiators, stats, clients, industries, contact details, CTA wording, tone. Only use provided facts, never invent. Output only the block.
 
 Company name: ${companyName || 'Not provided'}
@@ -69,7 +71,55 @@ Company data provided by user:
 ${companyData || 'None provided'}
 
 Scraped website content:
-${scrapedText || 'None provided'}`;
+${scrapedText || 'None provided'}
+
+Extracted content from uploaded company files:
+${uploadedFilesText || 'None provided'}`;
+}
+
+// Extracts plain text from one uploaded file (PDF/DOCX/TXT) by extension.
+// Throws on failure — the caller (extractUploadedFilesText) turns that into
+// a per-file warning rather than failing the whole request, same convention
+// as scrapeWebsite()'s failure handling below.
+async function extractFileText(file) {
+  const ext = (file.originalname.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') {
+    const parser = new PDFParse({ data: file.buffer });
+    try {
+      const result = await parser.getText();
+      return result.text;
+    } finally {
+      await parser.destroy();
+    }
+  }
+  if (ext === 'docx') {
+    const result = await mammoth.extractRawText({ buffer: file.buffer });
+    return result.value;
+  }
+  if (ext === 'txt') {
+    return file.buffer.toString('utf-8');
+  }
+  throw new Error('unsupported file type');
+}
+
+// Extracts every uploaded file's text, sequentially (these are typically a
+// handful of small documents, not worth parallelizing). Never throws — a
+// single bad/corrupt file is skipped and reported in `warnings`, matching
+// scrapeWebsite()'s "a failure never fails the whole request" convention.
+async function extractUploadedFilesText(files, warnings) {
+  if (!files || !files.length) return '';
+  const blocks = [];
+  for (const file of files) {
+    try {
+      const text = await extractFileText(file);
+      if (text && text.trim()) {
+        blocks.push(`--- ${file.originalname} ---\n${text.trim()}`);
+      }
+    } catch (err) {
+      warnings.push(`Could not read uploaded file "${file.originalname}": ${err.message}`);
+    }
+  }
+  return blocks.join('\n\n');
 }
 
 const THEME_INSTRUCTIONS = {
@@ -168,9 +218,10 @@ router.post('/', upload.array('files'), async (req, res) => {
           await setStage(generationId, 'scraping', 'failed', err.message);
         }
       }
+      const uploadedFilesText = await extractUploadedFilesText(req.files, warnings);
       await setStage(generationId, 'prompt_compilation', 'running');
       const companyDataBlock = await callClaude(
-        buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText })
+        buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
       );
       const userPreferences = buildUserPreferences(theme);
       instruction = fill(CREATE_PROMPT, {

@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Check, Undo2, Pencil, ChevronDown, ChevronRight, FileText } from 'lucide-react';
-import { fetchProjects, fetchPseoPlans, generatePseoPlan, updatePseoEntry, bulkUpdatePseoEntries } from '../api.js';
+import { ArrowLeft, Check, Undo2, Pencil, ChevronDown, ChevronRight, FileText, ExternalLink } from 'lucide-react';
+import {
+  fetchProjects,
+  fetchPseoPlans,
+  generatePseoPlan,
+  updatePseoEntry,
+  bulkUpdatePseoEntries,
+  publishPseoEntry,
+} from '../api.js';
 import Card from '../components/ui/Card.jsx';
 import Button from '../components/ui/Button.jsx';
 import Field from '../components/ui/Field.jsx';
@@ -16,7 +23,22 @@ const STATUS_TONE = { pending: 'neutral', approved: 'approved', scheduled: 'runn
 
 const EMPTY_DRAFT = { keyword: '', topic: '', page_type: '', seo_notes: '', geo_notes: '', aeo_notes: '' };
 
-function PseoEntryRow({ entry, selected, onToggleSelect, expanded, onToggleExpand, editing, onStartEdit, onCancelEdit, onSave, onToggleApprove, saving }) {
+function PseoEntryRow({
+  entry,
+  selected,
+  onToggleSelect,
+  expanded,
+  onToggleExpand,
+  editing,
+  onStartEdit,
+  onCancelEdit,
+  onSave,
+  onToggleApprove,
+  saving,
+  onPublish,
+  publishing,
+  publishError,
+}) {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
 
   useEffect(() => {
@@ -119,6 +141,34 @@ function PseoEntryRow({ entry, selected, onToggleSelect, expanded, onToggleExpan
           </div>
         </div>
       )}
+
+      {/* Publish action — always visible (not gated behind expand), since
+          it's the primary thing a user does with an approved entry. Button
+          label/variant flips to "Re-publish"/secondary once the entry is
+          already live, and the live_url (already on the entry from the last
+          successful publish) is shown as a prominent clickable link. */}
+      <div className="mt-3 ml-10 flex items-center gap-3 flex-wrap">
+        {entry.status === 'published' && entry.live_url && (
+          <a
+            href={entry.live_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+          >
+            View live page
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        )}
+        <Button variant={entry.status === 'published' ? 'secondary' : 'primary'} size="md" loading={publishing} onClick={onPublish}>
+          {entry.status === 'published' ? 'Re-publish' : 'Publish'}
+        </Button>
+        {publishing && (
+          <span className="text-xs text-slate-500">
+            Publishing… this can take a few minutes if it needs to generate fresh content.
+          </span>
+        )}
+      </div>
+      {publishError && <p className="ml-10 mt-1 text-xs text-red-600">{publishError}</p>}
     </div>
   );
 }
@@ -135,6 +185,8 @@ export default function PseoPlan() {
   const [editingId, setEditingId] = useState(null);
   const [savingId, setSavingId] = useState(null);
   const [bulkSaving, setBulkSaving] = useState(false);
+  const [publishingId, setPublishingId] = useState(null);
+  const [publishErrors, setPublishErrors] = useState({}); // { [entryId]: message }
 
   useEffect(() => {
     fetchProjects()
@@ -213,6 +265,32 @@ export default function PseoPlan() {
       setGenerateError(err.message);
     } finally {
       setSavingId(null);
+    }
+  }
+
+  async function handlePublish(entry) {
+    // publishingId is a single id (matches savingId's own convention above)
+    // — the backend already serializes concurrent git-mutating work per
+    // project (runExclusiveForProject(), CLAUDE.md §14), so publishing two
+    // different entries at once is safe; this only needs to stop the SAME
+    // entry's own button from being double-clicked while its call is in
+    // flight, not block every other row too.
+    setPublishingId(entry.id);
+    setPublishErrors((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    try {
+      const result = await publishPseoEntry(id, entry.id);
+      // POST /api/pseo/publish returns { ok, liveUrl, commitSha, routePath,
+      // usedSavedContent } — not the updated entry row — so the new
+      // status/live_url/page_path are merged in here rather than refetched.
+      replaceEntry({ ...entry, status: 'published', live_url: result.liveUrl, page_path: result.routePath });
+    } catch (err) {
+      setPublishErrors((prev) => ({ ...prev, [entry.id]: err.message }));
+    } finally {
+      setPublishingId(null);
     }
   }
 
@@ -374,6 +452,9 @@ export default function PseoPlan() {
                       onSave={(draft) => handleSaveEdit(entry, draft)}
                       onToggleApprove={() => handleToggleApprove(entry)}
                       saving={savingId === entry.id}
+                      onPublish={() => handlePublish(entry)}
+                      publishing={publishingId === entry.id}
+                      publishError={publishErrors[entry.id]}
                     />
                   ))}
                 </div>

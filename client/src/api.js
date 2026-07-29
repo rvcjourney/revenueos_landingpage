@@ -27,9 +27,11 @@ export async function fetchMe() {
 }
 
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
-// websiteUrl?, theme?, projectId? }. No media links — images are fully
-// automated via Gemini now.
-export async function generate({ mode, prompt, companyData, companyName, websiteUrl, theme, projectId }) {
+// websiteUrl?, theme?, projectId?, files? }. No media links — images are
+// fully automated via Gemini now. `files` (optional, new-project mode only)
+// is an array of File objects (PDF/DOCX/TXT) whose extracted text gets
+// folded into COMPANY_DATA server-side (see generate.js).
+export async function generate({ mode, prompt, companyData, companyName, websiteUrl, theme, projectId, files }) {
   const formData = new FormData();
   formData.append('prompt', prompt);
   formData.append('companyData', companyData || '');
@@ -40,6 +42,7 @@ export async function generate({ mode, prompt, companyData, companyName, website
     formData.append('companyName', companyName || '');
     formData.append('websiteUrl', websiteUrl || '');
     formData.append('theme', theme || 'default');
+    (files || []).forEach((file) => formData.append('files', file));
   }
 
   const res = await fetch('/api/generate', { method: 'POST', body: formData, headers: await authHeaders() });
@@ -97,5 +100,24 @@ export async function bulkUpdatePseoEntries(ids, status) {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to bulk-update entries');
+  return data;
+}
+
+// The full "keyword -> live page" pipeline (CLAUDE.md §14, POST
+// /api/pseo/publish) — reuses this entry's saved generated_content when
+// present (fast) or generates it fresh (2-4 minutes, same Claude-heavy chain
+// as generatePseoPlan() above); the caller can't tell which in advance, so it
+// should show the same kind of patient loading state either way. Returns
+// { ok, liveUrl, commitSha, routePath, usedSavedContent } — not the updated
+// entry row itself, so the caller merges liveUrl/routePath into its own
+// local entry state after a successful call.
+export async function publishPseoEntry(projectId, entryId) {
+  const res = await fetch('/api/pseo/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, entryId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to publish page');
   return data;
 }

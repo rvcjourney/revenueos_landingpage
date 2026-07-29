@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Sparkles } from 'lucide-react';
+import { ArrowLeft, Sparkles, Upload, X, FileText } from 'lucide-react';
 import { generate } from '../api.js';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
 import ThemeSelector from '../components/ThemeSelector.jsx';
+
+const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
 
 export default function NewProject() {
   const navigate = useNavigate();
@@ -14,15 +16,27 @@ export default function NewProject() {
   const [companyData, setCompanyData] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [theme, setTheme] = useState('default');
+  const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  function handleFilesChange(e) {
+    const selected = Array.from(e.target.files || []);
+    setFiles((prev) => [...prev, ...selected]);
+    // Reset so picking the same file again (e.g. after removing it) still fires onChange.
+    e.target.value = '';
+  }
+
+  function removeFile(index) {
+    setFiles((prev) => prev.filter((_, i) => i !== index));
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      const data = await generate({ mode: 'new', prompt, companyData, companyName, websiteUrl, theme });
+      const data = await generate({ mode: 'new', prompt, companyData, companyName, websiteUrl, theme, files });
       if (data.project?.id) {
         navigate(`/projects/${data.project.id}`);
       } else {
@@ -89,6 +103,46 @@ export default function NewProject() {
                 onChange={(e) => setWebsiteUrl(e.target.value)}
                 helperText="We'll scrape it for tone and facts to match your existing brand."
               />
+              <div>
+                <span className="block text-sm font-medium text-slate-700 mb-1.5">Company files</span>
+                <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 py-6 px-4 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors">
+                  <Upload className="w-4 h-4 text-slate-400" />
+                  <span className="text-sm text-slate-500">Click to upload PDF, DOCX, or TXT files</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept={ACCEPTED_FILE_TYPES}
+                    onChange={handleFilesChange}
+                    className="hidden"
+                  />
+                </label>
+                <span className="block text-xs text-slate-400 mt-1.5">
+                  Brochures, decks, or docs about the company — we'll extract the text and fold it into the copy we write.
+                </span>
+                {files.length > 0 && (
+                  <ul className="mt-3 space-y-1.5">
+                    {files.map((file, index) => (
+                      <li
+                        key={`${file.name}-${index}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-sm text-slate-600"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                          <span className="truncate">{file.name}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeFile(index)}
+                          className="text-slate-400 hover:text-red-600 shrink-0"
+                          aria-label={`Remove ${file.name}`}
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </section>
 
             <section className="space-y-4 pt-6 border-t border-slate-100">

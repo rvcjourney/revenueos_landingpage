@@ -283,7 +283,11 @@ const POST_TEMPLATE_MARKER_RE = /post|detail|single|article(?!s)/i;
 
 // Mirrors extractBalancedBlock's brace-matching approach but for square
 // brackets, starting from a known "[" index instead of searching for one.
-function extractBalancedArrayFrom(text, fromIndex, maxLength = 8000) {
+// Exported for the (future) posts-array injector in publishPage.js — same
+// bracket-matching need, and getting this subtly wrong (off-by-one on
+// nesting depth) is exactly the kind of thing worth having only one
+// implementation of, not two.
+export function extractBalancedArrayFrom(text, fromIndex, maxLength = 8000) {
   if (text[fromIndex] !== '[') return null;
   let depth = 0;
   for (let i = fromIndex; i < text.length && i < fromIndex + maxLength; i++) {

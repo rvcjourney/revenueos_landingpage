@@ -90,6 +90,29 @@ function safeHeadingTag(level) {
   return level === 'h1' || level === 'h3' ? level : 'h2';
 }
 
+// "lead-generation" -> "Lead Generation" — same small humanizer publishPage.js
+// uses for the posts-array `category` field, duplicated here rather than
+// cross-imported (renderPage.js has no other reason to depend on
+// publishPage.js, and this is a 4-line utility — same small
+// per-file-helper convention already used elsewhere in server/pseo/).
+function humanizeWords(str) {
+  return String(str || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// Same ~200wpm estimate publishPage.js uses for the posts-array `readTime`
+// field — this is what the article header's own meta row displays.
+function estimateReadTimeMinutes(wordCount) {
+  return Math.max(1, Math.round((wordCount || 0) / 200));
+}
+
+function formatDisplayDate(date) {
+  return date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
 // Every real, known route on this site — "/" (the homepage) plus whatever
 // siteProfile.existingPages lists. Mirrors contentWriter.js's own
 // buildValidPathSet() exactly (duplicated, not imported/shared — same small
@@ -164,9 +187,20 @@ export function findToken(props, names) {
 // is deliberately left alone (readSiteProfile doesn't capture font tokens at
 // all today, and the safest default regardless is to inherit whatever the
 // site's own global CSS already sets on body/html, not guess one).
+//
+// CRITICAL fix: a 2rem top padding left the H1 rendering straight under (and
+// partly behind) a fixed/sticky navbar — confirmed on the real site's own
+// per-post template (InsightsPostPage.tsx), whose top-level wrapper uses
+// `pt-32` (8rem) specifically to clear its own fixed header, and whose
+// listing page uses `pt-36` (9rem) the same way. readSiteProfile doesn't
+// track the navbar's actual rendered height (there's no reliable way to
+// measure that from source alone), so this uses a fixed value in that same
+// 7-9rem range rather than a detected one — generous top clearance is a safe
+// default even on a site with a normal-flow (non-fixed) header, where it
+// just reads as a bit more breathing room, not a bug.
 function buildContainerStyle(siteProfile) {
   const props = siteProfile?.themeTokens?.customProperties || {};
-  const style = { maxWidth: '72ch', margin: '0 auto', padding: '2rem 1rem', lineHeight: 1.6 };
+  const style = { maxWidth: '72ch', margin: '0 auto', padding: '7rem 1rem 2rem', lineHeight: 1.6 };
   const candidates = {
     color: ['foreground', 'text', 'color-text'],
     backgroundColor: ['background', 'bg', 'color-background'],
@@ -231,21 +265,66 @@ function buildScopedStyleBlock(siteProfile) {
   font-size: 1.0625rem;
 }
 .pseo-content h1 {
-  font-size: 2.25rem;
+  font-size: clamp(2rem, 4.5vw, 3rem);
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.15;
   margin: 0 0 1rem;
   color: ${foregroundVar};
 }
+.pseo-content .pseo-hero {
+  margin-bottom: 2.5rem;
+}
+.pseo-content .pseo-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 1.5rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: ${primaryVar};
+  text-decoration: none;
+}
+.pseo-content .pseo-back-link:hover {
+  opacity: 0.8;
+}
+.pseo-content .pseo-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+.pseo-content .pseo-category-pill {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 0.3rem 0.9rem;
+  border-radius: 9999px;
+  background-color: ${cardBgVar};
+  border: 1px solid ${borderVar};
+  color: ${primaryVar};
+}
+.pseo-content .pseo-hero-metaitem {
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: ${mutedVar};
+}
 .pseo-content h2 {
-  font-size: 1.75rem;
+  font-size: clamp(1.4rem, 3vw, 1.75rem);
   font-weight: 700;
   line-height: 1.25;
   margin: 3rem 0 1.25rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid ${borderVar};
   color: ${foregroundVar};
 }
 .pseo-content h3 {
-  font-size: 1.25rem;
+  font-size: clamp(1.1rem, 2vw, 1.3rem);
   font-weight: 600;
   line-height: 1.35;
   margin: 2.25rem 0 0.75rem;
@@ -294,13 +373,44 @@ function buildScopedStyleBlock(siteProfile) {
   color: ${mutedVar};
 }
 .pseo-content .pseo-lead {
-  font-size: 1.25rem;
+  font-size: clamp(1.05rem, 2vw, 1.25rem);
+  font-style: italic;
   line-height: 1.6;
-  margin-bottom: 2rem;
-  color: ${foregroundVar};
+  margin-bottom: 0;
+  padding-left: 1.25rem;
+  border-left: 3px solid ${primaryVar};
+  color: ${mutedVar};
 }
 .pseo-content .pseo-lead p:last-child {
   margin-bottom: 0;
+}
+.pseo-content .pseo-toc {
+  margin: 0 0 2.5rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid ${borderVar};
+  border-radius: 0.75rem;
+  background-color: ${cardBgVar};
+}
+.pseo-content .pseo-toc-title {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: ${mutedVar};
+}
+.pseo-content .pseo-toc ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.pseo-content .pseo-toc li {
+  margin-bottom: 0.4rem;
+}
+.pseo-content .pseo-toc a {
+  text-decoration: none;
+}
+.pseo-content .pseo-toc a:hover {
+  text-decoration: underline;
 }
 .pseo-content .pseo-faq {
   margin-bottom: 1rem;
@@ -351,14 +461,16 @@ function buildScopedStyleBlock(siteProfile) {
 }
 .pseo-content .pseo-cta {
   margin-top: 3rem;
-  padding: 2.5rem 2rem;
+  padding: 2.75rem 2rem;
   text-align: center;
   border: 1px solid ${borderVar};
-  border-radius: 1rem;
+  border-radius: 1.5rem;
   background-color: ${cardBgVar};
 }
 .pseo-content .pseo-cta h2 {
   margin-top: 0;
+  padding-bottom: 0;
+  border-bottom: none;
 }
 .pseo-content .pseo-cta-download {
   color: ${mutedVar};
@@ -369,12 +481,18 @@ function buildScopedStyleBlock(siteProfile) {
 .pseo-content .pseo-cta-button {
   display: inline-block;
   margin-top: 1rem;
-  padding: 0.75rem 1.5rem;
-  border-radius: 0.375rem;
-  font-weight: 600;
+  padding: 0.9rem 2.25rem;
+  border-radius: 9999px;
+  font-weight: 700;
+  font-size: 0.9375rem;
   text-decoration: none;
   background-color: ${primaryVar};
   color: ${primaryFgVar};
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.pseo-content .pseo-cta-button:hover {
+  transform: scale(1.03);
+  opacity: 0.95;
 }`;
 }
 
@@ -472,11 +590,45 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
 
   const containerStyleTsx = styleObjectToTsx(buildContainerStyle(siteProfile));
 
-  // pseo-lead: slightly larger, distinct styling so this reads as an intro
-  // summary — not just the first paragraph of the same body text.
+  // pseo-lead: slightly larger, distinct (muted) styling so this reads as an
+  // intro summary sitting under the H1 in the hero — not just the first
+  // paragraph of the same body text.
   const answerFirstTsx = content?.answerFirst
     ? `        <div className="pseo-lead" dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(content.answerFirst))} }} />`
     : '';
+
+  // Hero: mirrors the site's OWN per-post template's article-header design
+  // (confirmed directly by reading blogStructure.postTemplatePath on a real
+  // site, motm-demo2's InsightsPostPage.tsx) — a "back to listing" link, a
+  // category pill + read-time/date meta row, the H1 (there was previously
+  // no visible <h1> anywhere in the rendered body at all — content?.meta?.title
+  // only ever reached <title>/JSON-LD), then the lead paragraph.
+  const heroTitle = content?.meta?.title || entry?.keyword || componentName;
+
+  // "← All Insights" on the real site — kept dynamic by deriving the label
+  // from blogStructure.listingRoute itself (e.g. "/insights" -> "Insights",
+  // "/blog" -> "Blog") rather than hardcoding any site's section name.
+  // Omitted entirely if no listing route was detected (a standalone
+  // root-level page — the fallback publish path — has no "back to X"
+  // destination to point at).
+  const listingRoute = siteProfile?.blogStructure?.listingRoute;
+  const backLinkTsx = listingRoute
+    ? `        <a href={${jsExpr(listingRoute)}} className="pseo-back-link">{${jsExpr(`← All ${humanizeWords(listingRoute.replace(/^\//, ''))}`)}}</a>\n`
+    : '';
+
+  const category = humanizeWords(entry?.page_type) || 'Insights';
+  const readTimeText = `${estimateReadTimeMinutes(content?.wordCountEstimate)} min read`;
+  const dateText = formatDisplayDate(new Date());
+  const metaRowTsx = `        <div className="pseo-hero-meta">
+          <span className="pseo-category-pill">{${jsExpr(category)}}</span>
+          <span className="pseo-hero-metaitem">{${jsExpr(readTimeText)}}</span>
+          <span className="pseo-hero-metaitem">{${jsExpr(dateText)}}</span>
+        </div>`;
+
+  const heroTsx = `      <header className="pseo-hero">
+${backLinkTsx}${metaRowTsx}
+        <h1>{${jsExpr(heroTitle)}}</h1>${answerFirstTsx ? `\n${answerFirstTsx}` : ''}
+      </header>`;
 
   // The writer (step 4) sometimes emits its own "Frequently Asked Questions"
   // section inside content.sections[] in addition to the dedicated,
@@ -491,15 +643,50 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
   if (sections.length < allSections.length) {
     console.log(`${LOG} dropped ${allSections.length - sections.length} FAQ-like section(s) from content.sections — content.faq is the single source of truth`);
   }
+
+  // Anchor ids for every heading (h1/h2/h3 alike) — slugified from the
+  // heading text, deduped within this one page (two sections with the same
+  // heading text would otherwise collide). Only the H2-level ones feed the
+  // "On this page" TOC below; H3s still get an id for direct linking/
+  // accessibility even though the TOC itself only lists top-level sections.
+  const usedHeadingIds = new Set();
+  function makeHeadingId(text) {
+    const base = slugify(text) || 'section';
+    let id = base;
+    let n = 2;
+    while (usedHeadingIds.has(id)) {
+      id = `${base}-${n}`;
+      n += 1;
+    }
+    usedHeadingIds.add(id);
+    return id;
+  }
+
+  const tocEntries = [];
   const sectionsTsx = sections
     .map((section) => {
       const tag = safeHeadingTag(section?.level);
+      const headingText = section?.heading || '';
+      const headingId = makeHeadingId(headingText);
+      if (tag === 'h2') tocEntries.push({ id: headingId, text: headingText });
       return [
-        `        <${tag}>{${jsExpr(section?.heading)}}</${tag}>`,
+        `        <${tag} id={${jsExpr(headingId)}}>{${jsExpr(headingText)}}</${tag}>`,
         `        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(section?.bodyHtml))} }} />`,
       ].join('\n');
     })
     .join('\n\n');
+
+  // "On this page" — only worth showing with more than one H2 section (a
+  // one-entry TOC isn't useful navigation, just noise above the fold).
+  const tocTsx =
+    tocEntries.length > 1
+      ? `        <nav className="pseo-toc" aria-label="On this page">
+          <p className="pseo-toc-title">{"On this page"}</p>
+          <ul>
+${tocEntries.map((e) => `            <li><a href={${jsExpr(`#${e.id}`)}}>{${jsExpr(e.text)}}</a></li>`).join('\n')}
+          </ul>
+        </nav>`
+      : '';
 
   // <details>/<summary> gives a real accordion with zero JS — the browser
   // handles the open/close state (and its own [open] attribute) natively.
@@ -544,7 +731,9 @@ ${ctaDownloadTsx}        </section>`;
     .join('\n');
 
   const mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
-${answerFirstTsx}${answerFirstTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${ctaTsx}
+${heroTsx}
+
+${tocTsx}${tocTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${ctaTsx}
       </main>`;
 
   // <Helmet> stays a sibling ahead of <Layout>, not nested inside it — since

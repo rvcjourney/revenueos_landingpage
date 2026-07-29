@@ -1,7 +1,7 @@
-import { Router } from 'express';
 import { isAdminUser } from '../lib/admin.js';
+import { createRouter } from '../lib/asyncHandler.js';
 
-const router = Router();
+const router = createRouter();
 
 // Lets the frontend know whether the current user is exempt from the
 // one-project-per-user limit (server/routes/generate.js) — needed so the

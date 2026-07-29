@@ -1,4 +1,3 @@
-import { Router } from 'express';
 import multer from 'multer';
 import Anthropic from '@anthropic-ai/sdk';
 import * as cheerio from 'cheerio';
@@ -10,8 +9,9 @@ import { makeProjectId } from '../lib/slug.js';
 import { setStage } from '../lib/stages.js';
 import { startBuildPoll } from '../lib/buildPoller.js';
 import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
+import { createRouter } from '../lib/asyncHandler.js';
 
-const router = Router();
+const router = createRouter();
 const upload = multer({ storage: multer.memoryStorage() });
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 

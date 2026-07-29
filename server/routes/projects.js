@@ -1,7 +1,7 @@
-import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { createRouter } from '../lib/asyncHandler.js';
 
-const router = Router();
+const router = createRouter();
 
 // Picks a thumbnail candidate from a generation's already-generated images —
 // no separate capture/screenshot pipeline, just reuses the Gemini image

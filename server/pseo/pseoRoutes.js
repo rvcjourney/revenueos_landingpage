@@ -1,4 +1,3 @@
-import { Router } from 'express';
 import multer from 'multer';
 import Papa from 'papaparse';
 import { supabase } from '../lib/supabase.js';
@@ -14,8 +13,9 @@ import { runExclusiveForProject } from '../lib/githubSync.js';
 import { getContentForEntry, publishEntry, loadCompanyData } from './publishEntry.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
+import { createRouter } from '../lib/asyncHandler.js';
 
-const router = Router();
+const router = createRouter();
 const upload = multer({ storage: multer.memoryStorage() });
 
 // Same local constant as publishPage.js/deploy.js — not exported from either,

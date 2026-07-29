@@ -10,6 +10,42 @@ import pseoRouter from './pseo/pseoRoutes.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
+import { logger } from './lib/logger.js';
+
+// Registered as the first executable statements after the import block —
+// ES module imports are hoisted and always run before any other top-level
+// code regardless of source order, so this is as early as these can
+// possibly be registered in this file. They won't catch a throw during
+// another module's own import-time evaluation (an inherent ESM ordering
+// constraint, not something worth working around here), but they do catch
+// everything from here on: every route handler, every background job tick,
+// every timer callback.
+//
+// uncaughtException means the process is in an unknown state — some
+// invariant Node/V8 itself expects has already been violated — so logging
+// and continuing would risk serving requests from a corrupted process.
+// Logs loudly, then exits; systemd (Restart=on-failure on this app's own
+// unit, same convention as vps-deploy-service.service, CLAUDE.md §5.7)
+// restarts the process automatically, so a brief restart is safer than
+// staying up broken.
+process.on('uncaughtException', (err) => {
+  logger.error('UNCAUGHT EXCEPTION — exiting so systemd can restart the process cleanly:', err?.stack || err);
+  process.exit(1);
+});
+
+// A rejected promise with no .catch() anywhere. Logged loudly but NOT
+// treated as fatal — unlike uncaughtException, this doesn't necessarily mean
+// the process itself is corrupted (most often a single missed .catch() on a
+// background/fire-and-forget call), and every request-handling route in
+// this app already forwards its own rejections to the Express error handler
+// below via createRouter() (lib/asyncHandler.js), so a route-level failure
+// should never reach this listener in the first place — if this DOES fire,
+// it's almost certainly from something outside a request (e.g. a stray
+// unguarded promise in a background job), worth knowing about but not worth
+// taking the whole server down over.
+process.on('unhandledRejection', (reason) => {
+  logger.error('UNHANDLED REJECTION:', reason instanceof Error ? reason.stack : reason);
+});
 
 const app = express();
 
@@ -20,6 +56,23 @@ const app = express();
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((o) => o.trim());
 app.use(cors({ origin: allowedOrigins }));
 app.use(express.json());
+
+// Minimal request logging — one line per request (method, path, status,
+// response time), at info level. Registered before every route so it
+// covers every request, authenticated or not (e.g. a 401 from requireAuth
+// below still gets logged). Listens for the response's 'finish' event
+// (fires once the response has actually been sent) rather than logging
+// before the handler runs, since status/duration aren't known yet at that
+// point. Deliberately never logs the request body — it can carry prompts,
+// company data, or tokens, and this is for high-level traffic visibility,
+// not full request auditing.
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    logger.info(`${req.method} ${req.originalUrl} ${res.statusCode} ${Date.now() - start}ms`);
+  });
+  next();
+});
 
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.
@@ -32,10 +85,26 @@ app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/pseo', pseoRouter);
 
-const port = process.env.PORT || 3001;
-app.listen(port, () => console.log(`Server listening on :${port}`));
+// Global error-handling middleware — MUST be registered LAST, after every
+// route/router above, and MUST take exactly 4 args (err, req, res, next)
+// for Express to recognize it as an error handler rather than a normal
+// middleware. Catches anything that reaches next(err), which every route in
+// this app now does automatically (sync or async) via createRouter()
+// (lib/asyncHandler.js) instead of Express's plain Router(). Logs the full
+// error (stack, method, path) via the logger, and always responds with a
+// generic message — NEVER the real error message/stack — so an unexpected
+// bug never leaks internal details (file paths, query text, dependency
+// versions) to a client, in production or otherwise.
+app.use((err, req, res, next) => {
+  logger.error(`Unhandled error on ${req.method} ${req.originalUrl}:`, err?.stack || err?.message || err);
+  if (res.headersSent) return next(err); // let Express's own default handler close out a response that already started
+  res.status(500).json({ error: 'Internal server error' });
+});
 
-resumeInterruptedPolls().catch((err) => console.error('Failed to resume interrupted builds:', err));
+const port = process.env.PORT || 3001;
+app.listen(port, () => logger.info(`Server listening on :${port}`));
+
+resumeInterruptedPolls().catch((err) => logger.error('Failed to resume interrupted builds:', err?.stack || err));
 
 // PSEO auto-publish scheduler (CLAUDE.md §14) — Scheduler only runs when
 // PSEO_SCHEDULER_ENABLED=true — intended for the always-on VPS deployment,
@@ -47,10 +116,10 @@ resumeInterruptedPolls().catch((err) => console.error('Failed to resume interrup
 // independent of this flag, for testing without waiting for a tick.
 if (process.env.PSEO_SCHEDULER_ENABLED === 'true') {
   const intervalMs = Number(process.env.PSEO_SCHEDULER_INTERVAL_MS) || 30 * 60 * 1000; // 30 min default
-  console.log(`[pseo:scheduler] enabled — checking for due auto-publish schedules every ${intervalMs}ms`);
+  logger.info(`[pseo:scheduler] enabled — checking for due auto-publish schedules every ${intervalMs}ms`);
   setInterval(() => {
-    runScheduledPublishes().catch((err) => console.error('[pseo:scheduler] unhandled error in interval tick:', err));
+    runScheduledPublishes().catch((err) => logger.error('[pseo:scheduler] unhandled error in interval tick:', err?.stack || err));
   }, intervalMs);
 } else {
-  console.log('[pseo:scheduler] disabled — set PSEO_SCHEDULER_ENABLED=true (on the VPS) to activate the timer');
+  logger.info('[pseo:scheduler] disabled — set PSEO_SCHEDULER_ENABLED=true (on the VPS) to activate the timer');
 }

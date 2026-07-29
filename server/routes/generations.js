@@ -1,4 +1,3 @@
-import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { setStage, STAGES } from '../lib/stages.js';
 import { cancelBuildPoll, storeImageManifest, completeBuildAndContinue } from '../lib/buildPoller.js';
@@ -8,8 +7,9 @@ import { runValidation } from '../lib/validate.js';
 import { runDeployment } from '../lib/deploy.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
+import { createRouter } from '../lib/asyncHandler.js';
 
-const router = Router();
+const router = createRouter();
 
 router.get('/', async (req, res) => {
   const limit = Number(req.query.limit) || 20;

@@ -1,9 +1,9 @@
-import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { callBridgeTool, getStructuredContent } from '../lib/mcpBridge.js';
 import { makeProjectId } from '../lib/slug.js';
+import { createRouter } from '../lib/asyncHandler.js';
 
-const router = Router();
+const router = createRouter();
 
 router.get('/', async (req, res) => {
   const { query, limit } = req.query;

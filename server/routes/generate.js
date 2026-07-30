@@ -255,7 +255,7 @@ router.post('/', upload.array('files'), async (req, res) => {
   // from the bridge result so replId/replUrl still reach the UI.
   let project = existingProject;
   if (mode !== 'update' && bridgeResult.ok) {
-    const id = makeProjectId(companyName);
+    const id = await makeProjectId(companyName);
     const { data, error } = await supabase
       .from('lpb_projects')
       .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', user_id: req.user.id })

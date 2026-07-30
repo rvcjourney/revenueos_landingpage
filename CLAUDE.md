@@ -80,7 +80,7 @@ landing_page_builder/
 │   │   ├── logger.js               # logger — minimal dependency-free leveled/timestamped logger; see §10.5
 │   │   ├── asyncHandler.js         # createRouter()/wrapHandler() — Router() drop-in that forwards every route's thrown/rejected errors to the global error handler; see §10.5
 │   │   ├── mcpBridge.js          # callBridgeTool()/getStructuredContent()/findReplId()/fetchImageManifest() — shared by generate.js, replitApps.js, buildPoller.js, routes/generations.js
-│   │   ├── slug.js                # makeProjectId() — shared by generate.js and replitApps.js
+│   │   ├── slug.js                # makeProjectId() — clean human-readable slug + DB collision check (no random suffix), shared by generate.js and replitApps.js; see §6
 │   │   ├── stages.js              # STAGES list + setStage() — shared by generate.js, buildPoller.js, generations.js (see §7)
 │   │   ├── buildPoller.js         # startBuildPoll()/cancelBuildPoll()/resumeInterruptedPolls()/storeImageManifest() — see §7
 │   │   ├── imagePipeline.js       # generateAndInjectImages() — Gemini + sharp + Supabase Storage; one caller (buildPoller.js), split out anyway, see §10
@@ -340,6 +340,8 @@ Four independent pieces, only one of which is "this app" in the sense of a codeb
 
 `callBridgeTool()` and `findReplId()` live in `server/lib/mcpBridge.js`, and `makeProjectId()` lives in `server/lib/slug.js` — both were pulled out of `generate.js` into shared files once `routes/replitApps.js` also needed them (see §10 for the "own file only if shared" rule). Everything else below is still a plain function inline in `generate.js`, since it's only used there.
 
+**`makeProjectId(companyName)`** (`server/lib/slug.js`, `async` — it queries Supabase) builds a clean, human-readable project id/slug: lowercase, every run of non-alphanumeric characters collapsed to one hyphen, leading/trailing hyphens trimmed, truncated to 40 chars (comfortable room under the 63-char DNS label limit `<id>.b2botix.ai` has to respect, §5.7/§7). `"MOTM"` → `"motm"`, `"MOTM Technologies"` → `"motm-technologies"` — **no random suffix**, unlike the original version of this function. A company name with nothing alphanumeric in it (empty, pure emoji/punctuation) falls back to `"project"` rather than producing an empty/invalid slug. Since `lpb_projects.id` doubles as this project's subdomain base and GitHub repo name suffix, it must be globally unique across *every* user's projects, not just readable — checked with `.like('id', '<base>%')` against `lpb_projects` (deliberately global, no `user_id` filter: a subdomain is a global namespace regardless of who owns which project) and resolved via **exact-string** membership checks against the fetched ids, so an unrelated slug that merely shares the same prefix (e.g. `motm-solutions` when the base is `motm`) is never mistaken for a collision. An actual collision gets a short numeric suffix (`motm-2`, `motm-3`, ...), never a random one. If the Supabase check itself fails (network error, etc.), this falls back to the *old* random-suffix behavior rather than risking a real silent id collision by returning the unchecked base — logged clearly (`[slug] ...`) so a persistent fallback is noticeable. **Only affects newly-created projects** — existing rows' ids are never touched or re-derived.
+
 **New-project pipeline** (`mode !== 'update'`):
 
 1. **`scrapeWebsite(url)`** — only runs if `websiteUrl` was provided. Plain `fetch` with a 10-second timeout (`AbortController`), then `cheerio.load()` on the HTML. Strips `script`, `style`, `nav`, `noscript`, `svg`, `iframe`, then pulls `<title>`, `meta[name=description]`, all `h1`/`h2`/`h3` text, and all `p` text into one text blob. **On any failure** (bad URL, timeout, non-2xx, parse error), the error is caught, a message is pushed into the response's `warnings` array, and the pipeline continues with `scrapedText = ''` — a scrape failure never fails the whole request.
@@ -516,7 +518,7 @@ The short version:
 **`lpb_projects`**
 | Column | Type | Notes |
 |---|---|---|
-| `id` | `text`, primary key | Readable slug: `company-name-x7f2` (company name + random suffix), built by `makeProjectId()` |
+| `id` | `text`, primary key | Clean, human-readable slug derived from the company name (e.g. `motm`, `motm-technologies`) — **no random suffix**, built by `makeProjectId()` (§10). A real collision (same slug already taken) gets a short numeric suffix instead (`motm-2`, `motm-3`), never a random one. This is also the project's subdomain base (`<id>.b2botix.ai`, §5.7/§7) and GitHub repo name suffix (`client-<id>`) |
 | `repl_id` | `text` | The bridge's Repl ID for this project |
 | `company_name` | `text`, not null | |
 | `github_repo` | `text` | `"<org>/client-<id>"` — set (and idempotently re-set on every generation) once `github_sync` (§7) first succeeds for this project; null before that |

@@ -26,7 +26,7 @@ router.post('/import', async (req, res) => {
   if (lookupError) console.error('Supabase select from lpb_projects failed:', lookupError);
   if (existing) return res.json({ project: existing, alreadyExists: true });
 
-  const id = makeProjectId(title);
+  const id = await makeProjectId(title);
   const { data, error } = await supabase
     .from('lpb_projects')
     .insert({ id, repl_id: replId, company_name: title || 'Untitled', user_id: req.user.id })

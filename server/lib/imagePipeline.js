@@ -1,19 +1,82 @@
 import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import fs from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { supabase } from './supabase.js';
 import { callBridgeTool } from './mcpBridge.js';
 import { setStage } from './stages.js';
 import { runGithubSync } from './githubSync.js';
 
+const require = createRequire(import.meta.url);
+
 // Split out from buildPoller.js on purpose, despite this project's usual
 // "own file only if shared across multiple files" rule — see the Code style
 // section of CLAUDE.md for why readability won here even with one caller.
 const GEMINI_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+const GEMINI_IMAGE_RESOLUTION = process.env.GEMINI_IMAGE_RESOLUTION || '2K';
 const IMAGE_DELAY_MS = 3000; // small delay between Gemini calls (generation + retry) to respect rate limits
 const BUCKET = 'lpb-images';
+
+// imageConfig.imageSize is confirmed present in @google/genai@2.13.0's own
+// type definitions (checked directly against the installed package) —
+// there's no live-API feature-detection available without an extra round
+// trip, so an installed-version check is the deterministic proxy for
+// "does this SDK support it." An older/unexpected installed version (or any
+// failure reading its package.json) degrades to skipping the field and
+// logging once at startup, rather than risking an unrecognized-field error
+// from the API on every single image call.
+const MIN_SDK_VERSION_FOR_IMAGE_SIZE = '2.13.0';
+
+function compareVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+// require('@google/genai/package.json') is blocked by that package's own
+// "exports" map (subpath not defined) — so the installed version is instead
+// found by resolving the package's real entry file and walking up the
+// filesystem to its package.json, the same technique tools like
+// read-pkg-up use. Confirmed directly against the installed package here.
+function readGenaiPackageJson() {
+  let dir = path.dirname(require.resolve('@google/genai'));
+  for (let i = 0; i < 8; i++) {
+    const candidate = path.join(dir, 'package.json');
+    if (existsSync(candidate)) {
+      const pkg = JSON.parse(readFileSync(candidate, 'utf8'));
+      if (pkg.name === '@google/genai') return pkg;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break; // reached filesystem root without finding it
+    dir = parent;
+  }
+  throw new Error('could not locate @google/genai package.json');
+}
+
+function detectImageSizeSupport() {
+  try {
+    const { version } = readGenaiPackageJson();
+    const supported = compareVersions(version, MIN_SDK_VERSION_FOR_IMAGE_SIZE) >= 0;
+    if (!supported) {
+      console.warn(
+        `[image-gen] @google/genai@${version} is older than ${MIN_SDK_VERSION_FOR_IMAGE_SIZE} — imageConfig.imageSize is not known to be supported, skipping GEMINI_IMAGE_RESOLUTION (requesting default resolution only)`
+      );
+    }
+    return supported;
+  } catch (err) {
+    console.warn(`[image-gen] Could not determine @google/genai version — skipping imageConfig.imageSize: ${err.message}`);
+    return false;
+  }
+}
+
+const IMAGE_SIZE_SUPPORTED = detectImageSizeSupport();
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -69,10 +132,14 @@ function snapToNearestGeminiAspect(width, height) {
 
 async function generateOneImage(ai, entry) {
   const aspect = snapToNearestGeminiAspect(entry.width, entry.height);
+  const imageConfig = { aspectRatio: aspect };
+  if (IMAGE_SIZE_SUPPORTED) {
+    imageConfig.imageSize = GEMINI_IMAGE_RESOLUTION;
+  }
   const response = await ai.models.generateContent({
     model: GEMINI_MODEL,
     contents: entry.prompt,
-    config: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: aspect } },
+    config: { responseModalities: ['IMAGE'], imageConfig },
   });
   const part = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
   if (!part) throw new Error('No image data in Gemini response');
@@ -112,7 +179,7 @@ async function generateImages(generationId, manifest, tempDir) {
     } else {
       const webpPath = entry.path.replace(/\.\w+$/, '.webp');
       const optimized = await sharp(buffer)
-        .resize(entry.width, entry.height, { fit: 'cover' })
+        .resize(entry.width, entry.height, { fit: 'cover', withoutEnlargement: true })
         .webp({ quality: 82 })
         .toBuffer();
       await fs.writeFile(path.join(tempDir, `${entry.id}.webp`), optimized);

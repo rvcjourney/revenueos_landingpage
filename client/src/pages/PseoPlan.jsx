@@ -26,6 +26,29 @@ const STATUS_TONE = { pending: 'neutral', approved: 'approved', scheduled: 'runn
 
 const EMPTY_DRAFT = { keyword: '', topic: '', page_type: '', seo_notes: '', geo_notes: '', aeo_notes: '' };
 
+// Friendly presets for the auto-publish pace — non-technical users pick a
+// speed, not a raw number; "pagesPerDay" underneath is exactly the same
+// field POST /api/pseo/schedule already expects (server/pseo/pseoRoutes.js),
+// nothing changed backend-side. A "Custom" option (see paceMode state below)
+// covers anyone who wants a specific number outside these three.
+const PACE_PRESETS = [
+  { value: 1, label: 'Slow', description: 'Steady and safe' },
+  { value: 3, label: 'Medium', description: 'Balanced growth' },
+  { value: 5, label: 'Fast', description: 'Maximum speed' },
+];
+const PRESET_PACE_VALUES = PACE_PRESETS.map((p) => p.value);
+
+// Which pace UI to show — 'preset' highlights one of the three cards above,
+// 'custom' reveals the raw number field instead. This is deliberately its
+// own piece of state, not just derived from whether pagesPerDay matches a
+// preset value: once a user explicitly opens "Custom," typing "3" in there
+// shouldn't suddenly snap the UI back to highlighting "Medium" instead —
+// only loading a schedule fresh (or explicitly clicking a preset card)
+// should decide which view is showing.
+function inferPaceMode(pagesPerDay) {
+  return PRESET_PACE_VALUES.includes(Number(pagesPerDay)) ? 'preset' : 'custom';
+}
+
 function PseoEntryRow({
   entry,
   projectId,
@@ -214,6 +237,7 @@ export default function PseoPlan() {
   const [uploadError, setUploadError] = useState('');
   const [schedule, setSchedule] = useState(null); // null = still loading; the last-SAVED settings, drives the status line
   const [scheduleDraft, setScheduleDraft] = useState({ autoPublishEnabled: false, pagesPerDay: 1, publishHour: 9 });
+  const [paceMode, setPaceMode] = useState('preset'); // 'preset' | 'custom' — see inferPaceMode() above
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleSaved, setScheduleSaved] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
@@ -233,6 +257,7 @@ export default function PseoPlan() {
           pagesPerDay: data.pagesPerDay,
           publishHour: data.publishHour,
         });
+        setPaceMode(inferPaceMode(data.pagesPerDay));
       })
       .catch(() => {}); // non-critical — the settings card just won't render until this resolves
   }, [id]);
@@ -325,6 +350,10 @@ export default function PseoPlan() {
         pagesPerDay: saved.pagesPerDay,
         publishHour: saved.publishHour,
       });
+      // A custom value that happens to match a preset (e.g. typing "3")
+      // re-highlights that preset once saved, rather than leaving "Custom"
+      // selected for a number that's no longer actually custom.
+      setPaceMode(inferPaceMode(saved.pagesPerDay));
       setScheduleSaved(true);
       setTimeout(() => setScheduleSaved(false), 2500);
     } catch (err) {
@@ -576,22 +605,69 @@ export default function PseoPlan() {
             </div>
 
             {scheduleDraft.autoPublishEnabled && (
-              <div className="grid grid-cols-2 gap-3 mt-4 max-w-xs">
-                <Field
-                  label="Pages per day"
-                  type="number"
-                  min={1}
-                  value={scheduleDraft.pagesPerDay}
-                  onChange={(e) => setScheduleDraft((d) => ({ ...d, pagesPerDay: e.target.value }))}
-                />
-                <Field
-                  label="Publish hour (0-23)"
-                  type="number"
-                  min={0}
-                  max={23}
-                  value={scheduleDraft.publishHour}
-                  onChange={(e) => setScheduleDraft((d) => ({ ...d, publishHour: e.target.value }))}
-                />
+              <div className="mt-4 space-y-4">
+                <div>
+                  <span className="block text-sm font-medium text-slate-700 mb-1.5">Publishing pace</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-w-lg">
+                    {PACE_PRESETS.map((preset) => {
+                      const selected = paceMode === 'preset' && Number(scheduleDraft.pagesPerDay) === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => {
+                            setPaceMode('preset');
+                            setScheduleDraft((d) => ({ ...d, pagesPerDay: preset.value }));
+                          }}
+                          className={`relative text-left rounded-lg border p-2.5 transition-all ${
+                            selected
+                              ? 'border-indigo-500 ring-2 ring-indigo-100 bg-indigo-50/40'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <p className="text-sm font-medium text-slate-900">{preset.label}</p>
+                          <p className="text-xs text-slate-400">{preset.description}</p>
+                          <p className="text-xs text-slate-400 mt-0.5">{preset.value}/day</p>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setPaceMode('custom')}
+                      className={`relative text-left rounded-lg border p-2.5 transition-all ${
+                        paceMode === 'custom'
+                          ? 'border-indigo-500 ring-2 ring-indigo-100 bg-indigo-50/40'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <p className="text-sm font-medium text-slate-900">Custom</p>
+                      <p className="text-xs text-slate-400">Pick your own number</p>
+                    </button>
+                  </div>
+
+                  {paceMode === 'custom' && (
+                    <div className="mt-2 max-w-[10rem]">
+                      <Field
+                        label="Pages per day"
+                        type="number"
+                        min={1}
+                        value={scheduleDraft.pagesPerDay}
+                        onChange={(e) => setScheduleDraft((d) => ({ ...d, pagesPerDay: e.target.value }))}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="max-w-[10rem]">
+                  <Field
+                    label="Publish hour (0-23)"
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={scheduleDraft.publishHour}
+                    onChange={(e) => setScheduleDraft((d) => ({ ...d, publishHour: e.target.value }))}
+                  />
+                </div>
               </div>
             )}
 

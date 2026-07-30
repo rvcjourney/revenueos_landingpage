@@ -20,14 +20,24 @@
 # `ask` points at this app's own backend (server/routes/domains.js's
 # askHandler, GET /api/domains/ask) — localhost:3001 assumes the default
 # PORT (server/.env's PORT, §4); adjust if this app runs on a different
-# port on the VPS. `interval`/`burst` rate-limit how many NEW on-demand
-# certificates Caddy will attempt in a given window — the guard against a
-# flood of bogus/unverified hostnames hammering Let's Encrypt through this
-# endpoint. These are conservative starting values, not measured against
-# real traffic yet; adjust if legitimate onboarding volume ever needs more
-# headroom.
+# port on the VPS.
+#
+# NOTE: this block originally also set `interval`/`burst` here to rate-limit
+# how many NEW on-demand certificates Caddy would attempt in a given window.
+# `caddy validate` against the Caddy version actually running on the VPS
+# rejected both — `on_demand_tls`'s `interval`/`burst` sub-options have been
+# removed from current Caddy (they're not just renamed; recent Caddy no
+# longer exposes a built-in numeric rate limiter at this level). Removed
+# here to match what's actually deployed and stop this regressing on every
+# future deploy. The `ask` check itself is still the real gate — Caddy will
+# only even ATTEMPT issuance for a hostname askHandler approves (already
+# `dns_verified`/`active` in lpb_custom_domains), so an unknown/unverified
+# hostname still can't trigger any issuance attempt at all; what's gone is
+# only the extra numeric cap on how many *legitimately-approved* issuances
+# can happen per time window. If that numeric guard is wanted back, check
+# your installed Caddy version's current docs for whatever mechanism
+# replaced it (the on-demand TLS permission model has changed across Caddy
+# 2.x releases) before re-adding anything here.
 on_demand_tls {
 	ask http://localhost:3001/api/domains/ask
-	interval 2m
-	burst 5
 }

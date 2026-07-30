@@ -29,10 +29,13 @@
 # app's own studio vhost) always wins its own exact hostname before a
 # host-less/wildcard block like this one is ever considered. The `not host`
 # matcher below is a second, explicit, defense-in-depth layer on top of
-# that automatic behavior — even if the import order or Caddy's own
-# resolution ever surprised us, a request whose Host matches *.b2botix.ai
-# or the bare apex is refused *inside this block* before any file-serving
-# directive runs.
+# that automatic behavior, and the final `handle { abort }` is a THIRD —
+# even if the import order or Caddy's own resolution ever surprised us, a
+# request whose Host matches *.b2botix.ai or the bare apex is refused
+# *inside this block*, before any file-serving directive runs, and
+# anything that somehow isn't caught by the `@custom_domains` matcher gets
+# its connection aborted outright rather than falling through to some
+# unintended default.
 #
 # --- Why the ask endpoint (not this file) is the real security boundary ---
 # {http.request.host} in the `root` directive below is technically
@@ -53,35 +56,55 @@
 # same validated domain strings — so even in a scenario this analysis
 # hasn't anticipated, there is no path-traversal string for an attacker to
 # have gotten into that directory's symlink names to begin with.
-:443 {
+#
+# --- `tls { on_demand }` placement (fixed after a real `caddy validate`
+# failure) --- `tls` is a connection-policy directive, not an HTTP handler —
+# it configures how THIS SITE BLOCK terminates TLS, so it must sit at the
+# top of the block, alongside (not inside) `handle`. The original version
+# of this file nested it inside `handle @custom_domains`, which `caddy
+# validate` correctly rejected ("directive 'tls' is not an ordered HTTP
+# handler ... cannot be used here") — HTTP-layer routing (`handle`/`route`/
+# matchers) only ever runs after the TLS handshake already completed, so
+# `tls` can't meaningfully live inside an HTTP handler in the first place.
+https:// {
+	tls {
+		on_demand
+	}
+
 	@custom_domains {
 		not host *.b2botix.ai b2botix.ai
 	}
 
+	# The mapping. server/lib/customDomainMapping.js creates/replaces
+	# /var/www/custom-domains/<domain> as a symlink to that domain's
+	# project's already-built dist/public (or dist) directory — the same
+	# directory vps-deploy-service's own per-slug Caddy file for that
+	# project already serves. Caddy re-resolves this placeholder on every
+	# request; there is nothing to reload when a mapping is added, changed,
+	# or removed — Caddy just follows whatever the symlink points to right
+	# now.
+	#
+	# Every generated site is an SPA (wouter/react-router) — a deep link
+	# (e.g. /about) has no matching file on disk and must still serve
+	# index.html for the client-side router to take over. Same fix already
+	# applied to the per-slug subdomain sites (caddyConfig.js's
+	# http01SiteConfig()) — try_files must come before file_server, since
+	# it's what may rewrite the request URI that file_server then serves.
 	handle @custom_domains {
-		tls {
-			on_demand
-		}
-
-		# The mapping. server/lib/customDomainMapping.js creates/replaces
-		# /var/www/custom-domains/<domain> as a symlink to that domain's
-		# project's already-built dist/public (or dist) directory — the
-		# same directory vps-deploy-service's own per-slug Caddy file for
-		# that project already serves. Caddy re-resolves this placeholder
-		# on every request; there is nothing to reload when a mapping is
-		# added, changed, or removed — Caddy just follows whatever the
-		# symlink points to right now.
 		root * /var/www/custom-domains/{http.request.host}
-
-		encode gzip
-
-		# Every generated site is an SPA (wouter/react-router) — a deep
-		# link (e.g. /about) has no matching file on disk and must still
-		# serve index.html for the client-side router to take over. Same
-		# fix already applied to the per-slug subdomain sites
-		# (caddyConfig.js's http01SiteConfig()) — must come before
-		# file_server, since try_files is what may rewrite the request URI.
 		try_files {path} /index.html
 		file_server
+		encode gzip
+	}
+
+	# Anything reaching this site block that ISN'T a custom domain (i.e.
+	# @custom_domains didn't match — it matched *.b2botix.ai/the bare apex
+	# instead) has no business being served here at all; Caddy's own
+	# host-specificity routing means this should never actually happen in
+	# practice (see the safety note above), but abort explicitly rather
+	# than silently falling through to whatever Caddy's own default would
+	# otherwise do.
+	handle {
+		abort
 	}
 }

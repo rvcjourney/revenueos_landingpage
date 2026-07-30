@@ -75,7 +75,7 @@ async function generateImages(generationId, manifest, tempDir) {
       }
     }
     if (!buffer) {
-      results.push({ id: entry.id, path: entry.path, storage_url: null, status: 'failed', error: extractErrorMessage(lastError) });
+      results.push({ id: entry.id, section: entry.section, path: entry.path, storage_url: null, status: 'failed', error: extractErrorMessage(lastError) });
     } else {
       const webpPath = entry.path.replace(/\.\w+$/, '.webp');
       const optimized = await sharp(buffer)
@@ -83,7 +83,7 @@ async function generateImages(generationId, manifest, tempDir) {
         .webp({ quality: 82 })
         .toBuffer();
       await fs.writeFile(path.join(tempDir, `${entry.id}.webp`), optimized);
-      results.push({ id: entry.id, path: webpPath, storage_url: null, status: 'generated' });
+      results.push({ id: entry.id, section: entry.section, path: webpPath, storage_url: null, status: 'generated' });
     }
     await supabase.from('lpb_generations').update({ generated_images: results }).eq('id', generationId);
     await delay(IMAGE_DELAY_MS);
@@ -104,12 +104,33 @@ async function generateImages(generationId, manifest, tempDir) {
   return results;
 }
 
+// Every uploaded entry carries `section` (from the manifest — e.g. "hero",
+// "service", "industry", "proof", "article", "og") alongside `id`/`path`, so
+// this instruction can tell the Agent exactly which visible part of the
+// site each image belongs to, not just a bare file path. Confirmed in real
+// use that a bare curl-list-plus-"update images.ts" instruction only
+// reliably gets a subset of the images actually wired (the rest stay on
+// their fallback panel even though images.ts may claim otherwise) — this is
+// the fix: label every image, be explicit that ALL of them (not "some") must
+// end up rendering, and add a FINAL VERIFICATION checklist in the same style
+// CREATE_PROMPT itself already uses, since that checklist convention is what
+// forces the Agent to actually re-check its own work before reporting done.
 function buildImageInjectionInstruction(uploaded) {
-  const lines = uploaded.map((r) => `curl -L "${r.storage_url}" -o ${r.path}`);
-  return `Images have been generated and uploaded. Wire them in:
+  const count = uploaded.length;
+  const lines = uploaded.map(
+    (r, i) => `${i + 1}. [section: ${r.section || 'unspecified'} — id: ${r.id}] curl -L "${r.storage_url}" -o ${r.path}`
+  );
+  return `Images have been generated and uploaded — there are ${count} images below, and ALL ${count} of them must end up visibly rendering on the live site, not just some of them:
 ${lines.join('\n')}
 
-For each: download with curl into the exact path shown, update src/data/images.ts so that slot points at its local file, and remove the themed fallback panel for that slot since it now has a real image. Verify no 404s and no broken images remain.`;
+For EACH image listed above:
+1. Download it with curl into the exact path shown.
+2. Update that image's own entry in src/data/images.ts (matched by its id) so that slot's source points at the new local file.
+3. Confirm the specific component/section named in brackets (e.g. "hero", "service", "industry", "proof", "article", "og") actually renders this image now — not just that images.ts was edited. Remove that slot's themed fallback panel since it now has a real image.
+
+Do not stop after wiring a handful of these — every one of the ${count} images above must be individually confirmed, not assumed to be done because images.ts was updated.
+
+FINAL VERIFICATION (mandatory before reporting done — claims without checks are failures): reload the app and confirm, for every one of the ${count} images listed above: it is visibly rendering in its real section (not a fallback icon panel), the Network tab shows 200 for its path (zero 404s across all ${count}), and there are zero broken-image icons anywhere on the site. Fix anything not yet wired, then report done.`;
 }
 
 // image_injection stage: upload every successfully-generated image to

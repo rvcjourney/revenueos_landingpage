@@ -11,6 +11,7 @@ import domainsRouter, { askHandler } from './routes/domains.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
+import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
 import { logger } from './lib/logger.js';
 
 // Registered as the first executable statements after the import block —
@@ -133,4 +134,24 @@ if (process.env.PSEO_SCHEDULER_ENABLED === 'true') {
   }, intervalMs);
 } else {
   logger.info('[pseo:scheduler] disabled — set PSEO_SCHEDULER_ENABLED=true (on the VPS) to activate the timer');
+}
+
+// Custom-domains background verification sweep (CLAUDE.md §15, Part 4) — a
+// SEPARATE setInterval from the PSEO scheduler above, deliberately: this one
+// just runs real DNS lookups + DB status updates, no publishing, no Caddy
+// changes, no GitHub/deploy side effects at all — so unlike the PSEO
+// scheduler it's safe to leave on by default everywhere, including local
+// dev, rather than opt-in. `DOMAIN_VERIFY_ENABLED` still exists as an escape
+// hatch (set to the literal string "false" to disable) in case it's ever
+// needed, but the default is ON. Same "first check only after one full
+// interval, not immediately at boot" pattern as the PSEO scheduler, so a
+// restart doesn't itself trigger an immediate burst of DNS lookups.
+if (process.env.DOMAIN_VERIFY_ENABLED !== 'false') {
+  const domainVerifyIntervalMs = Number(process.env.DOMAIN_VERIFY_INTERVAL_MS) || 4 * 60 * 1000; // 4 min default
+  logger.info(`[domains:sweep] enabled — checking pending custom domains every ${domainVerifyIntervalMs}ms`);
+  setInterval(() => {
+    runDomainVerificationSweep().catch((err) => logger.error('[domains:sweep] unhandled error in interval tick:', err?.stack || err));
+  }, domainVerifyIntervalMs);
+} else {
+  logger.info('[domains:sweep] disabled via DOMAIN_VERIFY_ENABLED=false');
 }

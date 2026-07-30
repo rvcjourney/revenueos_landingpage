@@ -19,7 +19,8 @@ jobs:
           script: |
             set -e
             cd /opt/landing-page-builder
-            git pull origin main
+            git fetch origin main
+            git reset --hard origin/main
             cd server && npm install --omit=dev || npm install
             cd ../client && npm install && npm run build
             systemctl restart landing-page-builder

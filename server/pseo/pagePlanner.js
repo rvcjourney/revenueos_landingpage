@@ -72,6 +72,8 @@ Your task: produce a page blueprint that satisfies ALL of the following requirem
 10. A keyword-rich metaTitle and metaDescription.
 11. Use the competitor research above to find gaps or angles the current top-ranking pages are missing, so this page is built to beat them, not just match them — note that reasoning briefly in whichever outline entry's "purpose" it applies to.
 
+Style rule for every text field in this blueprint (answerFirst, metaTitle, metaDescription, cta.headline, cta.body, and every outline/faq string): do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.
+
 Never invent facts about the company beyond what's in the company data above.
 
 Output STRICT JSON only — no prose before or after, no markdown code fences. The output must be a single JSON object with exactly this shape:

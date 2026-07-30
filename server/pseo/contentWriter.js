@@ -68,6 +68,34 @@ function stripCodeFence(text) {
     .trim();
 }
 
+// One line appended to every content-generation prompt below (first-write
+// AND regenerate) — an em-dash mid-sentence is one of the most common
+// "this was written by AI" tells, and models ignore a single house-style
+// instruction often enough that this alone isn't trusted (see
+// stripEmDashes() below, the actual safety net).
+const NO_EM_DASH_INSTRUCTION =
+  'Do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.';
+
+// Safety net for the instruction above — models sometimes ignore a style
+// rule buried in a long prompt, so every piece of generated prose is run
+// through this before being stored/returned, regardless of what the prompt
+// asked for. Deliberately simple, per this feature's own "keep it simple
+// and safe" spec: em-dashes are just never a valid character in shipped
+// content, so every occurrence (spaced or not) becomes a comma; a numeric
+// en-dash range (e.g. "10–20") becomes "10 to 20" since that reads as
+// genuinely natural rather than just punctuation removal; any other
+// leftover en-dash falls back to the same comma treatment as em-dashes.
+// Safe to run on raw HTML strings — em-dash/en-dash are never part of tag
+// or attribute syntax, so this can't corrupt markup.
+function stripEmDashes(text) {
+  if (!text) return text;
+  return text
+    .replace(/\s*—\s*/g, ', ')
+    .replace(/(\d)\s*–\s*(\d)/g, '$1 to $2')
+    .replace(/\s*–\s*/g, ', ')
+    .replace(/\s*,\s*,\s*/g, ', '); // collapses a double-comma if two dash-like runs landed back to back
+}
+
 async function streamClaudeText(prompt) {
   let fullText = '';
   const stream = await anthropic.messages.stream({
@@ -171,6 +199,8 @@ Write a SHORT, punchy lead — like a magazine article's standfirst, not a full 
 
 If a statistic would strengthen this lead, NEVER invent a specific number or source — use neutral attributive phrasing (e.g. "according to industry research") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic is needed here>].
 
+${NO_EM_DASH_INSTRUCTION}
+
 Output ONLY the HTML.`;
 }
 
@@ -214,6 +244,7 @@ Rules:
 - Weave in the primary/secondary keywords naturally — never keyword-stuff.
 - If the data/example requirement calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.
 - If the data/example requirement calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
+- ${NO_EM_DASH_INSTRUCTION}
 - Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
@@ -240,6 +271,8 @@ Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short 
 
 Available internal links (use naturally ONLY if genuinely relevant to this specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
 ${internalLinksBlock}
+
+${NO_EM_DASH_INSTRUCTION}
 
 Output ONLY the HTML for this answer — no prose commentary, no code fences, no JSON, no restating the question.`;
 }
@@ -274,7 +307,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
   );
   const answerFirst = answerFirstAttempt.error
     ? `<p><em>[Answer-first generation failed: ${answerFirstAttempt.error}]</em></p>`
-    : stripCodeFence(answerFirstAttempt.text);
+    : stripEmDashes(stripCodeFence(answerFirstAttempt.text));
   console.log(`${LOG} answer-first block ${answerFirstAttempt.error ? 'FAILED' : 'done'}`);
 
   const outline = Array.isArray(blueprint?.outline) ? blueprint.outline : [];
@@ -315,7 +348,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
 
     const bodyHtml = attempt.error
       ? `<p><em>[Content generation failed for this section: ${attempt.error} — please regenerate.]</em></p>`
-      : stripCodeFence(attempt.text);
+      : stripEmDashes(stripCodeFence(attempt.text));
     console.log(
       attempt.error
         ? `${LOG} section ${i + 1}/${outline.length} "${section?.heading}" FAILED after retry: ${attempt.error}`
@@ -346,7 +379,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
         console.error(`${LOG} FAQ answer ${i + 1}/${faqItems.length} FAILED after retry — dropping this question: ${attempt.error}`);
         continue;
       }
-      faq.push({ question: faqItem?.question, answerHtml: stripCodeFence(attempt.text) });
+      faq.push({ question: faqItem?.question, answerHtml: stripEmDashes(stripCodeFence(attempt.text)) });
     }
     console.log(`${LOG} FAQ section done — ${faq.length}/${faqItems.length} answers generated`);
   } else {
@@ -362,11 +395,15 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
     primaryKeyword: blueprint?.primaryKeyword || null,
     secondaryKeywords: Array.isArray(blueprint?.secondaryKeywords) ? blueprint.secondaryKeywords : [],
   };
+  // headline/body/downloadOffer come straight from pagePlanner.js's blueprint
+  // (a Claude JSON response) and ship as final content unchanged otherwise —
+  // stripEmDashes() here is the only post-processing pass they get, same
+  // safety net as every other generated prose field on this page.
   const cta = {
-    headline: blueprint?.cta?.headline || null,
-    bodyHtml: blueprint?.cta?.body ? `<p>${blueprint.cta.body}</p>` : null,
+    headline: stripEmDashes(blueprint?.cta?.headline) || null,
+    bodyHtml: blueprint?.cta?.body ? `<p>${stripEmDashes(blueprint.cta.body)}</p>` : null,
     primaryActionPath: normalizeActionPath(blueprint?.cta?.primaryAction, validPaths),
-    downloadOffer: blueprint?.cta?.downloadOffer || null,
+    downloadOffer: stripEmDashes(blueprint?.cta?.downloadOffer) || null,
   };
 
   const allHtml = [answerFirst, ...sections.map((s) => s.bodyHtml), ...faq.map((f) => f.answerHtml)];
@@ -406,6 +443,7 @@ Rules:
 - Treat the user's instruction as the primary goal of this revision — follow it directly.
 - Keep the same voice/tone as the rest of the page; don't restart the topic from scratch unless the instruction asks for that.
 - NEVER invent a specific statistic, percentage, or source/citation — use neutral attributive phrasing (e.g. "according to industry research") plus a literal inline [STAT: <describe precisely what's needed>] marker if a real stat is genuinely needed.
+- ${NO_EM_DASH_INSTRUCTION}
 - Output ONLY the revised inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
@@ -425,6 +463,7 @@ Rules:
 - Keep it SHORT and punchy — a magazine standfirst, not a full answer (roughly 1-2 sentences, well under 50 words, unless the instruction explicitly asks for more length).
 - Treat the user's instruction as the primary goal — follow it directly.
 - NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.
+- ${NO_EM_DASH_INSTRUCTION}
 - Output as semantic HTML: exactly one <p> tag. No heading tag, no <html>/<body>, no markdown code fences, no commentary before/after. Output ONLY the HTML.`;
 }
 
@@ -449,6 +488,7 @@ Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - Keep it concise and snippet/voice-answer friendly, answering the question directly in the first sentence, unless the instruction explicitly asks for more depth.
 - NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.
+- ${NO_EM_DASH_INSTRUCTION}
 - Output ONLY the revised answer HTML (a <p>, or a short <ul> if genuinely list-like) — no commentary, no code fences, no restating the question.`;
 }
 
@@ -468,6 +508,7 @@ Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - The button/link itself and any download-offer text are edited separately elsewhere — do not mention a button label or a download in your output, only the headline and body copy.
 - NEVER invent a specific statistic/source/offer not present in the company data above.
+- ${NO_EM_DASH_INSTRUCTION}
 - Output EXACTLY two lines, nothing else, in this format:
 HEADLINE: <the revised headline, plain text, no HTML>
 BODY: <the revised body, as a single <p>...</p> HTML string>`;
@@ -522,7 +563,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
       streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }))
     );
     if (attempt.error) throw new Error(attempt.error);
-    return { html: stripCodeFence(attempt.text) };
+    return { html: stripEmDashes(stripCodeFence(attempt.text)) };
   }
 
   if (pieceType === 'cta') {
@@ -530,7 +571,8 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
       streamClaudeText(buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }))
     );
     if (attempt.error) throw new Error(attempt.error);
-    return parseCtaResponse(attempt.text, existing);
+    const parsed = parseCtaResponse(attempt.text, existing);
+    return { headline: stripEmDashes(parsed.headline), bodyHtml: stripEmDashes(parsed.bodyHtml) };
   }
 
   if (pieceType === 'faq') {
@@ -538,7 +580,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
       streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }))
     );
     if (attempt.error) throw new Error(attempt.error);
-    return { answerHtml: stripCodeFence(attempt.text) };
+    return { answerHtml: stripEmDashes(stripCodeFence(attempt.text)) };
   }
 
   if (pieceType === 'section') {
@@ -546,7 +588,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
       streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }))
     );
     if (attempt.error) throw new Error(attempt.error);
-    return { bodyHtml: stripCodeFence(attempt.text) };
+    return { bodyHtml: stripEmDashes(stripCodeFence(attempt.text)) };
   }
 
   throw new Error(`Unknown pieceType "${pieceType}" — expected one of: answerFirst, cta, faq, section`);

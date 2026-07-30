@@ -6,6 +6,7 @@ import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hoo
 import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
 import EmptyState from '../components/EmptyState.jsx';
+import CustomDomainsSection from '../components/CustomDomainsSection.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -261,6 +262,8 @@ export default function ProjectDetail() {
               <p className="text-sm text-slate-400">No build history yet for this project.</p>
             )}
           </Card>
+
+          <CustomDomainsSection projectId={project.id} />
         </div>
       </main>
     </div>

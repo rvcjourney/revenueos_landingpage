@@ -223,3 +223,48 @@ export async function uploadPseoKeywords(projectId, file) {
   if (!res.ok) throw new Error(data.error || 'Failed to upload keywords');
   return data;
 }
+
+// Custom domains (server/routes/domains.js, CLAUDE.md §15) — connecting a
+// user's own domain (mycompany.com) to a generated site. All four are
+// project/user-scoped server-side same as everything else in this file.
+
+// Adds a domain to a project. Returns { domain: <row>, instructions: { type,
+// name, value } } — the DNS record the user needs to set at their
+// registrar. `instructions` is also re-derivable client-side from any
+// domain row (is_apex/dns_target), so the UI doesn't need to hang on to
+// this response specifically — see CustomDomainsSection.jsx.
+export async function addCustomDomain(projectId, domain) {
+  const res = await fetch('/api/domains', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, domain }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to add domain');
+  return data;
+}
+
+// Every custom domain connected to a project.
+export async function fetchCustomDomains(projectId) {
+  const res = await fetch(`/api/domains/${projectId}`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load custom domains');
+  return data;
+}
+
+// Disconnects a domain entirely.
+export async function deleteCustomDomain(id) {
+  const res = await fetch(`/api/domains/${id}`, { method: 'DELETE', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to remove domain');
+  return data;
+}
+
+// Triggers an immediate DNS check for one domain. Returns { domain: <updated
+// row>, dnsCheck: { verified, checkedRecords, detail } }.
+export async function verifyCustomDomain(id) {
+  const res = await fetch(`/api/domains/${id}/verify`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to check domain');
+  return data;
+}

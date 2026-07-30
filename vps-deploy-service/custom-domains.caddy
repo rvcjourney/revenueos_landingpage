@@ -1,0 +1,87 @@
+# Custom domains — Part 2 of 4 (see the main repo's CLAUDE.md §15).
+#
+# The catch-all site block that actually serves a verified custom domain's
+# content. ONE block for every custom domain, ever — no per-domain Caddy
+# file, no reload when a domain is added/removed/becomes active. This is
+# deliberately separate from vps-deploy-service's own per-slug management
+# (sites/*.caddy, written by caddyConfig.js) — that flow is completely
+# untouched by this file.
+#
+# One-time manual step on the VPS — add this import to the main Caddyfile's
+# TOP LEVEL (the same place `import /etc/caddy/sites/*.caddy` already
+# lives, NOT inside the global options block — that's the OTHER new file,
+# custom-domains-global.caddy):
+#
+#   import /etc/caddy/sites/*.caddy
+#   import /etc/caddy/custom-domains.caddy
+#
+# Then copy this file to /etc/caddy/custom-domains.caddy, and create the
+# directory the symlink mapping below lives in (owned by whichever user
+# this app's own Node process runs as, so it can create/replace symlinks
+# there — see CLAUDE.md §15 for the exact env vars):
+#
+#   mkdir -p /var/www/custom-domains
+#
+# --- Why this is safe alongside the existing *.b2botix.ai sites ---
+# Caddy compiles every site block sharing a port into ONE HTTP server and
+# routes by MOST-SPECIFIC HOST FIRST — an explicit-hostname block (every
+# <slug>.b2botix.ai site imported above, plus deploy.b2botix.ai and this
+# app's own studio vhost) always wins its own exact hostname before a
+# host-less/wildcard block like this one is ever considered. The `not host`
+# matcher below is a second, explicit, defense-in-depth layer on top of
+# that automatic behavior — even if the import order or Caddy's own
+# resolution ever surprised us, a request whose Host matches *.b2botix.ai
+# or the bare apex is refused *inside this block* before any file-serving
+# directive runs.
+#
+# --- Why the ask endpoint (not this file) is the real security boundary ---
+# {http.request.host} in the `root` directive below is technically
+# attacker-influenced (it's the raw Host header). This is safe here
+# specifically because nothing reaches file-serving for an arbitrary Host
+# value: Caddy's automatic HTTPS requires a valid certificate for the SNI
+# hostname before the TLS handshake even completes, on_demand_tls's global
+# `ask` check (custom-domains-global.caddy) is what decides whether Caddy
+# is even ALLOWED to obtain one, and askHandler (server/routes/domains.js)
+# only approves a hostname that already exists in lpb_custom_domains with
+# status dns_verified/active — which itself only ever got there through
+# validateDomain()'s strict format check (server/lib/domain.js: lowercase
+# a-z0-9 and hyphens per label only, no "/", no ".."). A hostname that was
+# never inserted into that table can't complete a TLS handshake against
+# this block at all, so it never reaches the `root`/`file_server` directives
+# below in the first place. Node is also the only thing that ever CREATES a
+# symlink under /var/www/custom-domains — always named after one of those
+# same validated domain strings — so even in a scenario this analysis
+# hasn't anticipated, there is no path-traversal string for an attacker to
+# have gotten into that directory's symlink names to begin with.
+:443 {
+	@custom_domains {
+		not host *.b2botix.ai b2botix.ai
+	}
+
+	handle @custom_domains {
+		tls {
+			on_demand
+		}
+
+		# The mapping. server/lib/customDomainMapping.js creates/replaces
+		# /var/www/custom-domains/<domain> as a symlink to that domain's
+		# project's already-built dist/public (or dist) directory — the
+		# same directory vps-deploy-service's own per-slug Caddy file for
+		# that project already serves. Caddy re-resolves this placeholder
+		# on every request; there is nothing to reload when a mapping is
+		# added, changed, or removed — Caddy just follows whatever the
+		# symlink points to right now.
+		root * /var/www/custom-domains/{http.request.host}
+
+		encode gzip
+
+		# Every generated site is an SPA (wouter/react-router) — a deep
+		# link (e.g. /about) has no matching file on disk and must still
+		# serve index.html for the client-side router to take over. Same
+		# fix already applied to the per-slug subdomain sites
+		# (caddyConfig.js's http01SiteConfig()) — must come before
+		# file_server, since try_files is what may rewrite the request URI.
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -152,3 +152,33 @@ create table if not exists lpb_pseo_schedule (
 );
 
 create index if not exists lpb_pseo_schedule_user_id_idx on lpb_pseo_schedule(user_id);
+
+-- Custom domains — Part 1 of 4 (backend foundation only, see CLAUDE.md).
+-- Lets a user point their own domain (mycompany.com) at a generated site
+-- via Caddy On-Demand TLS. This table tracks each domain's
+-- verification/serving status; DNS verification (server/lib/dnsVerify.js)
+-- and the unauthenticated Caddy "ask" endpoint (server/routes/domains.js)
+-- are what move a row through pending -> dns_verified -> active.
+-- Deliberately does NOT touch the existing per-slug subdomain deploy flow
+-- (vps-deploy-service) — a separate, additive layer, served by a catch-all
+-- Caddy config in a later part, not per-domain Caddy files.
+create table if not exists lpb_custom_domains (
+  id uuid primary key default gen_random_uuid(),
+  project_id text references lpb_projects(id),
+  user_id uuid references auth.users(id),
+  -- unique already gives this the fast lookup index the ask endpoint
+  -- needs (CLAUDE.md §9's own convention — see lpb_pseo_schedule.project_id
+  -- above for the same reasoning) — no separate index needed on `domain`.
+  domain text unique not null,
+  is_apex boolean not null,
+  -- pending -> dns_verified -> active, or failed. No CHECK constraint, same
+  -- prose-only-status convention as every other status column in this file.
+  status text not null default 'pending',
+  dns_target text not null,
+  last_checked_at timestamptz,
+  verified_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists lpb_custom_domains_project_id_idx on lpb_custom_domains(project_id);
+create index if not exists lpb_custom_domains_user_id_idx on lpb_custom_domains(user_id);

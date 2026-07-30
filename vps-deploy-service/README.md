@@ -113,6 +113,39 @@ deploy-svc ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
 ```
 in a file under `/etc/sudoers.d/`, plus changing `reloadCaddy()` in `server.js` to shell out to `sudo systemctl reload caddy` instead of calling the admin API. This is documented here as an option, not built — the code as shipped uses the admin API.
 
+## Custom domains (Part 2 of 4 — see the main repo's CLAUDE.md §15)
+
+**This is a one-time, manually-managed addition to the main Caddyfile — nothing in this service writes or reloads these files.** Two new snippet files live alongside this README (`custom-domains-global.caddy`, `custom-domains.caddy`) — copy them to the VPS and wire them in as follows, then validate before reloading:
+
+1. Copy both files to `/etc/caddy/`:
+   ```sh
+   cp custom-domains-global.caddy /etc/caddy/custom-domains-global.caddy
+   cp custom-domains.caddy /etc/caddy/custom-domains.caddy
+   ```
+2. Add ONE line inside your **existing** global options block (do not add a second `{ ... }` block — Caddy allows exactly one):
+   ```caddyfile
+   {
+       admin 127.0.0.1:2019
+       import /etc/caddy/custom-domains-global.caddy
+   }
+   ```
+3. Add ONE line at the Caddyfile's top level, alongside the existing per-site import:
+   ```caddyfile
+   import /etc/caddy/sites/*.caddy
+   import /etc/caddy/custom-domains.caddy
+   ```
+4. Create the symlink-mapping directory (owned by whichever OS user the main `landing_page_builder` app's own Node process runs as — that process is what creates/removes symlinks here, not this deploy service):
+   ```sh
+   mkdir -p /var/www/custom-domains
+   ```
+5. **Validate before reloading** — this changes production TLS/routing for every existing site, so confirm the merged config actually parses first:
+   ```sh
+   caddy validate --config /etc/caddy/Caddyfile
+   ```
+6. Only then reload (`systemctl reload caddy`, or `POST` the file to the admin API's `/load` exactly as `reloadCaddy()` above already does) — this is the **one and only** reload this whole feature ever needs. Every custom domain added, verified, activated, or removed after this point needs **zero** further Caddy config changes or reloads — see `custom-domains.caddy`'s own comments for exactly why (on-demand TLS handles new certificates automatically; the file-serving root re-resolves a Host-named symlink on every request, which the main app's `server/lib/customDomainMapping.js` creates/removes directly on disk).
+
+See CLAUDE.md §15 for the full design (why this mechanism, how the mapping updates without a reload, and how it's scoped to never affect `*.b2botix.ai`, `deploy.b2botix.ai`, or this app's own studio vhost).
+
 ## Dedicated non-root user
 
 Run this service as its own OS user, scoped to exactly the two directories it needs to write:

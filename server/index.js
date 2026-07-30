@@ -7,6 +7,7 @@ import replitAppsRouter from './routes/replitApps.js';
 import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
 import pseoRouter from './pseo/pseoRoutes.js';
+import domainsRouter, { askHandler } from './routes/domains.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
@@ -74,6 +75,15 @@ app.use((req, res, next) => {
   next();
 });
 
+// Caddy's On-Demand TLS "ask" callback (server/lib domain.js/dnsVerify.js,
+// routes/domains.js) — registered here, BEFORE the requireAuth gate below,
+// specifically so it's reached and fully responds before that middleware
+// ever runs. Caddy calls this, not a signed-in user; it must never require
+// auth. Deliberately mounted directly on `app`, not through domainsRouter
+// (which IS behind requireAuth, for the user-facing CRUD endpoints below) —
+// registration ORDER is what keeps this one public, not its path.
+app.get('/api/domains/ask', askHandler);
+
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.
 app.use('/api', requireAuth);
@@ -84,6 +94,7 @@ app.use('/api/replit-apps', replitAppsRouter);
 app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/pseo', pseoRouter);
+app.use('/api/domains', domainsRouter);
 
 // Global error-handling middleware — MUST be registered LAST, after every
 // route/router above, and MUST take exactly 4 args (err, req, res, next)

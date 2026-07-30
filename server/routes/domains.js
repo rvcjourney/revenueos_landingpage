@@ -1,0 +1,290 @@
+import { supabase } from '../lib/supabase.js';
+import { createRouter } from '../lib/asyncHandler.js';
+import { validateDomain } from '../lib/domain.js';
+import { verifyDomainDns } from '../lib/dnsVerify.js';
+import { updateDomainMapping, removeDomainMapping, reconcileAllMappings } from '../lib/customDomainMapping.js';
+import { isAdminUser } from '../lib/admin.js';
+import { logger } from '../lib/logger.js';
+
+const router = createRouter();
+
+const STATUSES_THAT_PASS_ASK = new Set(['dns_verified', 'active']);
+
+// How long the ask endpoint below will wait on the Supabase lookup before
+// giving up and denying — Caddy's on_demand_tls consults this endpoint
+// before every new certificate issuance/renewal, so a hung DB connection
+// must never leave Caddy (and the visitor's TLS handshake) hanging too.
+const ASK_TIMEOUT_MS = 3000;
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(() => resolve({ data: null, error: new Error('timeout') }), ms)),
+  ]);
+}
+
+// GET /api/domains/ask?domain=<domain> — Caddy's On-Demand TLS "ask"
+// callback (see server/index.js for why this is registered directly on
+// `app`, ahead of the requireAuth gate, rather than through this router:
+// Caddy calls this, not a signed-in user, so it must never require auth).
+// Deliberately NOT run through createRouter()'s wrapHandler — this handler
+// is already fully self-contained (its own try/catch, always responds,
+// never calls next()) specifically so it can guarantee it NEVER returns a
+// 500: Caddy retries on 5xx, and a 500 here is exactly the kind of "maybe
+// try again" signal that could be abused to hammer Let's Encrypt's rate
+// limits for a domain that was never actually going to verify. A 403 is
+// the correct "not now" response for every failure mode — unknown domain,
+// not yet DNS-verified, a DB error, or a timeout alike.
+export async function askHandler(req, res) {
+  const domain = String(req.query.domain || '')
+    .trim()
+    .toLowerCase();
+
+  if (!domain) {
+    return res.status(403).end();
+  }
+
+  try {
+    const { data, error } = await withTimeout(
+      supabase.from('lpb_custom_domains').select('id, status, project_id').eq('domain', domain).maybeSingle(),
+      ASK_TIMEOUT_MS
+    );
+
+    if (error) {
+      logger.warn(`[domain:ask] lookup failed for domain=${domain} — denying:`, error.message);
+      return res.status(403).end();
+    }
+    if (!data || !STATUSES_THAT_PASS_ASK.has(data.status)) {
+      return res.status(403).end();
+    }
+
+    // Flip pending's terminal "verified but not yet serving" state to
+    // active on the first ask that passes — a later ask for an
+    // already-active domain (e.g. a renewal) is a no-op, not a repeated
+    // write every time. This is also the point where the Host->folder
+    // symlink mapping (server/lib/customDomainMapping.js) gets created —
+    // Caddy's real content-serving request for this hostname only happens
+    // AFTER this same ask call approves the TLS handshake, so creating the
+    // mapping synchronously here, before responding, guarantees it already
+    // exists by the time that follow-up request arrives. A failure in
+    // either the status-flip write or the mapping write is logged but does
+    // NOT turn an approved ask into a denial — the domain genuinely IS
+    // verified and about to be served either way; a bookkeeping/mapping
+    // failure here is a problem to fix, not a reason to break TLS for a
+    // legitimate domain (POST /reconcile-mappings below can always rebuild
+    // the mapping afterward).
+    if (data.status === 'dns_verified') {
+      const { error: updateError } = await supabase
+        .from('lpb_custom_domains')
+        .update({ status: 'active' })
+        .eq('id', data.id);
+      if (updateError) {
+        logger.warn(`[domain:ask] approved ${domain} but failed to flip status to active:`, updateError.message);
+      }
+    }
+
+    const mappingResult = await updateDomainMapping(domain, data.project_id).catch((err) => ({
+      ok: false,
+      error: err?.message || String(err),
+    }));
+    if (!mappingResult.ok) {
+      logger.warn(`[domain:ask] approved ${domain} but failed to update its file mapping:`, mappingResult.error);
+    }
+
+    return res.status(200).end();
+  } catch (err) {
+    // Absolute last-resort safety net — see the function comment above for
+    // why this must never become a 500.
+    logger.error(`[domain:ask] unexpected error for domain=${domain} — denying:`, err?.stack || err);
+    return res.status(403).end();
+  }
+}
+
+// POST /api/domains — body { projectId, domain }. Validates + classifies
+// the domain (server/lib/domain.js), inserts as `pending`, and returns the
+// DNS instructions the user needs to set at their registrar.
+router.post('/', async (req, res) => {
+  const { projectId, domain } = req.body;
+  if (!projectId || !domain) return res.status(400).json({ error: 'projectId and domain are required' });
+
+  // Scoped to the caller's own project — same convention as every other
+  // project-scoped route in this codebase.
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('id')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  const result = validateDomain(domain, project.id);
+  if (!result.valid) {
+    return res.status(400).json({ error: result.error });
+  }
+
+  const { data, error } = await supabase
+    .from('lpb_custom_domains')
+    .insert({
+      project_id: projectId,
+      user_id: req.user.id,
+      domain: result.normalized,
+      is_apex: result.isApex,
+      status: 'pending',
+      dns_target: result.dnsTarget,
+    })
+    .select()
+    .single();
+  if (error) {
+    // Postgres unique_violation — this exact domain is already connected
+    // to a project (this user's or someone else's, since `domain` is
+    // globally unique) — a clear 409, not a generic 500.
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'This domain is already connected to a project' });
+    }
+    console.error('Supabase insert into lpb_custom_domains failed:', error);
+    return res.status(500).json({ error: error.message });
+  }
+
+  res.json({
+    domain: data,
+    // What the user needs to paste into their registrar/DNS provider —
+    // apex domains need an A record at the zone root ("@"); subdomains
+    // need a CNAME at their own leftmost label (e.g. "www" for
+    // www.mycompany.com).
+    instructions: {
+      type: result.isApex ? 'A' : 'CNAME',
+      name: result.isApex ? '@' : result.normalized.split('.')[0],
+      value: result.dnsTarget,
+    },
+  });
+});
+
+// GET /api/domains/:projectId — every custom domain attached to a project.
+router.get('/:projectId', async (req, res) => {
+  const { projectId } = req.params;
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('id')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) {
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  const { data, error } = await supabase
+    .from('lpb_custom_domains')
+    .select('*')
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .order('created_at', { ascending: false });
+  if (error) {
+    console.error('Supabase select from lpb_custom_domains failed:', error);
+    return res.status(500).json({ error: error.message });
+  }
+
+  res.json(data);
+});
+
+// DELETE /api/domains/:id — user-scoped; an id belonging to another user
+// 404s exactly like a nonexistent one, same convention as everywhere else.
+router.delete('/:id', async (req, res) => {
+  const { id } = req.params;
+
+  const { data, error } = await supabase
+    .from('lpb_custom_domains')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', req.user.id)
+    .select()
+    .maybeSingle();
+  if (error) {
+    console.error('Supabase delete from lpb_custom_domains failed:', error);
+    return res.status(500).json({ error: error.message });
+  }
+  if (!data) return res.status(404).json({ error: 'domain not found' });
+
+  // Best-effort — the DB row is already gone regardless, and a leftover
+  // symlink pointing at a still-real directory is harmless (nothing routes
+  // traffic to it anymore, since Caddy's own on_demand_tls ask gate would
+  // now deny this domain going forward) rather than dangerous; logged so a
+  // filesystem-permission problem is still visible.
+  try {
+    await removeDomainMapping(data.domain);
+  } catch (err) {
+    logger.error(`Failed to remove file mapping for deleted domain ${data.domain}:`, err?.message || err);
+  }
+
+  res.json({ ok: true });
+});
+
+// POST /api/domains/:id/verify — triggers an immediate DNS check
+// (server/lib/dnsVerify.js) for one domain, user-scoped.
+router.post('/:id/verify', async (req, res) => {
+  const { id } = req.params;
+
+  const { data: record, error } = await supabase
+    .from('lpb_custom_domains')
+    .select('*')
+    .eq('id', id)
+    .eq('user_id', req.user.id)
+    .single();
+  if (error || !record) {
+    return res.status(404).json({ error: 'domain not found' });
+  }
+
+  const result = await verifyDomainDns(record);
+  const now = new Date().toISOString();
+  const updates = { last_checked_at: now };
+  if (result.verified) {
+    updates.status = 'dns_verified';
+    updates.verified_at = now;
+  }
+  // A failed check deliberately leaves `status` untouched otherwise — an
+  // already-`active`/`dns_verified` domain that fails one re-check (a
+  // transient DNS blip, a TTL-expired cache, etc.) shouldn't be demoted
+  // back to `pending` off a single failed lookup; and a still-`pending`
+  // domain simply stays `pending`. Automatically escalating repeated
+  // failures to `failed` would need an attempt-count column this table
+  // doesn't have (Part 1's schema is exactly as specified) — `failed`
+  // remains a valid status value for later/manual use, just nothing sets
+  // it automatically yet.
+
+  const { data: updated, error: updateError } = await supabase
+    .from('lpb_custom_domains')
+    .update(updates)
+    .eq('id', id)
+    .select()
+    .single();
+  if (updateError) {
+    console.error('Supabase update to lpb_custom_domains failed:', updateError);
+    return res.status(500).json({ error: updateError.message });
+  }
+
+  res.json({ domain: updated, dnsCheck: result });
+});
+
+// POST /api/domains/reconcile-mappings — admin-only. Rebuilds the ENTIRE
+// on-disk Host->folder symlink mapping from lpb_custom_domains (every
+// dns_verified/active row gets its symlink recreated; anything stale under
+// CUSTOM_DOMAINS_ROOT that no longer corresponds to one is removed). No
+// project scoping makes sense here — this is a system-wide filesystem
+// operation, not something tied to any one user's project — so it's gated
+// behind isAdminUser(), same convention as the PSEO module's admin-only
+// POST /api/pseo/run-scheduler (CLAUDE.md §14).
+router.post('/reconcile-mappings', async (req, res) => {
+  if (!isAdminUser(req.user.id)) {
+    return res.status(403).json({ error: 'admin only' });
+  }
+  logger.info(`[domain:mapping] reconcile manually triggered by userId=${req.user.id}`);
+  const result = await reconcileAllMappings(supabase);
+  if (!result.ok) {
+    return res.status(500).json({ error: result.error });
+  }
+  res.json(result);
+});
+
+export default router;

@@ -108,17 +108,50 @@ async function exportViaReplitNative() {
 
 const EXPORT_PROVIDERS = { agent: exportViaAgent, replit_native: exportViaReplitNative };
 
-// Polls until a commit shows up on the default branch, or times out. Runs
-// regardless of provider — see the "Export providers" note above.
-async function waitForPush(org, repoName) {
+// The commit that was already sitting on the default branch before this
+// sync's own push attempt — captured so waitForPush() below can tell "a new
+// commit landed" apart from "the repo already had commits before we even
+// started" (see the comment there for the real incident this fixes). `null`
+// for a repo with no commits yet (a brand-new project's first-ever sync).
+async function getHeadSha(org, repoName) {
+  try {
+    const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/commits?per_page=1`, { headers: githubHeaders() });
+    if (!res.ok) return null; // empty/brand-new repo — no commits to be "ahead of" yet
+    const commits = await res.json();
+    return Array.isArray(commits) && commits.length ? commits[0].sha : null;
+  } catch {
+    return null;
+  }
+}
+
+// Polls until a commit NEWER than baselineSha shows up on the default
+// branch, or times out. Runs regardless of provider — see the "Export
+// providers" note above.
+//
+// Confirmed as a real bug in production, not theoretical: for any repo that
+// already has commit history (i.e. every sync after a project's first —
+// every "make changes", every resume, every automatic image-injection
+// follow-up), the OLD version of this function returned success on the very
+// first poll tick just because *some* commit existed, even though it was a
+// leftover from an earlier, unrelated push (in one real incident, a PSEO
+// publish commit from the day before) — not the commit this sync's own
+// Agent push was supposed to produce. That falsely-confirmed stale SHA then
+// got written to lpb_projects.last_pushed_commit, and validation/deployment
+// ran against the OLD content minutes before the real push actually landed,
+// with nothing downstream ever noticing or re-triggering once it did. A
+// brand-new repo (baselineSha === null, nothing to be "ahead of" yet) keeps
+// the original behavior — any commit found is unambiguously the first one.
+async function waitForPush(org, repoName, baselineSha) {
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
       const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/commits`, { headers: githubHeaders() });
       if (res.ok) {
         const commits = await res.json();
-        if (Array.isArray(commits) && commits.length) {
-          return { ok: true, sha: commits[0].sha };
+        const foundSha = Array.isArray(commits) && commits.length ? commits[0].sha : null;
+        console.log(`[github_sync] waitForPush poll — baseline=${baselineSha || '(none, new repo)'} found=${foundSha || '(no commits)'}`);
+        if (foundSha && foundSha !== baselineSha) {
+          return { ok: true, sha: foundSha };
         }
       }
     } catch {
@@ -159,6 +192,11 @@ export async function runGithubSync(generationId, replId) {
     const ensured = await ensureRepo(repoName);
     if (!ensured.ok) return { ok: false, detail: ensured.error };
 
+    // Captured BEFORE the push so waitForPush() can tell "a new commit
+    // landed" apart from "the repo already had commits" — see that
+    // function's own comment for the real incident this fixes.
+    const baselineSha = await getHeadSha(org, repoName);
+
     const providerName = process.env.GITHUB_EXPORT_PROVIDER || 'agent';
     const provider = EXPORT_PROVIDERS[providerName];
     if (!provider) return { ok: false, detail: `Unknown GITHUB_EXPORT_PROVIDER: ${providerName}` };
@@ -171,7 +209,7 @@ export async function runGithubSync(generationId, replId) {
     }
     if (!result.ok) return result;
 
-    const pushResult = await waitForPush(org, repoName);
+    const pushResult = await waitForPush(org, repoName, baselineSha);
     if (!pushResult.ok) {
       const minutes = Math.round(POLL_TIMEOUT_MS / 60000);
       return { ok: false, detail: `Timed out waiting for push after ${minutes} minutes` };

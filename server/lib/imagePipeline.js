@@ -35,11 +35,44 @@ function extractErrorMessage(err) {
   return text.length > 500 ? `${text.slice(0, 500)}…` : text;
 }
 
+// Gemini's imageConfig.aspectRatio only accepts this fixed enum — a manifest
+// entry's free-text "aspect" field (Claude's own wording, e.g. the standard
+// "1.91:1" og-image convention) can easily fall outside it, and Gemini
+// rejects the whole call rather than rounding. Confirmed as a real failure:
+// og-image's manifest entry ({ width: 1200, height: 630, aspect: "1.91:1" })
+// failed both attempts with "aspect_ratio must be one of '1:1', '1:4', ...".
+const GEMINI_ALLOWED_ASPECTS = ['1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9'];
+const GEMINI_ASPECT_VALUES = GEMINI_ALLOWED_ASPECTS.map((label) => {
+  const [w, h] = label.split(':').map(Number);
+  return { label, value: w / h };
+});
+
+// Derives the aspect from width/height rather than trusting the manifest's
+// own "aspect" string — width/height are always numeric and are already the
+// authoritative target sharp resizes to afterward (fit: 'cover'), so
+// snapping the Gemini REQUEST to the nearest valid enum changes nothing
+// about the final image's dimensions/crop, it only stops Gemini rejecting
+// the call outright for an aspect it doesn't support.
+function snapToNearestGeminiAspect(width, height) {
+  const target = width && height ? width / height : 1;
+  let best = GEMINI_ASPECT_VALUES[0];
+  let bestDiff = Infinity;
+  for (const candidate of GEMINI_ASPECT_VALUES) {
+    const diff = Math.abs(candidate.value - target);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = candidate;
+    }
+  }
+  return best.label;
+}
+
 async function generateOneImage(ai, entry) {
+  const aspect = snapToNearestGeminiAspect(entry.width, entry.height);
   const response = await ai.models.generateContent({
     model: GEMINI_MODEL,
     contents: entry.prompt,
-    config: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: entry.aspect || '1:1' } },
+    config: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: aspect } },
   });
   const part = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
   if (!part) throw new Error('No image data in Gemini response');

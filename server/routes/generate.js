@@ -275,6 +275,7 @@ router.post('/', upload.array('files'), async (req, res) => {
         user_id: req.user.id,
         user_prompt: prompt,
         company_data: companyData || null,
+        mode: mode === 'update' ? 'update' : 'create',
       })
       .select('id')
       .single();
@@ -383,7 +384,7 @@ router.post('/', upload.array('files'), async (req, res) => {
   // running and only flips to done/failed via the background poller (or the
   // "Mark as complete" manual fallback), never synchronously here.
   if (bridgeResult.ok && generationId && replId) {
-    startBuildPoll(generationId, replId);
+    startBuildPoll(generationId, replId, undefined, mode === 'update');
   } else if (!bridgeResult.ok) {
     await setStage(generationId, 'replit_building', 'failed', bridgeResult.data?.error || 'Bridge call failed');
   }

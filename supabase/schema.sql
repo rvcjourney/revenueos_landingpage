@@ -182,3 +182,9 @@ create table if not exists lpb_custom_domains (
 
 create index if not exists lpb_custom_domains_project_id_idx on lpb_custom_domains(project_id);
 create index if not exists lpb_custom_domains_user_id_idx on lpb_custom_domains(user_id);
+
+-- Added so resumeInterruptedPolls() (buildPoller.js) can tell create vs.
+-- update generations apart after a server restart, without the fragile
+-- "theme IS NULL means update" heuristic that was the only signal before —
+-- 'create' or 'update', set once at row-insert time in generate.js.
+alter table lpb_generations add column if not exists mode text;

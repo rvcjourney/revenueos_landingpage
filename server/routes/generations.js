@@ -79,7 +79,7 @@ router.post('/:id/complete', async (req, res) => {
 
   const { data, error } = await supabase
     .from('lpb_generations')
-    .select('bridge_response')
+    .select('bridge_response, mode')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
     .single();
@@ -105,7 +105,10 @@ router.post('/:id/complete', async (req, res) => {
 
   // Fire-and-forget: the downstream chain can take minutes (images, GitHub
   // push polling, deploy), and this button's response shouldn't wait on it.
-  completeBuildAndContinue(generationId, replId).catch((err) =>
+  // skipImages keeps this manual path consistent with the automatic poller
+  // (buildPoller.js) — an update-mode generation never touches
+  // image-manifest.json, so there's nothing to regenerate here either.
+  completeBuildAndContinue(generationId, replId, data.mode === 'update').catch((err) =>
     console.error(`completeBuildAndContinue failed for generation ${generationId}:`, err)
   );
 
@@ -167,7 +170,9 @@ router.post('/:id/resume', async (req, res) => {
   let resumeFn;
   switch (stage) {
     case 'replit_building':
-      resumeFn = () => completeBuildAndContinue(generationId, replId);
+      // Same skipImages consistency as POST /:id/complete above — an
+      // update-mode generation resumed from here shouldn't regenerate images.
+      resumeFn = () => completeBuildAndContinue(generationId, replId, gen.mode === 'update');
       break;
     case 'image_manifest':
       resumeFn = () => storeImageManifest(generationId, replId);

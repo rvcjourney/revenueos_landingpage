@@ -44,8 +44,18 @@ export async function storeImageManifest(generationId, replId) {
 // complete" and "resume" endpoints — sharing this one function is what
 // guarantees those paths can never diverge from each other again (see
 // CLAUDE.md §7 — this used to be two separately-written call sites).
-export async function completeBuildAndContinue(generationId, replId) {
+// skipImages is true for update-mode generations (see startBuildPoll below)
+// — an update instruction never touches image-manifest.json, so the
+// existing manifest/images are unaffected by a plain "make changes" request
+// and there's nothing to regenerate. Skips straight to github_sync instead
+// of spending a full Gemini regeneration + re-injection cycle on every
+// trivial update.
+export async function completeBuildAndContinue(generationId, replId, skipImages = false) {
   await setStage(generationId, 'replit_building', 'done');
+  if (skipImages) {
+    await runGithubSync(generationId, replId);
+    return;
+  }
   await storeImageManifest(generationId, replId);
 }
 
@@ -57,12 +67,16 @@ const POLL_TIMEOUT_MS = Number(process.env.BUILD_POLL_TIMEOUT_MS) || 20 * 60 * 1
 
 const activePolls = new Map(); // generationId -> setInterval handle
 
-export function startBuildPoll(generationId, replId, deadline = Date.now() + POLL_TIMEOUT_MS) {
+export function startBuildPoll(generationId, replId, deadline = Date.now() + POLL_TIMEOUT_MS, skipImages = false) {
   // Guards against double-registration (e.g. a duplicate call racing the
   // first tick's own DONE detection) — without this, the old interval was
   // silently orphaned/leaked while a second one started, both hitting
   // ask_question for the same replId concurrently.
   cancelBuildPoll(generationId);
+  // Armed by the first strict-DONE reading, only acted on if the VERY NEXT
+  // tick reads strict-DONE again — see isStrictDone below for why a single
+  // reading isn't trusted anymore. Reset on any tick that isn't strict-DONE.
+  let sawDoneOnce = false;
   const tick = async () => {
     if (Date.now() > deadline) {
       cancelBuildPoll(generationId);
@@ -89,10 +103,32 @@ export function startBuildPoll(generationId, replId, deadline = Date.now() + POL
     }
     const answer = (getStructuredContent(result.data)?.response || '').trim().toUpperCase();
     console.log(`[build-poll:${generationId}] ask_question answer: "${answer}"`);
-    if (answer.startsWith('DONE')) {
-      cancelBuildPoll(generationId);
-      await completeBuildAndContinue(generationId, replId);
+    // Strict match only — a bare "DONE" (optional trailing period), nothing
+    // else. Confirmed as a real false positive in production: the old
+    // answer.startsWith('DONE') check let a hedged/blocked reply like
+    // "Done, but waiting on your permission to continue" through, since it
+    // begins with the word "DONE" while actually describing a build that's
+    // still stuck (e.g. on a Replit permission prompt). The question's own
+    // "Answer only DONE or IN PROGRESS" instruction asks for exactly a bare
+    // token — any extra text is itself a signal of a non-terminal state.
+    const isStrictDone = /^DONE\.?$/.test(answer);
+    if (!isStrictDone) {
+      if (sawDoneOnce) {
+        console.log(`[build-poll:${generationId}] DONE confirmation lost — reply was not a strict DONE, resetting`);
+      }
+      sawDoneOnce = false;
+      return;
     }
+    if (!sawDoneOnce) {
+      // First strict DONE — arm, but don't act on a single reading. Only a
+      // second consecutive strict-DONE tick (next interval) is trusted.
+      sawDoneOnce = true;
+      console.log(`[build-poll:${generationId}] DONE seen — awaiting a second consecutive confirmation before completing`);
+      return;
+    }
+    console.log(`[build-poll:${generationId}] DONE confirmed on second consecutive reading — completing`);
+    cancelBuildPoll(generationId);
+    await completeBuildAndContinue(generationId, replId, skipImages);
   };
   const intervalId = setInterval(() => {
     tick().catch((err) => console.error(`Build poll error for generation ${generationId}:`, err));
@@ -115,7 +151,7 @@ export function cancelBuildPoll(generationId) {
 export async function resumeInterruptedPolls() {
   const { data, error } = await supabase
     .from('lpb_generations')
-    .select('id, updated_at, bridge_response')
+    .select('id, updated_at, bridge_response, mode')
     .eq('stage', 'replit_building')
     .eq('stage_status', 'running');
   if (error) {
@@ -129,7 +165,10 @@ export async function resumeInterruptedPolls() {
       await setStage(row.id, 'replit_building', 'failed', 'poll lost on restart');
       continue;
     }
-    startBuildPoll(row.id, replId, deadline);
+    // Reads the persisted `mode` column (added alongside this fix) rather
+    // than any inferred heuristic, so a restart correctly resumes an
+    // update-mode generation without re-triggering image regeneration.
+    startBuildPoll(row.id, replId, deadline, row.mode === 'update');
     console.log(`Resumed build poll for generation ${row.id}`);
   }
 }

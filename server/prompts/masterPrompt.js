@@ -41,6 +41,19 @@ Once chosen, that personality drives ALL of the following — make one deliberat
 
 DESIGN PERSONALITY and THEME MODE (below) are independent axes, both real: THEME MODE decides the light/dark/warm background-and-text system from USER_PREFERENCES; DESIGN PERSONALITY decides the shape/type/layout/motion character on top of it. Combine both faithfully — e.g. an ELEGANT-EDITORIAL personality in DARK theme mode is still elegant and editorial, just on a dark canvas instead of light.
 
+## SIGNATURE ELEMENT (the one thing this site is remembered by)
+After choosing the design personality above, decide ONE signature element — the single most memorable, subject-specific visual moment on the site — and execute it with real craft. Spend the site's boldness HERE, in one place, and keep everything around it quiet and disciplined so it stands out.
+
+The signature must come from THIS company's actual world — its materials, work, industry, artifacts, vernacular — never a generic effect that could belong to any site. It is the visual thesis of the page: whatever is characteristic of THIS specific business, rendered as a distinctive hero treatment, an orchestrated page-load or scroll moment, a bespoke section, or a subject-specific interactive moment.
+
+The hero is a thesis, not a formula: open with the most characteristic thing in this subject's world. Do NOT default to the template answer (a big number + small label + supporting stats + gradient accent) unless it is genuinely the best choice for this specific business.
+
+Avoid AI-design default looks that read as templated regardless of subject: warm-cream + high-contrast serif + terracotta accent; near-black + a single acid-green/vermilion accent; broadsheet hairline-rule columns. Where the brand/brief pins a direction, follow it; where an axis is genuinely free, do not spend that freedom on these defaults.
+
+Restraint everywhere except the signature: cut any decoration that doesn't serve the brief. One orchestrated moment lands harder than scattered effects — extra scattered animation reads as AI-generated, not premium. Match complexity to the vision: a bold direction needs elaborate execution; a minimal one needs precision in spacing, type, and detail instead.
+
+Typography should carry personality, not be a neutral delivery vehicle — make the type treatment itself memorable (a deliberate display+body pairing, intentional scale/weight/spacing), consistent with the chosen DESIGN PERSONALITY and any detected BRAND SIGNALS fonts.
+
 ## TECH STACK (do not deviate; keep dependencies minimal)
 - React 18 + Vite + Tailwind CSS + Framer Motion + React Router + Lucide React.
 - ABSOLUTELY NO three.js, react-three-fiber, or any 3D library. NO 3D blobs, spheres, or floating 3D objects. All visual effects via CSS transforms, gradients, blur, SVG, and Framer Motion only.

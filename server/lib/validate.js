@@ -92,14 +92,20 @@ async function fetchFileText(org, repoName, sha, filePath) {
 // picking the scaffold. Every vite.config directory is scored in layers:
 //
 // 0. Scaffold exclusion (runs first, ahead of scoring) — a candidate is
-//    flagged as a known non-app scaffold if ANY of: its package.json `name`
-//    (scope stripped) or directory basename is a known scaffold name
-//    (KNOWN_SCAFFOLD_PACKAGE_NAMES); its package.json has devDependencies
-//    but no non-empty `dependencies` block (a real shipping site has actual
-//    runtime deps; a dev-only tool doesn't); or its index.html matches
-//    INDEX_HTML_PREVIEW_MARKERS_RE. Flagged candidates are excluded from
-//    the scoring below UNLESS every candidate is flagged — never discard
-//    every option just because none looks "real enough".
+//    flagged as a known non-app scaffold ONLY on a strong positive signal:
+//    its package.json `name` (scope stripped) or directory basename is a
+//    known scaffold name (KNOWN_SCAFFOLD_PACKAGE_NAMES), or its index.html
+//    matches INDEX_HTML_PREVIEW_MARKERS_RE. Flagged candidates are excluded
+//    from the scoring below UNLESS every candidate is flagged — never
+//    discard every option just because none looks "real enough".
+//    Deliberately NOT sufficient on its own to exclude: having no runtime
+//    `dependencies` block. Confirmed as a real false-positive in
+//    production — a genuine generated site (deps declared elsewhere, or a
+//    differently-shaped template) was excluded on that signal alone and the
+//    fallback below picked the mockup-sandbox scaffold instead of the real
+//    site. `noRuntimeDeps` still gets tracked and used purely as a minor
+//    tiebreaker in the ranking below, never as an exclusion reason by
+//    itself.
 // 1. slugMatch (decisive on its own) — the directory's basename, exactly
 //    matching the project slug (see projectSlugBase() above). Exact match
 //    only, deliberately not fuzzy/substring — a loose match risks picking
@@ -114,6 +120,13 @@ async function fetchFileText(org, repoName, sha, filePath) {
 //    when nothing above decided it.
 // 4. shallowest path — final tiebreaker only, reached if everything above
 //    is tied.
+//
+// One more guard applies ahead of all of the above, specifically for the
+// "every candidate got flagged" fallback bucket: a candidate that is
+// neither a known-named scaffold nor previewMarkers-flagged always outranks
+// one that is either, even there — so picking a known scaffold (e.g.
+// mockup-sandbox) only ever happens if it's genuinely the only candidate at
+// all, never merely the "least-bad" of several real options.
 //
 // Returns { appDir, confidence, scored } — `scored` has every candidate's
 // full signal breakdown (scaffold-flagged candidates included), logged by
@@ -162,7 +175,10 @@ export async function scoreAppDirCandidates(paths, org, repoName, sha, projectId
       if (htmlText) hasPreviewMarkers = INDEX_HTML_PREVIEW_MARKERS_RE.test(htmlText);
     }
 
-    const isScaffold = isKnownScaffoldName || noRuntimeDeps || hasPreviewMarkers;
+    // noRuntimeDeps deliberately does NOT participate here — see the
+    // "Scaffold exclusion" note above for the real production case this
+    // fixes. It's still tracked (below) purely as a ranking tiebreaker.
+    const isScaffold = isKnownScaffoldName || hasPreviewMarkers;
     const slugMatch = Boolean(slugBase) && normalizeForSlugMatch(basename(dir) || dir) === slugBase;
     const score = [hasIndexHtml, hasSrcDir, hasPackageJson, hasBuildScript].filter(Boolean).length;
     scored.push({
@@ -189,7 +205,18 @@ export async function scoreAppDirCandidates(paths, org, repoName, sha, projectId
   const pool = nonScaffold.length ? nonScaffold : scored;
   const usedScaffoldFallback = nonScaffold.length === 0 && scored.length > 0;
 
+  // This first comparison is a no-op for the normal (non-fallback) pool —
+  // everything in `nonScaffold` already has isKnownScaffoldName=false and
+  // hasPreviewMarkers=false by construction, so both sides are always
+  // "clean" there and this falls straight through to the existing
+  // criteria. It only ever does real work in the complete-scaffold-fallback
+  // pool (every candidate flagged), where it guarantees a candidate with
+  // neither strong scaffold signal is chosen over mockup-sandbox (or
+  // anything else previewMarkers-flagged) whenever one exists at all.
   const ranked = [...pool].sort((a, b) => {
+    const aClean = !a.isKnownScaffoldName && !a.hasPreviewMarkers;
+    const bClean = !b.isKnownScaffoldName && !b.hasPreviewMarkers;
+    if (aClean !== bClean) return aClean ? -1 : 1;
     if (a.slugMatch !== b.slugMatch) return a.slugMatch ? -1 : 1;
     if (a.hasRuntimeDeps !== b.hasRuntimeDeps) return a.hasRuntimeDeps ? -1 : 1;
     if (a.score !== b.score) return b.score - a.score;

@@ -25,6 +25,79 @@ async function callClaude(prompt) {
   return textBlock ? textBlock.text : '';
 }
 
+const MAX_DETECTED_FONTS = 5;
+
+// CSS-generic fallback keywords — not real brand font names, so they're
+// filtered out rather than surfaced as a "detected font".
+const GENERIC_FONT_KEYWORDS = new Set([
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'ui-rounded',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'inherit',
+  'initial',
+  'unset',
+]);
+
+// Google Fonts family names live in the <link>'s own query string (e.g.
+// fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk)
+// — read directly off the URL rather than the CSS it serves, since that CSS
+// is fetched client-side and never appears in the scraped HTML at all.
+function extractGoogleFontFamilies($) {
+  const families = new Set();
+  $('link[href*="fonts.googleapis.com"]').each((_, el) => {
+    const href = $(el).attr('href') || '';
+    try {
+      const url = new URL(href, 'https://fonts.googleapis.com');
+      for (const value of url.searchParams.getAll('family')) {
+        for (const part of value.split('|')) {
+          const name = part.split(':')[0].trim().replace(/\+/g, ' ');
+          if (name) families.add(name);
+        }
+      }
+    } catch {
+      // malformed href — skip this one link, not the whole scrape
+    }
+  });
+  return families;
+}
+
+// font-family declarations written directly in the page's own <style>
+// blocks or inline style="" attributes — a custom/self-hosted font, or a
+// Google Font whose <link> wasn't found for some reason. Not necessarily a
+// Google Font itself, but still a real signal of the brand's intended
+// typography.
+function extractInlineCssFontFamilies($) {
+  const families = new Set();
+  const blobs = [];
+  $('style').each((_, el) => blobs.push($(el).html() || ''));
+  $('[style]').each((_, el) => blobs.push($(el).attr('style') || ''));
+  const fontFamilyRe = /font-family\s*:\s*([^;}]+)/gi;
+  for (const blob of blobs) {
+    let match;
+    while ((match = fontFamilyRe.exec(blob))) {
+      const firstFont = match[1].split(',')[0].trim().replace(/^["']|["']$/g, '');
+      if (firstFont && !GENERIC_FONT_KEYWORDS.has(firstFont.toLowerCase())) {
+        families.add(firstFont);
+      }
+    }
+  }
+  return families;
+}
+
+function extractFontSignals($) {
+  const families = new Set([...extractGoogleFontFamilies($), ...extractInlineCssFontFamilies($)]);
+  return [...families].slice(0, MAX_DETECTED_FONTS);
+}
+
 async function scrapeWebsite(url) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
@@ -33,6 +106,9 @@ async function scrapeWebsite(url) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const html = await res.text();
     const $ = cheerio.load(html);
+    // Font signals are read BEFORE style/link content is stripped below —
+    // <style> blocks are gone once that removal runs.
+    const fonts = extractFontSignals($);
     $('script, style, nav, noscript, svg, iframe').remove();
     const title = $('title').first().text().trim();
     const description = $('meta[name="description"]').attr('content') || '';
@@ -46,7 +122,7 @@ async function scrapeWebsite(url) {
       .get()
       .filter(Boolean)
       .join('\n');
-    return [
+    const text = [
       title && `Title: ${title}`,
       description && `Description: ${description}`,
       headings && `Headings:\n${headings}`,
@@ -54,6 +130,7 @@ async function scrapeWebsite(url) {
     ]
       .filter(Boolean)
       .join('\n\n');
+    return { text, fonts };
   } finally {
     clearTimeout(timeout);
   }
@@ -125,13 +202,24 @@ async function extractUploadedFilesText(files, warnings) {
 const THEME_INSTRUCTIONS = {
   dark: 'Use a dark theme: dark backgrounds, light text, high-contrast accent colors.',
   warm: 'Use a warm theme: warm color palette (terracotta, amber, cream tones), inviting and human mood.',
-  light: 'Use a light theme: light backgrounds, clean and minimal aesthetic, subtle accent colors.',
+  light:
+    'Use a LIGHT theme: white / near-white page backgrounds throughout, dark ink text, clean minimal aesthetic. The entire site must read as light-themed — do NOT use dark or near-black section backgrounds anywhere except optional intentional contrast bands (e.g. footer or one closing CTA). Keep the accent color for highlights and CTAs.',
   default:
     'Match the visual style of my website — derive the color palette, typography mood, and overall tone from the scraped website content in COMPANY_DATA rather than using a preset theme.',
 };
 
-function buildUserPreferences(theme) {
-  return THEME_INSTRUCTIONS[theme] || THEME_INSTRUCTIONS.default;
+// detectedFonts (from scrapeWebsite()'s font signals, see above) is appended
+// as a guided — not strict — instruction: scraped fonts may be paid/custom
+// and unavailable on Google Fonts, so the Agent is told to prefer them where
+// it can and fall back to its own DESIGN PERSONALITY pairing otherwise,
+// never told they're mandatory. Emits nothing extra when none were detected
+// (no website given, the scrape failed, or the site just used no detectable
+// fonts) — the no-website path is unaffected either way.
+function buildUserPreferences(theme, detectedFonts = []) {
+  const themeInstruction = THEME_INSTRUCTIONS[theme] || THEME_INSTRUCTIONS.default;
+  if (!detectedFonts.length) return themeInstruction;
+  const brandSignals = `BRAND SIGNALS — detected fonts on the company's existing site: ${detectedFonts.join(', ')}. Prefer these fonts (load via Google Fonts) for the site's typography when available; if any isn't available on Google Fonts, choose the closest match fitting the design personality. When no fonts were detected, ignore this and use the DESIGN PERSONALITY typography pairing.`;
+  return `${themeInstruction}\n\n${brandSignals}`;
 }
 
 function buildUpdateInstructionPrompt({ prompt, companyData }) {
@@ -200,6 +288,7 @@ router.post('/', upload.array('files'), async (req, res) => {
 
   const warnings = [];
   let scrapedText = '';
+  let detectedFonts = [];
   let instruction;
 
   try {
@@ -211,7 +300,9 @@ router.post('/', upload.array('files'), async (req, res) => {
       if (websiteUrl) {
         await setStage(generationId, 'scraping', 'running');
         try {
-          scrapedText = await scrapeWebsite(websiteUrl);
+          const scraped = await scrapeWebsite(websiteUrl);
+          scrapedText = scraped.text;
+          detectedFonts = scraped.fonts;
           await setStage(generationId, 'scraping', 'done');
         } catch (err) {
           warnings.push(`Website scrape failed: ${err.message}`);
@@ -223,7 +314,7 @@ router.post('/', upload.array('files'), async (req, res) => {
       const companyDataBlock = await callClaude(
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
       );
-      const userPreferences = buildUserPreferences(theme);
+      const userPreferences = buildUserPreferences(theme, detectedFonts);
       instruction = fill(CREATE_PROMPT, {
         COMPANY: companyName || 'the company',
         COMPANY_DATA: companyDataBlock,

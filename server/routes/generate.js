@@ -297,6 +297,11 @@ router.post('/', upload.array('files'), async (req, res) => {
   let scrapedText = '';
   let detectedFonts = [];
   let instruction;
+  // Computed once, below, before the prompt is filled — never recomputed
+  // later — so the slug baked into the generated site's own lead-capture
+  // forms (CREATE_PROMPT's {{PROJECT_ID}}) is guaranteed to match the row
+  // actually inserted into lpb_projects afterward. New-project mode only.
+  let newProjectId = null;
 
   try {
     if (mode === 'update') {
@@ -322,10 +327,17 @@ router.post('/', upload.array('files'), async (req, res) => {
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
       );
       const userPreferences = buildUserPreferences(theme, detectedFonts);
+      // Computed here, BEFORE the fill() call, specifically so {{PROJECT_ID}}
+      // resolves to the real slug in the instruction sent to Replit — the
+      // exact same value is reused verbatim for the lpb_projects insert below
+      // (never recomputed), so the slug the site's own forms POST as
+      // `projectId` can never diverge from lpb_projects.id.
+      newProjectId = await makeProjectId(companyName);
       instruction = fill(CREATE_PROMPT, {
         COMPANY: companyName || 'the company',
         COMPANY_DATA: companyDataBlock,
         USER_PREFERENCES: userPreferences,
+        PROJECT_ID: newProjectId,
       });
       await setStage(generationId, 'prompt_compilation', 'done');
     }
@@ -353,7 +365,10 @@ router.post('/', upload.array('files'), async (req, res) => {
   // from the bridge result so replId/replUrl still reach the UI.
   let project = existingProject;
   if (mode !== 'update' && bridgeResult.ok) {
-    const id = await makeProjectId(companyName);
+    // Reuses the exact slug already computed (and baked into the site's own
+    // forms via {{PROJECT_ID}}) before the bridge call above — never
+    // recomputed here, so the two can never diverge.
+    const id = newProjectId;
     const { data, error } = await supabase
       .from('lpb_projects')
       .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id })

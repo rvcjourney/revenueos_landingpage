@@ -368,32 +368,69 @@ async function injectPostIntoPostsArray({ org, repoName, ref, blogStructure, ent
   return listingText.slice(0, arrayStartIdx) + rebuiltArrayText + listingText.slice(arrayEndIdx);
 }
 
-// Anchored to the last existing `import X from './pages/...'` line — inserts
-// right after it, matching the task's exact placement instruction. Idempotent:
-// if this exact import already exists (re-publishing the same entry), the
-// file is returned unchanged rather than duplicating the line. Exported for
-// the (temporary) Insights-hub demo endpoint in pseoRoutes.js — same
-// route-file-editing need, reused rather than duplicated.
+// Anchored to the last existing page import — inserts right after it.
+// Convention-agnostic on purpose: confirmed directly that different real
+// sites use different import prefixes for the exact same "./pages/" folder —
+// motm-demo2 (built under the older prompt) uses relative `./pages/Foo`,
+// motsb2b (built under the design-freedom prompt) uses the alias `@/pages/Foo`
+// throughout, and neither CREATE_PROMPT version has ever prescribed either
+// convention. A hardcoded './pages/' anchor threw outright against the
+// second site (zero matches), turning a working publish into a hard
+// failure. [ \t]* (not \s*) in both regexes below is deliberate — \s matches
+// newlines too, which would let a match greedily swallow a trailing blank
+// line, pushing the insertion point past it unpredictably depending on the
+// file's own formatting; restricting to same-line whitespace keeps the
+// insertion point exactly at the end of the anchor line, every time.
+// Idempotent: if this exact import (prefix included) already exists
+// (re-publishing the same entry), the file is returned unchanged rather than
+// duplicating the line. Exported for the (temporary) Insights-hub demo
+// endpoint in pseoRoutes.js — same route-file-editing need, reused rather
+// than duplicated.
 export function insertPageImport(appTsxText, componentName) {
-  const importLine = `import ${componentName} from './pages/${componentName}';`;
+  // Group 1: the quote character, re-used via \1 so the closing quote must
+  // match (never matching a line that opens with ' and closes with "').
+  // Group 2: the exact prefix up to and including "pages/" — './pages/',
+  // '@/pages/', '../../shared/pages/', whatever the site actually uses —
+  // captured so the new line can reuse it verbatim instead of guessing.
+  const pagesImportRe = /^import .+ from (['"])((?:[^'"]*?\/)?pages\/)[^'"]+\1;?[ \t]*$/gm;
+  let lastPagesMatch = null;
+  let match;
+  while ((match = pagesImportRe.exec(appTsxText))) {
+    lastPagesMatch = match;
+  }
+
+  let importPrefix;
+  let anchorEnd;
+  if (lastPagesMatch) {
+    importPrefix = lastPagesMatch[2];
+    anchorEnd = lastPagesMatch.index + lastPagesMatch[0].length;
+  } else {
+    // Safety net: no "pages/" import found in ANY convention (an unusual
+    // site, or one with no other page imports yet) — rather than hard-fail
+    // the whole publish, anchor after the LAST import statement in the file
+    // at all, and default to the relative './pages/' convention for the new
+    // line's own prefix since there's no existing pages/-folder import to
+    // mirror. Landing after every other import instead of neatly grouped
+    // among the other page imports is a cosmetic ordering difference, not a
+    // functional one — a successful, slightly less tidy publish beats a
+    // hard throw.
+    importPrefix = './pages/';
+    const anyImportRe = /^import .+ from ['"][^'"]+['"];?[ \t]*$/gm;
+    let lastAnyMatch = null;
+    let anyMatch;
+    while ((anyMatch = anyImportRe.exec(appTsxText))) {
+      lastAnyMatch = anyMatch;
+    }
+    if (!lastAnyMatch) {
+      throw new Error('could not find any import statement in App.tsx to anchor the new import after');
+    }
+    anchorEnd = lastAnyMatch.index + lastAnyMatch[0].length;
+  }
+
+  const importLine = `import ${componentName} from '${importPrefix}${componentName}';`;
   if (appTsxText.includes(importLine)) return appTsxText;
 
-  // [ \t]* (not \s*) deliberately — \s matches newlines too, which would let
-  // this greedily swallow a trailing blank line into the "match", pushing
-  // the insertion point past it unpredictably depending on the file's own
-  // formatting. Restricting to same-line whitespace keeps the insertion
-  // point exactly at the end of the import line, every time.
-  const importRe = /^import .+ from ['"]\.\/pages\/[^'"]+['"];?[ \t]*$/gm;
-  let lastMatch = null;
-  let match;
-  while ((match = importRe.exec(appTsxText))) {
-    lastMatch = match;
-  }
-  if (!lastMatch) {
-    throw new Error("could not find an existing \"import X from './pages/...'\" line in App.tsx to anchor the new import after");
-  }
-  const insertAt = lastMatch.index + lastMatch[0].length;
-  return `${appTsxText.slice(0, insertAt)}\n${importLine}${appTsxText.slice(insertAt)}`;
+  return `${appTsxText.slice(0, anchorEnd)}\n${importLine}${appTsxText.slice(anchorEnd)}`;
 }
 
 // Inserted immediately before the <Route component={NotFound} /> catch-all

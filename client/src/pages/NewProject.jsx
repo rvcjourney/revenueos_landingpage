@@ -12,6 +12,7 @@ const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
 export default function NewProject() {
   const navigate = useNavigate();
   const [companyName, setCompanyName] = useState('');
+  const [leadEmail, setLeadEmail] = useState('');
   const [prompt, setPrompt] = useState('');
   const [companyData, setCompanyData] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
@@ -36,7 +37,7 @@ export default function NewProject() {
     setLoading(true);
     setError('');
     try {
-      const data = await generate({ mode: 'new', prompt, companyData, companyName, websiteUrl, theme, files });
+      const data = await generate({ mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, theme, files });
       if (data.project?.id) {
         navigate(`/projects/${data.project.id}`);
       } else {
@@ -72,6 +73,15 @@ export default function NewProject() {
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
                 placeholder="Acme Corp"
+              />
+              <Field
+                type="email"
+                label="Email to receive leads"
+                required
+                value={leadEmail}
+                onChange={(e) => setLeadEmail(e.target.value)}
+                placeholder="you@company.com"
+                helperText="Every contact form and CTA on the generated site (Book Consultation, Contact Us, etc.) sends enquiries to this address."
               />
               <Field
                 as="textarea"

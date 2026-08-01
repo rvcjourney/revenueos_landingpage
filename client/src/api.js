@@ -27,11 +27,13 @@ export async function fetchMe() {
 }
 
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
+// leadEmail? (new-project mode only, required — where the generated site's
+// contact-form/CTA leads get emailed, saved to lpb_projects.lead_email),
 // websiteUrl?, theme?, projectId?, files? }. No media links — images are
 // fully automated via Gemini now. `files` (optional, new-project mode only)
 // is an array of File objects (PDF/DOCX/TXT) whose extracted text gets
 // folded into COMPANY_DATA server-side (see generate.js).
-export async function generate({ mode, prompt, companyData, companyName, websiteUrl, theme, projectId, files }) {
+export async function generate({ mode, prompt, companyData, companyName, leadEmail, websiteUrl, theme, projectId, files }) {
   const formData = new FormData();
   formData.append('prompt', prompt);
   formData.append('companyData', companyData || '');
@@ -40,6 +42,7 @@ export async function generate({ mode, prompt, companyData, companyName, website
     formData.append('projectId', projectId);
   } else {
     formData.append('companyName', companyName || '');
+    formData.append('leadEmail', leadEmail || '');
     formData.append('websiteUrl', websiteUrl || '');
     formData.append('theme', theme || 'default');
     (files || []).forEach((file) => formData.append('files', file));

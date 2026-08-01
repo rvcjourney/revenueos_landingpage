@@ -233,11 +233,17 @@ ${companyData || 'None provided'}`;
 }
 
 router.post('/', upload.array('files'), async (req, res) => {
-  const { prompt, companyData, mode, projectId, companyName, websiteUrl, theme } = req.body;
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {
     return res.status(400).json({ error: 'projectId is required for update mode' });
+  }
+  // Required only for new projects — update mode reuses the existing
+  // project's already-stored lead_email, nothing to collect again. Never
+  // trust the frontend's <input required> alone; re-validated here.
+  if (mode !== 'update' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(leadEmail || '')) {
+    return res.status(400).json({ error: 'A valid leadEmail is required' });
   }
 
   let existingProject = null;
@@ -350,13 +356,13 @@ router.post('/', upload.array('files'), async (req, res) => {
     const id = await makeProjectId(companyName);
     const { data, error } = await supabase
       .from('lpb_projects')
-      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', user_id: req.user.id })
+      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id })
       .select()
       .single();
     if (error) {
       console.error('Supabase insert into lpb_projects failed:', error);
       supabaseErrors.push(`lpb_projects insert: ${error.message}`);
-      project = { id, repl_id: replId, company_name: companyName || 'Untitled', user_id: req.user.id };
+      project = { id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id };
     } else {
       project = data;
     }

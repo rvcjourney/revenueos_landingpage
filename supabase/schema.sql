@@ -188,3 +188,8 @@ create index if not exists lpb_custom_domains_user_id_idx on lpb_custom_domains(
 -- "theme IS NULL means update" heuristic that was the only signal before —
 -- 'create' or 'update', set once at row-insert time in generate.js.
 alter table lpb_generations add column if not exists mode text;
+
+-- Where that project's generated site's contact-form leads get emailed —
+-- explicit, guaranteed field (not incidental to whatever free text ended up
+-- in company_data/COMPANY_DATA).
+alter table lpb_projects add column if not exists lead_email text;

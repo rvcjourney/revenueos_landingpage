@@ -29,11 +29,14 @@ export async function fetchMe() {
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
 // leadEmail? (new-project mode only, required — where the generated site's
 // contact-form/CTA leads get emailed, saved to lpb_projects.lead_email),
-// websiteUrl?, theme?, projectId?, files? }. No media links — images are
-// fully automated via Gemini now. `files` (optional, new-project mode only)
-// is an array of File objects (PDF/DOCX/TXT) whose extracted text gets
-// folded into COMPANY_DATA server-side (see generate.js).
-export async function generate({ mode, prompt, companyData, companyName, leadEmail, websiteUrl, theme, projectId, files }) {
+// websiteUrl?, theme?, projectId?, files?, logo? }. No media links — images
+// are fully automated via Gemini now. `files` (optional, new-project mode
+// only) is an array of File objects (PDF/DOCX/TXT) whose extracted text gets
+// folded into COMPANY_DATA server-side (see generate.js). `logo` (optional,
+// new-project mode only) is a single File object (PNG/SVG) uploaded to
+// Storage and saved as lpb_projects.logo_url — no logo is a valid, common
+// case (falls back to a text wordmark).
+export async function generate({ mode, prompt, companyData, companyName, leadEmail, websiteUrl, theme, projectId, files, logo }) {
   const formData = new FormData();
   formData.append('prompt', prompt);
   formData.append('companyData', companyData || '');
@@ -46,6 +49,7 @@ export async function generate({ mode, prompt, companyData, companyName, leadEma
     formData.append('websiteUrl', websiteUrl || '');
     formData.append('theme', theme || 'default');
     (files || []).forEach((file) => formData.append('files', file));
+    if (logo) formData.append('logo', logo);
   }
 
   const res = await fetch('/api/generate', { method: 'POST', body: formData, headers: await authHeaders() });

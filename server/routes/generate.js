@@ -12,7 +12,12 @@ import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 import { createRouter } from '../lib/asyncHandler.js';
 
 const router = createRouter();
+// Two distinct file fields in one multipart request — 'files' (company
+// documents, any count) and 'logo' (at most one). This changes req.files
+// from a flat array to { files: [...], logo: [...] }, both optional/
+// possibly-empty; every reader below reflects that shape.
 const upload = multer({ storage: multer.memoryStorage() });
+const uploadFields = upload.fields([{ name: 'files' }, { name: 'logo', maxCount: 1 }]);
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 async function callClaude(prompt) {
@@ -199,6 +204,43 @@ async function extractUploadedFilesText(files, warnings) {
   return blocks.join('\n\n');
 }
 
+// PNG/SVG only — never trusts the frontend's <input accept> alone. Keyed by
+// the actual uploaded mimetype (not the original filename's extension,
+// which could be spoofed) so the derived storage path always gets a real,
+// matching extension.
+const ALLOWED_LOGO_MIME_TYPES = { 'image/png': 'png', 'image/svg+xml': 'svg' };
+
+// Uploads an optional logo to the same public Storage bucket the Gemini
+// image pipeline already uses (lpb-images, see CLAUDE.md §7/§9), under a
+// logos/ prefix so it never collides with a generation's own per-id image
+// paths — reusing the existing bucket instead of provisioning a new one.
+// upsert: true makes this idempotent for a project id that somehow already
+// has a logo (shouldn't happen today, since a project id is only ever
+// created once, but costs nothing to keep safe). Never throws — an invalid
+// file type or a Storage failure is recorded in `warnings` and the caller
+// falls back to logo_url: null (the site falls back to a text wordmark),
+// same "one failure never fails the whole request" convention as
+// extractUploadedFilesText/scrapeWebsite above.
+async function uploadLogo(file, projectId, warnings) {
+  if (!file) return null;
+  const ext = ALLOWED_LOGO_MIME_TYPES[file.mimetype];
+  if (!ext) {
+    warnings.push(`Logo upload skipped: unsupported file type "${file.mimetype}" — only PNG or SVG is accepted.`);
+    return null;
+  }
+  const storagePath = `logos/${projectId}.${ext}`;
+  const { error } = await supabase.storage
+    .from('lpb-images')
+    .upload(storagePath, file.buffer, { contentType: file.mimetype, upsert: true });
+  if (error) {
+    console.error('Supabase Storage logo upload failed:', error);
+    warnings.push(`Logo upload failed: ${error.message}`);
+    return null;
+  }
+  const { data } = supabase.storage.from('lpb-images').getPublicUrl(storagePath);
+  return data.publicUrl;
+}
+
 const THEME_INSTRUCTIONS = {
   dark: 'Use a dark theme: dark backgrounds, light text, high-contrast accent colors.',
   warm: 'Use a warm theme: warm color palette (terracotta, amber, cream tones), inviting and human mood.',
@@ -232,7 +274,7 @@ Company data:
 ${companyData || 'None provided'}`;
 }
 
-router.post('/', upload.array('files'), async (req, res) => {
+router.post('/', uploadFields, async (req, res) => {
   const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
@@ -321,7 +363,7 @@ router.post('/', upload.array('files'), async (req, res) => {
           await setStage(generationId, 'scraping', 'failed', err.message);
         }
       }
-      const uploadedFilesText = await extractUploadedFilesText(req.files, warnings);
+      const uploadedFilesText = await extractUploadedFilesText(req.files?.files, warnings);
       await setStage(generationId, 'prompt_compilation', 'running');
       const companyDataBlock = await callClaude(
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
@@ -369,15 +411,21 @@ router.post('/', upload.array('files'), async (req, res) => {
     // forms via {{PROJECT_ID}}) before the bridge call above — never
     // recomputed here, so the two can never diverge.
     const id = newProjectId;
+    // Optional — no logo is a completely valid, unremarkable case (the site
+    // falls back to a text wordmark); uploadLogo() returns null for that
+    // case, for an unsupported file type, or for a Storage failure, never
+    // throwing, so this can't fail the project insert below.
+    const logoFile = req.files?.logo?.[0];
+    const logoUrl = await uploadLogo(logoFile, id, warnings);
     const { data, error } = await supabase
       .from('lpb_projects')
-      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id })
+      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id })
       .select()
       .single();
     if (error) {
       console.error('Supabase insert into lpb_projects failed:', error);
       supabaseErrors.push(`lpb_projects insert: ${error.message}`);
-      project = { id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id };
+      project = { id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
     } else {
       project = data;
     }

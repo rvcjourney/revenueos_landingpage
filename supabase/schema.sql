@@ -193,3 +193,9 @@ alter table lpb_generations add column if not exists mode text;
 -- explicit, guaranteed field (not incidental to whatever free text ended up
 -- in company_data/COMPANY_DATA).
 alter table lpb_projects add column if not exists lead_email text;
+
+-- Public URL of an optional uploaded logo (PNG/SVG), stored in the existing
+-- lpb-images Storage bucket under a logos/ prefix (server/routes/generate.js)
+-- — null when no logo was uploaded, which is a completely valid case (the
+-- generated site falls back to a text wordmark).
+alter table lpb_projects add column if not exists logo_url text;

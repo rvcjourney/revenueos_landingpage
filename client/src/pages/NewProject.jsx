@@ -18,6 +18,8 @@ export default function NewProject() {
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [theme, setTheme] = useState('default');
   const [files, setFiles] = useState([]);
+  const [logoFile, setLogoFile] = useState(null);
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -32,12 +34,34 @@ export default function NewProject() {
     setFiles((prev) => prev.filter((_, i) => i !== index));
   }
 
+  // Optional — no logo is a completely valid choice (the generated site
+  // falls back to a text wordmark), so there's no required/validation state
+  // for this field at all, just select/preview/remove.
+  function handleLogoChange(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoFile(file);
+    setLogoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+  }
+
+  function removeLogo() {
+    setLogoFile(null);
+    setLogoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return '';
+    });
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      const data = await generate({ mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, theme, files });
+      const data = await generate({ mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, theme, files, logo: logoFile });
       if (data.project?.id) {
         navigate(`/projects/${data.project.id}`);
       } else {
@@ -151,6 +175,42 @@ export default function NewProject() {
                       </li>
                     ))}
                   </ul>
+                )}
+              </div>
+              <div>
+                <span className="block text-sm font-medium text-slate-700 mb-1.5">Company logo</span>
+                <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 py-6 px-4 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors">
+                  <Upload className="w-4 h-4 text-slate-400" />
+                  <span className="text-sm text-slate-500">Click to upload a logo (PNG or SVG)</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/svg+xml"
+                    onChange={handleLogoChange}
+                    className="hidden"
+                  />
+                </label>
+                <span className="block text-xs text-slate-400 mt-1.5">
+                  Please upload a high-quality logo image (PNG or SVG). It will be scaled to fit the site's header automatically.
+                </span>
+                {logoFile && (
+                  <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={logoPreviewUrl}
+                        alt="Logo preview"
+                        className="w-10 h-10 object-contain rounded bg-white border border-slate-200 shrink-0"
+                      />
+                      <span className="text-sm text-slate-600 truncate">{logoFile.name}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={removeLogo}
+                      className="text-slate-400 hover:text-red-600 shrink-0"
+                      aria-label="Remove logo"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
               </div>
             </section>

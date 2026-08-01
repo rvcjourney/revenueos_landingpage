@@ -53,8 +53,11 @@ function emptyProfile(errors) {
     stylingApproach: null,
     themeTokens: null,
     headerComponentPath: null,
+    headerExport: { style: 'unknown', name: null },
     footerComponentPath: null,
+    footerExport: { style: 'unknown', name: null },
     layoutComponentPath: null,
+    layoutExport: { style: 'unknown', name: null },
     routingFile: null,
     existingPages: [],
     componentConventions: null,
@@ -136,6 +139,35 @@ function findShallowest(relPaths, predicate) {
 
 function findComponentPath(relPaths, nameRe) {
   return findShallowest(relPaths, (p) => /\.(jsx|tsx|js|ts)$/.test(p) && nameRe.test(basenameNoExt(p)));
+}
+
+// Detects how a component file exports its main component — renderPage.js
+// previously just assumed every site's Navbar/Footer/Layout was a default
+// export, which is false on a real site (motsb2b): its Navbar.tsx/Footer.tsx
+// use `export function Navbar() {...}`/`export function Footer() {...}`,
+// named exports only, no default at all. Checked in this order: a genuine
+// `export default` wins first — matches the assumption already proven
+// correct elsewhere (e.g. motm-demo2's `export default function Layout(...)`),
+// the safest/most-tested path, so this never second-guesses a site where the
+// original assumption already worked. Only if no default export exists does
+// this look for a named export — `export function <Name>`/`export const
+// <Name>`/`export class <Name>`, requiring the captured identifier to start
+// with an uppercase letter (the universal React-component naming
+// convention) so this doesn't false-positive on an unrelated named export
+// in the same file (a hook, a constant, a type). The captured name is
+// whatever the file actually exports — deliberately not required to match
+// the file's own basename, so a component named e.g. `SiteHeader` inside
+// `Header.tsx` is still detected correctly. Anything else (no export found,
+// or a shape this doesn't recognize — an anonymous arrow assigned later,
+// re-exports, etc.) is 'unknown', which renderPage.js treats the same as
+// 'default' rather than guessing wrong.
+function detectExportShape(fileText) {
+  if (!fileText) return { style: 'unknown', name: null };
+  if (/export\s+default\b/.test(fileText)) return { style: 'default', name: null };
+  const namedRe = /export\s+(?:function|class)\s+([A-Z][A-Za-z0-9_$]*)\b|export\s+const\s+([A-Z][A-Za-z0-9_$]*)\s*[:=]/;
+  const m = namedRe.exec(fileText);
+  if (m) return { style: 'named', name: m[1] || m[2] };
+  return { style: 'unknown', name: null };
 }
 
 // Best-effort brace-matched extraction of the object literal following a
@@ -659,6 +691,22 @@ export async function readSiteProfile(project) {
     errors.push('No Layout component found — a generated page will fall back to raw Navbar/Footer composition');
   }
 
+  // Export shape (default vs. named) for each component actually found —
+  // one extra content fetch per found component, same "fetch content only
+  // for what needs inspecting" cost profile as tailwindConfigPath/
+  // globalCssPath above. See detectExportShape()'s own comment for why this
+  // exists — renderPage.js can no longer assume every site's Navbar/Footer/
+  // Layout is a default export.
+  const headerExport = headerComponentPath
+    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, headerComponentPath)))
+    : { style: 'unknown', name: null };
+  const footerExport = footerComponentPath
+    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, footerComponentPath)))
+    : { style: 'unknown', name: null };
+  const layoutExport = layoutComponentPath
+    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, layoutComponentPath)))
+    : { style: 'unknown', name: null };
+
   const routingFileRel =
     findShallowest(relPaths, (p) => /\.(jsx|tsx|js|ts)$/.test(p) && /^(routes?|router)$/i.test(basenameNoExt(p))) ||
     ['src/App.tsx', 'src/App.jsx'].find((p) => relPaths.includes(p)) ||
@@ -695,8 +743,11 @@ export async function readSiteProfile(project) {
     stylingApproach,
     themeTokens,
     headerComponentPath: headerComponentPath ? toAbsolute(appDir, headerComponentPath) : null,
+    headerExport,
     footerComponentPath: footerComponentPath ? toAbsolute(appDir, footerComponentPath) : null,
+    footerExport,
     layoutComponentPath: layoutComponentPath ? toAbsolute(appDir, layoutComponentPath) : null,
+    layoutExport,
     routingFile,
     existingPages,
     metaHandling,
@@ -707,8 +758,9 @@ export async function readSiteProfile(project) {
 
   console.log(
     `${LOG} profile built — framework=${profile.framework} styling=${profile.stylingApproach} ` +
-      `header=${profile.headerComponentPath || 'none'} footer=${profile.footerComponentPath || 'none'} ` +
-      `layout=${profile.layoutComponentPath || 'none'} ` +
+      `header=${profile.headerComponentPath || 'none'}${profile.headerComponentPath ? ` [${profile.headerExport.style}]` : ''} ` +
+      `footer=${profile.footerComponentPath || 'none'}${profile.footerComponentPath ? ` [${profile.footerExport.style}]` : ''} ` +
+      `layout=${profile.layoutComponentPath || 'none'}${profile.layoutComponentPath ? ` [${profile.layoutExport.style}]` : ''} ` +
       `routingFile=${profile.routingFile || 'none'} pages=${profile.existingPages.length} ` +
       `metaHandling=${profile.metaHandling.approach} blog=${profile.blogStructure.detected ? 'detected' : 'none'} errors=${errors.length}`
   );

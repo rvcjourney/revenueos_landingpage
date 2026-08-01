@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { GITHUB_API, githubHeaders } from '../lib/githubSync.js';
 import { scoreAppDirCandidates } from '../lib/validate.js';
 
@@ -58,6 +59,7 @@ function emptyProfile(errors) {
     footerExport: { style: 'unknown', name: null },
     layoutComponentPath: null,
     layoutExport: { style: 'unknown', name: null },
+    chromeComposition: 'per-page',
     routingFile: null,
     existingPages: [],
     componentConventions: null,
@@ -70,6 +72,7 @@ function emptyProfile(errors) {
     blogStructure: {
       detected: false,
       listingPagePath: null,
+      postsArrayFilePath: null,
       postsArrayName: null,
       postFields: null,
       postTemplatePath: null,
@@ -168,6 +171,97 @@ function detectExportShape(fileText) {
   const m = namedRe.exec(fileText);
   if (m) return { style: 'named', name: m[1] || m[2] };
   return { style: 'unknown', name: null };
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Parses every `import ... from '...'` statement in `fileText` into a list
+// of { localName, exportedName, modulePath } entries — a plain regex scan,
+// not a real parser (same "good enough" discipline as every other extractor
+// in this file). `exportedName` is null for a default import (there's no
+// fixed exported identifier to match against; only the local binding name
+// is known). Shared by the routing-level-chrome detection and the
+// imported-posts-array detection below — both need the same "does this file
+// import X from module M, and what's it called locally" answer.
+function parseImportStatements(fileText) {
+  const entries = [];
+  const namedRe = /import\s*\{([^}]+)\}\s*from\s*(['"])([^'"]+)\2/g;
+  let m;
+  while ((m = namedRe.exec(fileText))) {
+    const modulePath = m[3];
+    for (const raw of m[1].split(',')) {
+      const part = raw.trim();
+      if (!part) continue;
+      const asMatch = part.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+      entries.push({
+        localName: asMatch ? asMatch[2] : part,
+        exportedName: asMatch ? asMatch[1] : part,
+        modulePath,
+      });
+    }
+  }
+  const defaultRe = /import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*from\s*(['"])([^'"]+)\2/g;
+  while ((m = defaultRe.exec(fileText))) {
+    entries.push({ localName: m[1], exportedName: null, modulePath: m[3] });
+  }
+  return entries;
+}
+
+// Resolves an import specifier (a '@/' alias — the universal src/-root alias
+// every generated site's own vite.config/tsconfig sets up — or a relative
+// './'/'../' path) to a real, appDir-relative file path with an extension,
+// tried in the standard order. Returns null for a bare package specifier
+// (nothing local to resolve) or a path that doesn't match any real file in
+// `relPaths`. Not a real module resolver (no index-file fallback, no
+// tsconfig paths beyond the one '@/' convention) — same "good enough, not a
+// real parser" discipline as everything else in this file.
+function resolveImportSpecifier(modulePath, fromRelPath, relPaths) {
+  let baseNoExt;
+  if (modulePath.startsWith('@/')) {
+    baseNoExt = `src/${modulePath.slice(2)}`;
+  } else if (modulePath.startsWith('.')) {
+    baseNoExt = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelPath), modulePath));
+  } else {
+    return null;
+  }
+  for (const ext of ['.ts', '.tsx', '.js', '.jsx']) {
+    const candidate = `${baseNoExt}${ext}`;
+    if (relPaths.includes(candidate)) return candidate;
+  }
+  return null;
+}
+
+// Finds the local name `fileText` imports `targetRelPath` as, if it imports
+// it at all — resolves every import statement's specifier and compares
+// against the target, rather than a fragile string-match on the raw
+// specifier text.
+function findLocalImportNameForFile(fileText, targetRelPath, fromRelPath, relPaths) {
+  for (const entry of parseImportStatements(fileText)) {
+    if (resolveImportSpecifier(entry.modulePath, fromRelPath, relPaths) === targetRelPath) {
+      return entry.localName;
+    }
+  }
+  return null;
+}
+
+// Detects whether the ROUTING FILE ITSELF renders a given chrome component
+// (header or footer) directly — i.e. imports it and renders it as bare JSX
+// (`<Navbar />`) — rather than delegating chrome to a separate <Layout>
+// wrapper or leaving it to each individual page. Confirmed as a real, third
+// pattern on motsb2b: no Layout component exists, but App.tsx itself
+// imports and renders <Navbar />...<Switch>...<Footer /> directly, while
+// every individual page (HomePage, AboutPage, ...) renders none of its own
+// chrome — a pattern renderPage.js previously had no way to distinguish
+// from the (never actually confirmed on any real site) "each page composes
+// its own chrome" fallback, producing a duplicate Navbar/Footer when a PSEO
+// page combined its own composed chrome with the site's routing-level one.
+function detectsChromeInRoutingFile(routerText, targetRelPath, routingFileRel, relPaths) {
+  if (!routerText || !targetRelPath || !routingFileRel) return false;
+  const localName = findLocalImportNameForFile(routerText, targetRelPath, routingFileRel, relPaths);
+  if (!localName) return false;
+  return new RegExp(`<${escapeRegExp(localName)}\\b`).test(routerText);
 }
 
 // Best-effort brace-matched extraction of the object literal following a
@@ -371,7 +465,7 @@ function extractObjectFieldNames(objectText) {
 // examples without matching an unrelated array that just happens to live in
 // the same file (nav items, feature lists, ...). Deliberately NOT a fallback
 // to "the first array literal found" — that would false-positive constantly.
-function detectPostsArray(listingText) {
+function detectInlinePostsArray(listingText) {
   if (!listingText) return { postsArrayName: null, postFields: null };
   // Optional "(?::[^=]+)?" covers a TS type annotation between the name and
   // "=" (e.g. "const posts: Post[] = [").
@@ -392,6 +486,71 @@ function detectPostsArray(listingText) {
 
   const firstObjectText = extractFirstBraceBlockFrom(arrayText, 1); // 1 to skip the array's own leading "["
   return { postsArrayName: chosen[1], postFields: extractObjectFieldNames(firstObjectText) };
+}
+
+// If the listing page instead IMPORTS the array from another file (e.g.
+// `import { posts } from "@/data/posts"`) rather than declaring it inline —
+// confirmed as a real, common pattern on a real site (motsb2b) that
+// detectInlinePostsArray alone can't handle, since the array's own
+// `export const posts = [...]` lives in a completely separate file, not the
+// listing page itself. Only named imports are followed (`import { X } from
+// '...'`) — a default-exported array has no named declaration downstream's
+// injectPostIntoPostsArray() (publishPage.js) could search for or replace
+// by name, so there's nothing useful to resolve there, and the confirmed
+// real case this was built for is a named import regardless. Checked
+// against BOTH the imported symbol's real exported name and its local
+// (possibly aliased) name, so `import { data as posts }` is still
+// recognized even though the actual export is called "data" — but the
+// TARGET FILE is always searched using the real exported name, never the
+// local alias. Resolves the import specifier (the '@/' alias or a relative
+// path) against the site's own file tree, tries the standard extensions,
+// and — only for a genuinely resolved file — fetches it and looks for
+// `export const <exportedName> = [...]` there. Returns the same shape as
+// detectInlinePostsArray, plus the resolved file path, so the caller (and,
+// downstream, the injector) knows WHICH file actually holds the array —
+// never assumed to be the listing page itself.
+async function detectImportedPostsArray({ listingText, listingRelPath, org, repoName, ref, appDir, relPaths }) {
+  for (const entry of parseImportStatements(listingText)) {
+    if (!entry.exportedName) continue; // a default import — nothing named to search for downstream
+    if (!/post|article/i.test(entry.exportedName) && !/post|article/i.test(entry.localName)) continue;
+
+    const targetRelPath = resolveImportSpecifier(entry.modulePath, listingRelPath, relPaths);
+    if (!targetRelPath) continue;
+
+    // targetRelPath is appDir-relative (matching relPaths' own convention) —
+    // must be converted to a repo-absolute path before fetching, same as
+    // every other fetchFileText() call in this file.
+    const targetText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, targetRelPath));
+    if (!targetText) continue;
+
+    const namedRe = new RegExp(`export\\s+const\\s+${escapeRegExp(entry.exportedName)}\\s*(?::[^=]+)?=\\s*\\[`);
+    const m = namedRe.exec(targetText);
+    if (!m) continue;
+
+    const arrayStartIdx = m.index + m[0].length - 1;
+    const arrayText = extractBalancedArrayFrom(targetText, arrayStartIdx);
+    if (!arrayText) continue;
+
+    const firstObjectText = extractFirstBraceBlockFrom(arrayText, 1);
+    return {
+      postsArrayName: entry.exportedName,
+      postFields: extractObjectFieldNames(firstObjectText),
+      postsArrayFilePath: targetRelPath,
+    };
+  }
+  return { postsArrayName: null, postFields: null, postsArrayFilePath: null };
+}
+
+// Orchestrates both — tries the inline declaration first (cheap, no extra
+// fetch, and preserves the exact behavior already proven correct on sites
+// like motm-demo2), only falling back to resolving an IMPORTED array if
+// nothing was found inline.
+async function detectPostsArray({ listingText, listingRelPath, org, repoName, ref, appDir, relPaths }) {
+  const inline = detectInlinePostsArray(listingText);
+  if (inline.postsArrayName) {
+    return { ...inline, postsArrayFilePath: listingRelPath };
+  }
+  return detectImportedPostsArray({ listingText, listingRelPath, org, repoName, ref, appDir, relPaths });
 }
 
 // Scans the routing file's <Route> tags for the listing route (matched to
@@ -450,6 +609,7 @@ async function detectBlogStructure({ org, repoName, ref, appDir, relPaths, route
     return {
       detected: false,
       listingPagePath: null,
+      postsArrayFilePath: null,
       postsArrayName: null,
       postFields: null,
       postTemplatePath: null,
@@ -465,6 +625,7 @@ async function detectBlogStructure({ org, repoName, ref, appDir, relPaths, route
     return {
       detected: false,
       listingPagePath: null,
+      postsArrayFilePath: null,
       postsArrayName: null,
       postFields: null,
       postTemplatePath: null,
@@ -485,14 +646,23 @@ async function detectBlogStructure({ org, repoName, ref, appDir, relPaths, route
       continue;
     }
 
-    const { postsArrayName, postFields } = detectPostsArray(text);
+    const { postsArrayName, postFields, postsArrayFilePath } = await detectPostsArray({
+      listingText: text,
+      listingRelPath: candidateRel,
+      org,
+      repoName,
+      ref,
+      appDir,
+      relPaths,
+    });
     const hasMapOverList = /\.map\s*\(/.test(text);
     if (!postsArrayName && !hasMapOverList) {
       console.log(`${LOG} blog structure — ${candidateRel} has a matching filename but no posts array or .map() found, skipping`);
       continue;
     }
     console.log(
-      `${LOG} blog structure — confirmed listing page ${candidateRel} (postsArrayName=${postsArrayName || 'none'}, fields=${postFields ? postFields.join(',') : 'none'})`
+      `${LOG} blog structure — confirmed listing page ${candidateRel} (postsArrayName=${postsArrayName || 'none'}, ` +
+        `arrayFile=${postsArrayFilePath || 'none'}, fields=${postFields ? postFields.join(',') : 'none'})`
     );
 
     const listingComponentName = basenameNoExt(candidateRel);
@@ -546,6 +716,7 @@ async function detectBlogStructure({ org, repoName, ref, appDir, relPaths, route
     return {
       detected: Boolean(postsArrayName),
       listingPagePath: toAbsolute(appDir, candidateRel),
+      postsArrayFilePath: postsArrayFilePath ? toAbsolute(appDir, postsArrayFilePath) : null,
       postsArrayName,
       postFields,
       postTemplatePath,
@@ -559,6 +730,7 @@ async function detectBlogStructure({ org, repoName, ref, appDir, relPaths, route
   return {
     detected: false,
     listingPagePath: null,
+    postsArrayFilePath: null,
     postsArrayName: null,
     postFields: null,
     postTemplatePath: null,
@@ -725,6 +897,30 @@ export async function readSiteProfile(project) {
     errors.push('No routing file found (looked for routes.*/router.* and src/App.*)');
   }
 
+  // Chrome composition — where Navbar/Footer actually get rendered from,
+  // which renderPage.js needs in order to decide whether a generated page
+  // should render its own Navbar/Footer at all. Three possibilities: a
+  // detected <Layout> wrapper (existing signal, layoutComponentPath); the
+  // routing file itself rendering Navbar/Footer directly around its
+  // <Switch>/<Routes> — confirmed as a real, third pattern on motsb2b (no
+  // Layout component, but App.tsx imports and renders <Navbar
+  // />...<Footer /> itself, and no individual page renders its own); or,
+  // only as a last resort with no real evidence for it on any site checked
+  // so far, 'per-page' — the original assumed fallback, kept only so a
+  // site where neither of the above can be confirmed doesn't lose the
+  // (untested but previously working) behavior it had before this signal
+  // existed.
+  let chromeComposition = 'per-page';
+  if (layoutComponentPath) {
+    chromeComposition = 'layout-wrapper';
+  } else if (headerComponentPath && footerComponentPath && routingFileRel) {
+    const headerInRouting = detectsChromeInRoutingFile(routerText, headerComponentPath, routingFileRel, relPaths);
+    const footerInRouting = detectsChromeInRoutingFile(routerText, footerComponentPath, routingFileRel, relPaths);
+    if (headerInRouting && footerInRouting) {
+      chromeComposition = 'routing-level';
+    }
+  }
+
   const componentsDir = ['src/components', 'src/Components'].find((d) => relPaths.some((p) => p.startsWith(`${d}/`))) || null;
   const componentConventions = {
     language: relPaths.some((p) => /\.(ts|tsx)$/.test(p)) ? 'typescript' : 'javascript',
@@ -748,6 +944,7 @@ export async function readSiteProfile(project) {
     footerExport,
     layoutComponentPath: layoutComponentPath ? toAbsolute(appDir, layoutComponentPath) : null,
     layoutExport,
+    chromeComposition,
     routingFile,
     existingPages,
     metaHandling,
@@ -761,6 +958,7 @@ export async function readSiteProfile(project) {
       `header=${profile.headerComponentPath || 'none'}${profile.headerComponentPath ? ` [${profile.headerExport.style}]` : ''} ` +
       `footer=${profile.footerComponentPath || 'none'}${profile.footerComponentPath ? ` [${profile.footerExport.style}]` : ''} ` +
       `layout=${profile.layoutComponentPath || 'none'}${profile.layoutComponentPath ? ` [${profile.layoutExport.style}]` : ''} ` +
+      `chromeComposition=${profile.chromeComposition} ` +
       `routingFile=${profile.routingFile || 'none'} pages=${profile.existingPages.length} ` +
       `metaHandling=${profile.metaHandling.approach} blog=${profile.blogStructure.detected ? 'detected' : 'none'} errors=${errors.length}`
   );

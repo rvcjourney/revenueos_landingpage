@@ -575,28 +575,38 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
     return `import ${localName} from '${importPath}';`;
   }
 
-  // Layout-first, Navbar/Footer as a fallback: confirmed on a real site
-  // (motm-demo2) that pages don't import Navbar/Footer directly at all —
-  // every page is wrapped in one <Layout> component that provides the
-  // header/footer/chrome itself. If siteProfile ever has no detected
-  // Layout (a future site built differently), this falls back to composing
-  // Navbar/<main>/Footer directly, the original behavior.
+  // Three ways a site can provide chrome (readSite.js's chromeComposition):
+  // 'layout-wrapper' — confirmed on a real site (motm-demo2) that pages
+  // don't import Navbar/Footer directly at all, every page is wrapped in
+  // one <Layout> component that provides the header/footer itself.
+  // 'routing-level' — confirmed on a real site (motsb2b) that the ROUTING
+  // FILE ITSELF renders <Navbar />...<Switch>...<Footer /> once, around
+  // every route, and no individual page (including a generated PSEO one)
+  // may render its own — doing so produces a duplicate Navbar/Footer,
+  // exactly the bug this branch exists to prevent. 'per-page' (the default
+  // when neither of the above is confirmed) falls back to composing
+  // Navbar/<main>/Footer directly inside this page — the original
+  // behavior, kept only because it was never actually disproven on any
+  // site, just never confirmed either.
   const usesLayout = Boolean(siteProfile?.layoutComponentPath);
+  const chromeAtRoutingLevel = !usesLayout && siteProfile?.chromeComposition === 'routing-level';
   const layoutImport = usesLayout
     ? buildComponentImport('Layout', siteProfile.layoutComponentPath, siteProfile.layoutExport)
     : null;
   const navbarImport =
-    !usesLayout && siteProfile?.headerComponentPath
+    !usesLayout && !chromeAtRoutingLevel && siteProfile?.headerComponentPath
       ? buildComponentImport('Navbar', siteProfile.headerComponentPath, siteProfile.headerExport)
       : null;
   const footerImport =
-    !usesLayout && siteProfile?.footerComponentPath
+    !usesLayout && !chromeAtRoutingLevel && siteProfile?.footerComponentPath
       ? buildComponentImport('Footer', siteProfile.footerComponentPath, siteProfile.footerExport)
       : null;
   if (usesLayout) {
     console.log(`${LOG} using detected Layout component at ${siteProfile.layoutComponentPath}`);
+  } else if (chromeAtRoutingLevel) {
+    console.log(`${LOG} chrome is composed at the routing level (App.tsx wraps <Switch> in Navbar/Footer) — rendering content only, no Navbar/Footer in this page`);
   } else {
-    console.log(`${LOG} no layoutComponentPath in siteProfile — falling back to raw Navbar/Footer composition`);
+    console.log(`${LOG} no layoutComponentPath / routing-level chrome detected — falling back to raw Navbar/Footer composition`);
     if (!navbarImport) console.log(`${LOG} no headerComponentPath in siteProfile — Navbar will be omitted from the render`);
     if (!footerImport) console.log(`${LOG} no footerComponentPath in siteProfile — Footer will be omitted from the render`);
   }
@@ -769,10 +779,11 @@ ${layoutImport ? `${layoutImport}\n` : ''}${navbarImport ? `${navbarImport}\n` :
 // generation. Uses react-helmet-async for head tags (the meta approach
 // detected for this site by step 1's readSiteProfile) — if a future site
 // uses a different approach (custom SEO component, react-helmet,
-// React 19 native tags), that branching is a later refinement. Wraps
-// content in the site's detected <Layout> component (which provides its
-// own header/footer/chrome) if one was found; falls back to composing
-// Navbar/<main>/Footer directly otherwise.
+// React 19 native tags), that branching is a later refinement. Chrome
+// (header/footer) is handled per the site's own detected composition: a
+// Layout wrapper if one was found, raw Navbar/Footer composition as a
+// fallback, or neither at all if this site already renders Navbar/Footer
+// once at the routing level (see readSite.js's chromeComposition).
 export default function ${componentName}() {
   return (
     <>

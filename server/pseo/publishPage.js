@@ -192,10 +192,22 @@ function unquoteString(raw) {
 
 // Extracts the RAW token (quotes included, for a string) that a given
 // field's value is written as, from one item's text — a quoted string
-// (single/double/backtick), a bare identifier (a component reference, e.g.
-// an imported Lucide icon), or a bare number. `s` flag so a value that
-// wraps onto its own line (prettier commonly does this for a long string,
-// confirmed on a real site) is still matched across the newline.
+// (single/double/backtick), a bare identifier OR dotted member-access chain
+// (a component or data reference, e.g. an imported Lucide icon `Factory`,
+// or a registry lookup like `images.insightLeadGen`), or a bare number. `s`
+// flag so a value that wraps onto its own line (prettier commonly does this
+// for a long string, confirmed on a real site) is still matched across the
+// newline.
+//
+// The bare-identifier alternative previously stopped at the FIRST
+// identifier only (`[A-Za-z_$][A-Za-z0-9_$]*`, no trailing `.member`) —
+// confirmed as a real bug via a live dry run: copying an `image:
+// images.insightLeadGen` field verbatim (the fallback path for any field
+// this function doesn't specifically map, buildFieldValues() below)
+// produced `image: images` — silently dropping `.insightLeadGen` and
+// leaving a bare object reference where a real image URL was expected.
+// Extended to capture a full dotted chain (`images.insightLeadGen`,
+// `images.foo.bar`, ...) so a member-access value is never truncated.
 function extractFieldRaw(itemText, fieldName) {
   if (!itemText) return null;
   const re = new RegExp(
@@ -203,7 +215,7 @@ function extractFieldRaw(itemText, fieldName) {
       `'(?:[^'\\\\]|\\\\.)*'` +
       `|"(?:[^"\\\\]|\\\\.)*"` +
       '|`(?:[^`\\\\]|\\\\.)*`' +
-      `|[A-Za-z_$][A-Za-z0-9_$]*` +
+      `|[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*` +
       `|[0-9.]+` +
       `)`,
     's'
@@ -317,27 +329,36 @@ function computeEntrySlug(rendered, entry) {
   return (rendered?.routePath || '').replace(/^\//, '') || entry?.keyword || '';
 }
 
-// Fetches the listing page, locates blogStructure.postsArrayName's array
-// literal by NAME (not a fuzzy post/article guess — readSite.js already
-// confirmed the exact name), and returns the file's FULL updated text with
-// this page's entry appended (or, if an entry with this slug already
-// exists, replaced in place) — idempotent re-publishing, same convention as
-// insertOrReplaceRoute above. Does no I/O beyond the one fetch; the caller
-// commits the result. `slugValue` is passed in (not recomputed here) so it's
-// always identical to whatever route publishPage() actually registers this
-// page's component at — see computeEntrySlug() above.
+// Fetches the file that ACTUALLY holds blogStructure.postsArrayName's array
+// literal — postsArrayFilePath if readSite.js resolved the array to a
+// separate imported file (e.g. `import { posts } from "@/data/posts"`,
+// confirmed as a real pattern on motsb2b), falling back to listingPagePath
+// for the inline-declaration case (the array lives in the listing page
+// itself, e.g. motm-demo2) or for an older/partial blogStructure that never
+// set postsArrayFilePath. Locates the array by NAME (not a fuzzy post/
+// article guess — readSite.js already confirmed the exact name), and
+// returns the file's FULL updated text with this page's entry appended (or,
+// if an entry with this slug already exists, replaced in place) —
+// idempotent re-publishing, same convention as insertOrReplaceRoute above.
+// Does no I/O beyond the one fetch; the caller commits the result to
+// whichever file this actually read from — see publishPage()'s own
+// arrayFilePath below, computed the same way. `slugValue` is passed in (not
+// recomputed here) so it's always identical to whatever route publishPage()
+// actually registers this page's component at — see computeEntrySlug()
+// above.
 async function injectPostIntoPostsArray({ org, repoName, ref, blogStructure, entry, content, slugValue }) {
-  const { listingPagePath, postsArrayName, postFields } = blogStructure;
-  console.log(`${LOG} posts-array — fetching listing page ${listingPagePath}`);
-  const listingText = await fetchFileText(org, repoName, ref, listingPagePath);
+  const { listingPagePath, postsArrayFilePath, postsArrayName, postFields } = blogStructure;
+  const arrayFilePath = postsArrayFilePath || listingPagePath;
+  console.log(`${LOG} posts-array — fetching posts-array file ${arrayFilePath}`);
+  const arrayFileText = await fetchFileText(org, repoName, ref, arrayFilePath);
 
   const declRe = new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(postsArrayName)}\\s*(?::[^=]+)?=\\s*\\[`);
-  const declMatch = declRe.exec(listingText);
-  if (!declMatch) throw new Error(`could not find a "${postsArrayName}" array declaration in ${listingPagePath}`);
+  const declMatch = declRe.exec(arrayFileText);
+  if (!declMatch) throw new Error(`could not find a "${postsArrayName}" array declaration in ${arrayFilePath}`);
 
   const arrayStartIdx = declMatch.index + declMatch[0].length - 1; // index of the "["
-  const arrayText = extractBalancedArrayFrom(listingText, arrayStartIdx);
-  if (!arrayText) throw new Error(`could not bracket-match the "${postsArrayName}" array in ${listingPagePath}`);
+  const arrayText = extractBalancedArrayFrom(arrayFileText, arrayStartIdx);
+  if (!arrayText) throw new Error(`could not bracket-match the "${postsArrayName}" array in ${arrayFilePath}`);
   const arrayEndIdx = arrayStartIdx + arrayText.length;
 
   const items = splitTopLevelArrayItems(arrayText.slice(1, -1));
@@ -365,7 +386,7 @@ async function injectPostIntoPostsArray({ org, repoName, ref, blogStructure, ent
   }
 
   const rebuiltArrayText = `[\n${newItems.map((t) => `${itemIndent}${t},`).join('\n')}\n${closingIndent}]`;
-  return listingText.slice(0, arrayStartIdx) + rebuiltArrayText + listingText.slice(arrayEndIdx);
+  return arrayFileText.slice(0, arrayStartIdx) + rebuiltArrayText + arrayFileText.slice(arrayEndIdx);
 }
 
 // Anchored to the last existing page import — inserts right after it.
@@ -608,7 +629,11 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
     }
 
     filesToCommit = [
-      { path: blogStructure.listingPagePath, content: updatedListingText },
+      // The array may live in a separate imported file (e.g. data/posts.ts,
+      // confirmed on motsb2b) rather than the listing page itself — commit
+      // to wherever injectPostIntoPostsArray() actually read the array
+      // from, computed the exact same way it does.
+      { path: blogStructure.postsArrayFilePath || blogStructure.listingPagePath, content: updatedListingText },
       { path: rendered.filePath, content: rendered.tsxSource },
       { path: routingFilePath, content: updatedAppTsx },
     ];

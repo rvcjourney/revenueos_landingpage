@@ -356,11 +356,29 @@ export async function runValidation(generationId, projectId, org, repoName, sha)
       const { error: appDirError } = await supabase.from('lpb_projects').update({ app_dir: appDir }).eq('id', projectId);
       if (appDirError) console.error('Supabase update to lpb_projects (app_dir) failed:', appDirError);
 
+      // scoreAppDirCandidates() only reaches a "*-scaffold-fallback" verdict
+      // when EVERY candidate directory was scaffold-flagged (see its own
+      // comment block) — the "least-bad" pick it still returns in that case
+      // is a directory the system itself identified as scaffold-shaped, not
+      // a genuine app it has any real confidence in. Previously nothing
+      // downstream distinguished this from an ordinary confident pick, so a
+      // fully-degenerate generation (no real, unflagged app dir at all)
+      // could still pass required_files/build_script and get deployed. This
+      // check makes that case fail validation explicitly instead.
+      const usedScaffoldFallback = typeof detected.confidence === 'string' && detected.confidence.endsWith('-scaffold-fallback');
+      const appDirConfidenceCheck = usedScaffoldFallback
+        ? {
+            name: 'app_dir_confidence',
+            pass: false,
+            detail: 'app directory could not be confidently identified — only scaffold-shaped candidates found; refusing to deploy.',
+          }
+        : { name: 'app_dir_confidence', pass: true };
+
       const filesCheck = checkRequiredFiles(paths, appDir);
       const hasPackageJson = paths.includes(prefixed(appDir, 'package.json'));
       const buildCheck = await checkBuildScript(org, repoName, sha, appDir, hasPackageJson);
       const secretsCheck = checkNoLeakedSecrets(paths);
-      checks = [commitCheck, filesCheck, buildCheck, secretsCheck];
+      checks = [commitCheck, appDirConfidenceCheck, filesCheck, buildCheck, secretsCheck];
     }
   }
 

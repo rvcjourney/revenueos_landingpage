@@ -53,23 +53,17 @@ process.on('unhandledRejection', (reason) => {
 
 const app = express();
 
-// Auth rides in an Authorization header, not a cookie, so no credentials:
-// true is needed here — just an explicit allow-list instead of the old
-// wide-open cors() default. ALLOWED_ORIGINS is optional, comma-separated;
-// defaults to the Vite dev server's own origin.
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((o) => o.trim());
-app.use(cors({ origin: allowedOrigins }));
-app.use(express.json());
-
 // Minimal request logging — one line per request (method, path, status,
-// response time), at info level. Registered before every route so it
-// covers every request, authenticated or not (e.g. a 401 from requireAuth
-// below still gets logged). Listens for the response's 'finish' event
-// (fires once the response has actually been sent) rather than logging
-// before the handler runs, since status/duration aren't known yet at that
-// point. Deliberately never logs the request body — it can carry prompts,
-// company data, or tokens, and this is for high-level traffic visibility,
-// not full request auditing.
+// response time), at info level. Registered as the very first middleware,
+// before anything else (including the /api/leads block and the global CORS
+// policy below), so it covers every request no matter how early something
+// else terminates the response — a 401 from requireAuth, an OPTIONS
+// preflight ended by cors() itself, all of it. Listens for the response's
+// 'finish' event (fires once the response has actually been sent) rather
+// than logging before the handler runs, since status/duration aren't known
+// yet at that point. Deliberately never logs the request body — it can
+// carry prompts, company data, or tokens, and this is for high-level
+// traffic visibility, not full request auditing.
 app.use((req, res, next) => {
   const start = Date.now();
   res.on('finish', () => {
@@ -77,6 +71,40 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+// Lead delivery (server/routes/leads.js) — called directly from every
+// generated site's own contact form/CTA, from that site's own domain
+// (every <slug>.b2botix.ai subdomain, plus any connected custom domain).
+// Registered here, as close to first as possible and BEFORE the global,
+// frontend-only CORS policy below, for two reasons: (1) same reason as the
+// domains "ask" callback further down — a site visitor has no Supabase
+// session to present, so this must never require auth; (2) confirmed as a
+// real production bug otherwise — cors() unconditionally ENDS an OPTIONS
+// preflight once it's decided how to answer it, regardless of whether the
+// request's origin actually matched. With the global cors({origin:
+// allowedOrigins}) middleware registered first (as it used to be here), it
+// would intercept and terminate EVERY OPTIONS preflight app-wide — including
+// this route's — using the main app's frontend-only allow-list, missing the
+// Access-Control-Allow-Origin header for any real *.b2botix.ai origin
+// before leadsCors ever got a chance to run. leadsCors is a SEPARATE, more
+// permissive CORS policy scoped to only this one route (app.use so it also
+// covers the OPTIONS preflight, which it now handles itself before the
+// global policy ever sees it) — the main app's own allowedOrigins policy
+// below is untouched, and still governs every other route unchanged. This
+// route's POST handler carries its own express.json() rather than relying
+// on the shared one below, so its body-parsing never depends on relative
+// middleware order either.
+app.use('/api/leads', leadsCors);
+app.post('/api/leads', express.json(), leadsRateLimit, wrapHandler(handleLeadSubmission));
+
+// Auth rides in an Authorization header, not a cookie, so no credentials:
+// true is needed here — just an explicit allow-list instead of the old
+// wide-open cors() default. ALLOWED_ORIGINS is optional, comma-separated;
+// defaults to the Vite dev server's own origin. Never reached by /api/leads
+// (registered above) — see that block's own comment for why.
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((o) => o.trim());
+app.use(cors({ origin: allowedOrigins }));
+app.use(express.json());
 
 // Caddy's On-Demand TLS "ask" callback (server/lib domain.js/dnsVerify.js,
 // routes/domains.js) — registered here, BEFORE the requireAuth gate below,
@@ -86,18 +114,6 @@ app.use((req, res, next) => {
 // (which IS behind requireAuth, for the user-facing CRUD endpoints below) —
 // registration ORDER is what keeps this one public, not its path.
 app.get('/api/domains/ask', askHandler);
-
-// Lead delivery (server/routes/leads.js) — called directly from every
-// generated site's own contact form/CTA, from that site's own domain
-// (every <slug>.b2botix.ai subdomain, plus any connected custom domain).
-// Registered here, BEFORE the requireAuth gate below, for the same reason
-// as the domains "ask" callback above: a site visitor has no Supabase
-// session to present, so this must never require auth. leadsCors is a
-// SEPARATE, more permissive CORS policy scoped to only this one route
-// (app.use so it also covers the browser's OPTIONS preflight) — the main
-// app's own allowedOrigins policy above is untouched.
-app.use('/api/leads', leadsCors);
-app.post('/api/leads', leadsRateLimit, wrapHandler(handleLeadSubmission));
 
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.

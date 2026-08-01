@@ -229,9 +229,24 @@ async function uploadLogo(file, projectId, warnings) {
     return null;
   }
   const storagePath = `logos/${projectId}.${ext}`;
-  const { error } = await supabase.storage
-    .from('lpb-images')
-    .upload(storagePath, file.buffer, { contentType: file.mimetype, upsert: true });
+  // SVG-only hardening: an SVG can carry <script>/event-handler content that
+  // executes if someone navigates directly to this public Storage URL
+  // (rendered inline, in the storage domain's own security context) — the
+  // same class of risk GitHub's raw-content hosting guards against for
+  // user-uploaded SVGs. Content-Disposition: attachment is only honored by
+  // browsers for a top-level navigation to the URL itself; it has no effect
+  // on a subresource fetch like <img src="...">, so the generated site's own
+  // usage (an <img> tag, per CREATE_PROMPT's BRAND LOGO section) is
+  // completely unaffected — only opening the raw URL directly now downloads
+  // the file instead of rendering/executing it. Not needed for PNG (a raster
+  // image has no script-execution vector when opened directly), so scoped to
+  // ext === 'svg' only rather than forcing an unnecessary download prompt on
+  // an otherwise-harmless PNG.
+  const uploadOptions = { contentType: file.mimetype, upsert: true };
+  if (ext === 'svg') {
+    uploadOptions.headers = { 'content-disposition': `attachment; filename="logo.svg"` };
+  }
+  const { error } = await supabase.storage.from('lpb-images').upload(storagePath, file.buffer, uploadOptions);
   if (error) {
     console.error('Supabase Storage logo upload failed:', error);
     warnings.push(`Logo upload failed: ${error.message}`);

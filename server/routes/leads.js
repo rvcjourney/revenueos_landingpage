@@ -1,0 +1,135 @@
+import cors from 'cors';
+import rateLimit from 'express-rate-limit';
+import { Resend } from 'resend';
+import { supabase } from '../lib/supabase.js';
+import { logger } from '../lib/logger.js';
+
+// Deliberately optional, not in env.js's REQUIRED_ENV_VARS — same
+// "degrade, don't crash boot" convention as GEMINI_API_KEY (CLAUDE.md §4).
+// Lead delivery not being configured yet shouldn't stop the whole server
+// from starting; POST /api/leads just 500s with a clear reason until it is.
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
+const LEADS_FROM_ADDRESS = 'leads@b2botix.ai';
+
+// This route is called directly from every generated site's own domain
+// (every <slug>.b2botix.ai subdomain, plus any custom domain a project has
+// connected — see CLAUDE.md §15) — a materially broader set of origins than
+// the main app's own ALLOWED_ORIGINS allow-list (server/index.js), which is
+// scoped to this app's own frontend only. Scoped to THIS route alone so the
+// main app's CORS policy is never loosened.
+async function isKnownActiveCustomDomain(hostname) {
+  const { data, error } = await supabase
+    .from('lpb_custom_domains')
+    .select('id')
+    .eq('domain', hostname)
+    .eq('status', 'active')
+    .maybeSingle();
+  if (error) {
+    logger.error(`[leads] custom-domain CORS lookup failed for "${hostname}": ${error.message}`);
+    return false;
+  }
+  return Boolean(data);
+}
+
+export const leadsCors = cors({
+  origin: async (origin, callback) => {
+    // No Origin header at all (a same-origin request, curl, server-to-server,
+    // etc.) — nothing to check against, allow it through same as the rest of
+    // this app's own request handling does implicitly.
+    if (!origin) return callback(null, true);
+    let hostname;
+    try {
+      hostname = new URL(origin).hostname;
+    } catch {
+      return callback(null, false);
+    }
+    if (hostname === 'b2botix.ai' || hostname.endsWith('.b2botix.ai')) {
+      return callback(null, true);
+    }
+    const allowed = await isKnownActiveCustomDomain(hostname);
+    callback(null, allowed);
+  },
+});
+
+// Generous enough for real visitor traffic on any one site, tight enough to
+// blunt a basic spam-bot loop hitting this one public, unauthenticated
+// endpoint. Keyed by IP (express-rate-limit's default), not per-project —
+// a determined abuser could still spread requests across many projects, but
+// that's a materially bigger effort than a naive retry loop.
+export const leadsRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many submissions from this address — please try again later' },
+});
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+const FIELD_LABELS = { name: 'Name', email: 'Email', phone: 'Phone', company: 'Company', message: 'Message' };
+
+function formatFields(fields) {
+  return Object.entries(fields)
+    .filter(([, value]) => value)
+    .map(([key, value]) => ({ label: FIELD_LABELS[key] || key, value: String(value) }));
+}
+
+// Public — no requireAuth, mounted ahead of that gate in index.js, same
+// convention as routes/domains.js's askHandler. Payload comes straight from
+// a generated site's own contact form/CTA, keyed by project slug (its
+// lpb_projects.id) rather than any auth this codebase can't ask a site
+// visitor to carry.
+export async function handleLeadSubmission(req, res) {
+  const { projectId, name, email, phone, company, message } = req.body || {};
+  if (!projectId || typeof projectId !== 'string') {
+    return res.status(400).json({ error: 'projectId is required' });
+  }
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('company_name, lead_email')
+    .eq('id', projectId)
+    .maybeSingle();
+  if (projectError) {
+    logger.error(`[leads] project lookup failed for "${projectId}": ${projectError.message}`);
+    return res.status(500).json({ error: 'Could not process this submission' });
+  }
+  if (!project || !project.lead_email) {
+    // Genuinely a 400, not a 500 — this is a configuration gap on the
+    // project (no lead_email set), not a failure of the request itself.
+    return res.status(400).json({ error: 'This site is not configured to receive leads' });
+  }
+
+  if (!resend) {
+    logger.error('[leads] RESEND_API_KEY not set — cannot deliver lead email');
+    return res.status(500).json({ error: 'Lead delivery is not configured' });
+  }
+
+  const fields = formatFields({ name, email, phone, company, message });
+  const text = fields.length ? fields.map((f) => `${f.label}: ${f.value}`).join('\n') : '(no fields submitted)';
+  const html = fields.length
+    ? `<p>${fields.map((f) => `<strong>${escapeHtml(f.label)}:</strong> ${escapeHtml(f.value)}`).join('<br>')}</p>`
+    : '<p>(no fields submitted)</p>';
+
+  try {
+    const { error: sendError } = await resend.emails.send({
+      from: LEADS_FROM_ADDRESS,
+      to: project.lead_email,
+      replyTo: typeof email === 'string' && email ? email : undefined,
+      subject: `New enquiry from ${project.company_name} website`,
+      text,
+      html,
+    });
+    if (sendError) {
+      logger.error(`[leads] Resend send failed for project "${projectId}": ${sendError.message || JSON.stringify(sendError)}`);
+      return res.status(500).json({ error: 'Could not send this enquiry — please try again' });
+    }
+  } catch (err) {
+    logger.error(`[leads] Resend send threw for project "${projectId}": ${err.message}`);
+    return res.status(500).json({ error: 'Could not send this enquiry — please try again' });
+  }
+
+  res.json({ ok: true });
+}

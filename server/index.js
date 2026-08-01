@@ -8,10 +8,12 @@ import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
 import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
+import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
+import { wrapHandler } from './lib/asyncHandler.js';
 import { logger } from './lib/logger.js';
 
 // Registered as the first executable statements after the import block —
@@ -84,6 +86,18 @@ app.use((req, res, next) => {
 // (which IS behind requireAuth, for the user-facing CRUD endpoints below) —
 // registration ORDER is what keeps this one public, not its path.
 app.get('/api/domains/ask', askHandler);
+
+// Lead delivery (server/routes/leads.js) — called directly from every
+// generated site's own contact form/CTA, from that site's own domain
+// (every <slug>.b2botix.ai subdomain, plus any connected custom domain).
+// Registered here, BEFORE the requireAuth gate below, for the same reason
+// as the domains "ask" callback above: a site visitor has no Supabase
+// session to present, so this must never require auth. leadsCors is a
+// SEPARATE, more permissive CORS policy scoped to only this one route
+// (app.use so it also covers the browser's OPTIONS preflight) — the main
+// app's own allowedOrigins policy above is untouched.
+app.use('/api/leads', leadsCors);
+app.post('/api/leads', leadsRateLimit, wrapHandler(handleLeadSubmission));
 
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.

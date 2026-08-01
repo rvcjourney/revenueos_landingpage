@@ -215,12 +215,45 @@ async function generateImages(generationId, manifest, tempDir) {
 // end up rendering, and add a FINAL VERIFICATION checklist in the same style
 // CREATE_PROMPT itself already uses, since that checklist convention is what
 // forces the Agent to actually re-check its own work before reporting done.
-function buildImageInjectionInstruction(uploaded) {
-  const count = uploaded.length;
-  const lines = uploaded.map(
-    (r, i) => `${i + 1}. [section: ${r.section || 'unspecified'} — id: ${r.id}] curl -L "${r.storage_url}" -o ${r.path}`
-  );
-  return `Images have been generated and uploaded — there are ${count} images below, and ALL ${count} of them must end up visibly rendering on the live site, not just some of them:
+//
+// `logoUrl` (optional) is a completely separate asset from the Gemini
+// manifest images above — it's the company's own uploaded brand logo
+// (server/routes/generate.js, lpb_projects.logo_url), already sitting in
+// Storage with a known public URL by the time this runs, never generated or
+// uploaded by this pipeline. Builds its own dedicated section, independent
+// of whether any manifest images exist at all — see buildLogoSection below
+// for why this can't simply piggyback on the images-only path.
+function getLogoExtension(logoUrl) {
+  const match = /\.(png|svg)(?:[?#]|$)/i.exec(logoUrl || '');
+  return match ? match[1].toLowerCase() : 'png';
+}
+
+// Deliberately public/logo.<ext> — NOT public/logos/ (plural), which
+// CREATE_PROMPT's IMAGE & MEDIA DISCIPLINE already reserves for the trust-
+// strip of CLIENT/partner logos. This is the company's own single brand
+// mark, a different concept entirely; colliding the two paths would risk
+// the Agent mixing them up.
+function buildLogoSection(logoUrl) {
+  const ext = getLogoExtension(logoUrl);
+  const logoPath = `public/logo.${ext}`;
+  return `BRAND LOGO — the company has uploaded their own real logo, which must replace the current text-based brand mark:
+1. Download it: curl -L "${logoUrl}" -o ${logoPath}
+2. Wire it as the site's brand mark in BOTH the header/navbar AND the footer, replacing whatever text-based brand mark treatment is there now in both places.
+3. In the header, render it inside a FIXED-HEIGHT container (e.g. a fixed h-10 or h-12 box) using object-contain with width: auto, so the logo scales — up or down — to fit that fixed height exactly. The header's own height must NEVER change because of the logo, regardless of whether the logo is wide, tall, or square.
+4. Use the exact same fixed-height, object-contain approach for the footer's own logo placement (its own fixed height, independent of the header's).
+5. Render it at high quality — crisp, never blurry, stretched, or distorted. If it's an SVG, use it directly (it scales perfectly at any size). If it's a PNG, size its container so it always displays sharply.
+6. Do NOT change or break the header's layout, navigation, spacing, or any existing structure — the logo occupies its bounded container only; nothing else may shift or resize because of it.`;
+}
+
+function buildImageInjectionInstruction(uploaded, logoUrl) {
+  const sections = [];
+
+  if (uploaded.length) {
+    const count = uploaded.length;
+    const lines = uploaded.map(
+      (r, i) => `${i + 1}. [section: ${r.section || 'unspecified'} — id: ${r.id}] curl -L "${r.storage_url}" -o ${r.path}`
+    );
+    sections.push(`Images have been generated and uploaded — there are ${count} images below, and ALL ${count} of them must end up visibly rendering on the live site, not just some of them:
 ${lines.join('\n')}
 
 For EACH image listed above:
@@ -228,17 +261,44 @@ For EACH image listed above:
 2. Update that image's own entry in src/data/images.ts (matched by its id) so that slot's source points at the new local file.
 3. Confirm the specific component/section named in brackets (e.g. "hero", "service", "industry", "proof", "article", "og") actually renders this image now — not just that images.ts was edited. Remove that slot's themed fallback panel since it now has a real image.
 
-Do not stop after wiring a handful of these — every one of the ${count} images above must be individually confirmed, not assumed to be done because images.ts was updated.
+Do not stop after wiring a handful of these — every one of the ${count} images above must be individually confirmed, not assumed to be done because images.ts was updated.`);
+  }
 
-FINAL VERIFICATION (mandatory before reporting done — claims without checks are failures): reload the app and confirm, for every one of the ${count} images listed above: it is visibly rendering in its real section (not a fallback icon panel), the Network tab shows 200 for its path (zero 404s across all ${count}), and there are zero broken-image icons anywhere on the site. Fix anything not yet wired, then report done.`;
+  if (logoUrl) {
+    sections.push(buildLogoSection(logoUrl));
+  }
+
+  const verificationParts = [];
+  if (uploaded.length) {
+    verificationParts.push(
+      `for every one of the ${uploaded.length} manifest images: it is visibly rendering in its real section (not a fallback icon panel), the Network tab shows 200 for its path (zero 404s), and there are zero broken-image icons anywhere on the site`
+    );
+  }
+  if (logoUrl) {
+    verificationParts.push(
+      `the real logo (not the previous text-based brand mark) renders crisply in both the header and footer, the header's height is unchanged from before, and the logo never appears stretched, blurry, or cut off at any viewport width`
+    );
+  }
+
+  return `${sections.join('\n\n')}
+
+FINAL VERIFICATION (mandatory before reporting done — claims without checks are failures): reload the app and confirm ${verificationParts.join('; and ')}. Fix anything not yet correct, then report done.`;
 }
 
 // image_injection stage: upload every successfully-generated image to
 // Supabase Storage (public bucket, see CLAUDE.md §9 for how it's created),
-// then one bridge call telling the Agent to curl them all in.
-async function injectImages(generationId, replId, results, tempDir) {
+// then one bridge call telling the Agent to curl them all in (plus the
+// logo, if one exists — see buildImageInjectionInstruction above).
+// `logoUrl` doesn't affect the upload loop at all (it's already uploaded,
+// see generateAndInjectImages below) — it only affects whether this stage
+// has SOMETHING to inject when there are zero successfully-generated
+// manifest images (a real, currently-common case: Gemini billing isn't
+// enabled in production today, so image_generation fails 100% of the time
+// there — without this, an uploaded logo would never get a chance to be
+// wired in at all).
+async function injectImages(generationId, replId, results, tempDir, logoUrl) {
   const generated = results.filter((r) => r.status === 'generated');
-  if (!generated.length) {
+  if (!generated.length && !logoUrl) {
     await setStage(generationId, 'image_injection', 'failed', 'No generated images to inject');
     return;
   }
@@ -265,14 +325,18 @@ async function injectImages(generationId, replId, results, tempDir) {
   await supabase.from('lpb_generations').update({ generated_images: updated }).eq('id', generationId);
 
   const uploaded = updated.filter((r) => r.status === 'uploaded');
-  if (!uploaded.length) {
+  if (!uploaded.length && !logoUrl) {
     await setStage(generationId, 'image_injection', 'failed', 'All uploads failed');
     return;
   }
 
+  if (logoUrl) {
+    console.log(`[image-injection:${generationId}] including brand logo in this run's injection instruction — ${logoUrl}`);
+  }
+
   const bridgeResult = await callBridgeTool('update_app_using_prompt', {
     replId,
-    changeDescription: buildImageInjectionInstruction(uploaded),
+    changeDescription: buildImageInjectionInstruction(uploaded, logoUrl),
   });
   if (bridgeResult.ok) {
     await setStage(generationId, 'image_injection', 'done');
@@ -281,16 +345,39 @@ async function injectImages(generationId, replId, results, tempDir) {
   }
 }
 
+// Looks up this generation's project and its uploaded logo (if any) — same
+// "callers only have generationId/replId in scope, so this looks up
+// project_id itself" pattern githubSync.js's runGithubSync() already uses,
+// rather than threading project_id through buildPoller.js's own call chain
+// just for this. Never throws — a lookup failure just means no logo gets
+// injected this run, same as if none was ever uploaded.
+async function fetchProjectLogoUrl(generationId) {
+  const { data: gen, error: genError } = await supabase
+    .from('lpb_generations')
+    .select('project_id')
+    .eq('id', generationId)
+    .single();
+  if (genError || !gen?.project_id) return null;
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('logo_url')
+    .eq('id', gen.project_id)
+    .single();
+  if (projectError) return null;
+  return project?.logo_url || null;
+}
+
 // Entry point, called from buildPoller.js's storeImageManifest() right
 // after image_manifest is stored. Owns the per-generation temp working dir
 // end to end (created here, always cleaned up here).
 export async function generateAndInjectImages(generationId, replId, manifest) {
   const tempDir = path.join(os.tmpdir(), 'lpb-images', generationId);
   await fs.mkdir(tempDir, { recursive: true });
+  const logoUrl = await fetchProjectLogoUrl(generationId);
   try {
     const results = await generateImages(generationId, manifest, tempDir);
-    if (results.some((r) => r.status === 'generated')) {
-      await injectImages(generationId, replId, results, tempDir);
+    if (results.some((r) => r.status === 'generated') || logoUrl) {
+      await injectImages(generationId, replId, results, tempDir, logoUrl);
     } else {
       await setStage(generationId, 'image_injection', 'failed', 'No generated images to inject');
     }

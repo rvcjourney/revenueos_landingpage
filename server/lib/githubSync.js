@@ -159,6 +159,12 @@ async function waitForPush(org, repoName, baselineSha) {
     }
     await delay(POLL_INTERVAL_MS);
   }
+  const finalSha = await getHeadSha(org, repoName);
+  if (finalSha && finalSha !== baselineSha) {
+    console.log(`[github_sync] waitForPush TIMED OUT but a new commit IS present (${finalSha}). Safe to resume from validation.`);
+    return { ok: true, sha: finalSha };
+  }
+  console.log(`[github_sync] waitForPush TIMED OUT and NO new commit landed (baseline=${baselineSha || 'none'}). Recharge Replit credits and resume from github_sync.`);
   return { ok: false };
 }
 

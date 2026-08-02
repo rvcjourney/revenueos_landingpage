@@ -20,6 +20,10 @@ const upload = multer({ storage: multer.memoryStorage() });
 const uploadFields = upload.fields([{ name: 'files' }, { name: 'logo', maxCount: 1 }]);
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
+// Caps the TOTAL combined extracted document text so a large upload can't
+// bloat the Claude compile input unbounded.
+const MAX_UPLOADED_TEXT_CHARS = 40000;
+
 async function callClaude(prompt) {
   const response = await anthropic.messages.create({
     model: 'claude-sonnet-4-6',
@@ -201,7 +205,12 @@ async function extractUploadedFilesText(files, warnings) {
       warnings.push(`Could not read uploaded file "${file.originalname}": ${err.message}`);
     }
   }
-  return blocks.join('\n\n');
+  const joined = blocks.join('\n\n');
+  if (joined.length > MAX_UPLOADED_TEXT_CHARS) {
+    warnings.push(`Uploaded document text was long (${joined.length} chars) and was truncated to ${MAX_UPLOADED_TEXT_CHARS} chars for processing.`);
+    return joined.slice(0, MAX_UPLOADED_TEXT_CHARS) + '\n\n[...truncated for length...]';
+  }
+  return joined;
 }
 
 // PNG/SVG only — never trusts the frontend's <input accept> alone. Keyed by

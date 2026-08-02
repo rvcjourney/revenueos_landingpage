@@ -47,6 +47,45 @@ export function findReplId(data) {
   return getStructuredContent(data)?.replId || null;
 }
 
+// A real manifest entry always has these fields (see CREATE_PROMPT's
+// MANDATORY FINAL STEP) — used to recognize an object-keyed manifest (an
+// id -> entry map) and tell it apart from some other unrelated object shape
+// (e.g. `{ error: "..." }`), which must still be rejected rather than
+// silently coerced into a bogus single-entry array.
+const MANIFEST_ENTRY_FIELDS = ['id', 'prompt', 'width', 'height', 'path'];
+
+function looksLikeManifestEntry(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    MANIFEST_ENTRY_FIELDS.every((f) => value[f] !== undefined)
+  );
+}
+
+// Confirmed as a real production case, not theoretical: despite
+// CREATE_PROMPT's MANDATORY FINAL STEP explicitly asking for a JSON ARRAY,
+// a real generation (motsb2b-3) had the Agent write image-manifest.json as
+// a JSON OBJECT keyed by each entry's own id instead
+// (`{ "hero-poster": {...}, "case-epc": {...}, ... }`) — every individual
+// entry was otherwise well-formed. The strict array-only check below
+// correctly rejected it, but rejecting it is exactly what silently produced
+// an imageless deploy — the file existed the whole time. Coercing via
+// Object.values() when every value looks like a real manifest entry turns
+// that same file into 8 working entries instead. Exported so every other
+// place that receives a manifest (fetchImageManifest below, the GitHub-file
+// fallback in buildPoller.js, and the defensive check in imagePipeline.js's
+// generateImages()) can apply the exact same tolerance rather than each
+// re-implementing its own version of this check.
+export function normalizeManifest(parsed) {
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && typeof parsed === 'object') {
+    const values = Object.values(parsed);
+    if (values.length && values.every(looksLikeManifestEntry)) return values;
+  }
+  return null;
+}
+
 export async function fetchImageManifest(replId) {
   const result = await callBridgeTool('ask_question', {
     replId,
@@ -56,14 +95,15 @@ export async function fetchImageManifest(replId) {
   if (!result.ok) return { ok: false, error: result.data?.error || 'ask_question failed' };
   const raw = (getStructuredContent(result.data)?.response || '').trim();
   const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-  let manifest;
+  let parsed;
   try {
-    manifest = JSON.parse(stripped);
+    parsed = JSON.parse(stripped);
   } catch (err) {
     return { ok: false, error: `Failed to parse manifest JSON: ${err.message}` };
   }
-  if (!Array.isArray(manifest)) {
-    return { ok: false, error: 'Manifest response was not a JSON array' };
+  const manifest = normalizeManifest(parsed);
+  if (!manifest) {
+    return { ok: false, error: 'Manifest response was not a JSON array (or an object of manifest entries)' };
   }
   return { ok: true, manifest };
 }

@@ -1,11 +1,62 @@
 import { supabase } from './supabase.js';
-import { callBridgeTool, fetchImageManifest, getStructuredContent } from './mcpBridge.js';
+import { callBridgeTool, fetchImageManifest, getStructuredContent, normalizeManifest } from './mcpBridge.js';
 import { setStage } from './stages.js';
 import { generateAndInjectImages } from './imagePipeline.js';
-import { runGithubSync } from './githubSync.js';
+import { runGithubSync, githubHeaders } from './githubSync.js';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Last-resort fallback, tried only after ask_question-based retrieval
+// (fetchImageManifest, including its own 30s retry above) has already
+// failed twice. Confirmed as a real, non-theoretical gap: a real generation
+// (motsb2b-3) had the Agent genuinely write image-manifest.json, but
+// ask_question's retrieval never surfaced usable JSON from it — the stage
+// failed and the deploy went out imageless with the file sitting in the
+// repo the whole time. Reading it straight from GitHub via the Contents API
+// spends zero Replit/Agent credits (unlike every other path here), since
+// the pushed file — not the Agent's live answer to a question about it — is
+// the actual source of truth. Only possible once a github_repo already
+// exists for this project (a prior partial attempt already ran
+// github_sync) — the very first pass through image_manifest for a
+// brand-new generation has nothing pushed yet, so this simply returns
+// { ok: false } there and the normal failure path below is unchanged.
+async function fetchManifestFromGithub(generationId) {
+  const { data: gen } = await supabase.from('lpb_generations').select('project_id').eq('id', generationId).single();
+  if (!gen?.project_id) return { ok: false, error: 'no project_id on this generation' };
+  const { data: project } = await supabase
+    .from('lpb_projects')
+    .select('github_repo, app_dir, last_pushed_commit')
+    .eq('id', gen.project_id)
+    .single();
+  if (!project?.github_repo || !project.last_pushed_commit) {
+    return { ok: false, error: 'no github_repo/last_pushed_commit on record yet — nothing to read' };
+  }
+  const [org, repoName] = project.github_repo.split('/');
+  const appDir = project.app_dir || '';
+  // Same "check appDir first, then repo root" order as the one-off recovery
+  // that unblocked the real incident this fixes — a stray root-level copy
+  // has shown up alongside the real one in real repos.
+  const candidatePaths = appDir ? [`${appDir}/image-manifest.json`, 'image-manifest.json'] : ['image-manifest.json'];
+  for (const relPath of candidatePaths) {
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${org}/${repoName}/contents/${relPath}?ref=${project.last_pushed_commit}`,
+        { headers: githubHeaders() }
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      const text = Buffer.from(data.content || '', 'base64').toString('utf8');
+      const parsed = JSON.parse(text);
+      const manifest = normalizeManifest(parsed);
+      if (manifest) return { ok: true, manifest, source: relPath };
+    } catch {
+      // Not found, unparseable, or not manifest-shaped at this path — try
+      // the next candidate; the loop's own final return covers "none worked".
+    }
+  }
+  return { ok: false, error: 'image-manifest.json not found (or not manifest-shaped) in the repo' };
 }
 
 // Called right after replit_building reaches 'done'. One retry after 30s if
@@ -17,6 +68,15 @@ export async function storeImageManifest(generationId, replId) {
   if (!result.ok) {
     await delay(30000);
     result = await fetchImageManifest(replId);
+  }
+  if (!result.ok) {
+    const githubResult = await fetchManifestFromGithub(generationId);
+    if (githubResult.ok) {
+      console.log(
+        `[image-manifest:${generationId}] ask_question retrieval failed — recovered manifest from GitHub (${githubResult.source}, ${githubResult.manifest.length} entries)`
+      );
+      result = { ok: true, manifest: githubResult.manifest };
+    }
   }
   if (!result.ok) {
     await setStage(generationId, 'image_manifest', 'failed', result.error);

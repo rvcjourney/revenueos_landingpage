@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { supabase } from './supabase.js';
-import { callBridgeTool } from './mcpBridge.js';
+import { callBridgeTool, normalizeManifest } from './mcpBridge.js';
 import { setStage } from './stages.js';
 import { runGithubSync } from './githubSync.js';
 
@@ -155,10 +155,30 @@ async function generateImages(generationId, manifest, tempDir) {
     await setStage(generationId, 'image_generation', 'failed', 'GEMINI_API_KEY not set — image generation skipped');
     return [];
   }
+  // Defensive, not the primary fix: by the time this runs, `manifest` should
+  // already be a real array — both storeImageManifest's ask_question path
+  // and its GitHub-file fallback (buildPoller.js) already normalize before
+  // storing it (see mcpBridge.js's normalizeManifest for the real incident
+  // this guards against: a real generation had the Agent write
+  // image-manifest.json as an object keyed by id instead of an array). This
+  // only matters for a row written before this fix, or any other future
+  // write path into image_manifest — coerces the same way, or fails clearly
+  // instead of silently iterating zero entries via a `for...of` on a plain
+  // object.
+  const normalized = normalizeManifest(manifest);
+  if (!normalized) {
+    await setStage(
+      generationId,
+      'image_generation',
+      'failed',
+      'image_manifest was not a JSON array (or an object of manifest entries)'
+    );
+    return [];
+  }
   await setStage(generationId, 'image_generation', 'running');
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   const results = [];
-  for (const entry of manifest) {
+  for (const entry of normalized) {
     let buffer = null;
     let lastError = null;
     try {
@@ -198,7 +218,7 @@ async function generateImages(generationId, manifest, tempDir) {
   const sameError = failed.length > 0 && failed.every((r) => r.error === failed[0].error);
   const summary =
     failed.length > 0
-      ? `${failed.length} of ${manifest.length} images failed to generate${sameError ? `: ${failed[0].error}` : ''}`
+      ? `${failed.length} of ${normalized.length} images failed to generate${sameError ? `: ${failed[0].error}` : ''}`
       : null;
   await setStage(generationId, 'image_generation', 'done', summary);
   return results;

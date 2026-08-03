@@ -95,8 +95,15 @@ export async function runDeployment(generationId, projectId, repoFullName) {
     .eq('id', generationId)
     .single();
   const validationDone = gen?.stage === 'validation' && gen?.stage_status === 'done';
+  // Added alongside the new image_verification stage (see imageVerify.js),
+  // which now runs between validation and deployment and moves the row's
+  // stage to 'image_verification' on success before calling this function —
+  // without this, the gate below would no-op on every real generation once
+  // that stage exists, since the row would no longer be sitting at
+  // 'validation'/'done' by the time runDeployment() is actually invoked.
+  const imagesVerified = gen?.stage === 'image_verification' && gen?.stage_status === 'done';
   const alreadyDeploying = gen?.stage === 'deployment' || gen?.stage === 'live';
-  if (!validationDone && !alreadyDeploying) return;
+  if (!validationDone && !imagesVerified && !alreadyDeploying) return;
 
   await setStage(generationId, 'deployment', 'running');
 

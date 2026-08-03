@@ -265,7 +265,10 @@ function buildLogoSection(logoUrl) {
 6. Do NOT change or break the header's layout, navigation, spacing, or any existing structure — the logo occupies its bounded container only; nothing else may shift or resize because of it.`;
 }
 
-function buildImageInjectionInstruction(uploaded, logoUrl) {
+// Exported for server/lib/imageVerify.js's image_verification stage (self-
+// healing re-injection of missing images) — reuses this exact instruction
+// builder rather than a second copy.
+export function buildImageInjectionInstruction(uploaded, logoUrl) {
   const sections = [];
 
   if (uploaded.length) {

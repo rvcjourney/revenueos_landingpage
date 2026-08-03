@@ -5,6 +5,7 @@ import { generateAndInjectImages } from '../lib/imagePipeline.js';
 import { runGithubSync } from '../lib/githubSync.js';
 import { runValidation } from '../lib/validate.js';
 import { runDeployment } from '../lib/deploy.js';
+import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
@@ -200,6 +201,21 @@ router.post('/:id/resume', async (req, res) => {
       resumeFn = () => runValidation(generationId, gen.project_id, org, repoName, project.last_pushed_commit);
       break;
     }
+    case 'image_verification':
+      if (!project?.github_repo) {
+        return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
+      }
+      // Only continues on to deployment if verification actually passes (or
+      // legitimately found nothing to verify) — same gate validate.js's own
+      // continuation uses, so resuming from here can never skip straight to
+      // deployment past a genuine image_verification failure.
+      resumeFn = async () => {
+        const result = await ensureImagesPresent(generationId);
+        if (result.ok) {
+          await runDeployment(generationId, gen.project_id, project.github_repo);
+        }
+      };
+      break;
     case 'deployment':
     case 'live':
       if (!project?.github_repo) {

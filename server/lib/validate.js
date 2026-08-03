@@ -2,6 +2,7 @@ import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
 import { GITHUB_API, githubHeaders } from './githubSync.js';
 import { runDeployment } from './deploy.js';
+import { ensureImagesPresent } from './imageVerify.js';
 
 // Split out from githubSync.js for readability, same exception noted for
 // imagePipeline.js in CLAUDE.md §10 — one caller (githubSync.js), but a
@@ -395,6 +396,18 @@ export async function runValidation(generationId, projectId, org, repoName, sha)
   }
 
   await setStage(generationId, 'validation', 'done');
+
+  // image_verification runs between validation and deployment — a self-
+  // healing check that every successfully-generated-and-uploaded image
+  // actually landed in the pushed repo (see imageVerify.js), not just that
+  // images.ts (and the Agent's own report) claims it did. Only proceeds to
+  // deployment if this passes (or legitimately found nothing to verify); a
+  // genuine failure here stops the pipeline before deploying a site with
+  // missing images — the stage is already marked failed by
+  // ensureImagesPresent() itself, so there's nothing more to do here.
+  const imagesResult = await ensureImagesPresent(generationId);
+  if (!imagesResult.ok) return;
+
   // Deployment gate: this is the only place runDeployment() is ever called —
   // validation having reached 'done' is the sole condition it runs under.
   // runDeployment() also re-checks this itself, see CLAUDE.md §7.

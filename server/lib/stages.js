@@ -10,6 +10,7 @@ export const STAGES = [
   'image_injection',
   'github_sync',
   'validation',
+  'image_verification',
   'deployment',
   'live',
 ];

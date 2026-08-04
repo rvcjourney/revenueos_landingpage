@@ -107,6 +107,114 @@ function extractFontSignals($) {
   return [...families].slice(0, MAX_DETECTED_FONTS);
 }
 
+const MAX_DETECTED_COLORS = 3;
+
+// CSS custom properties whose NAME says they're a brand/theme color
+// (--primary/--accent/--brand/--theme*) — highest-priority color signal,
+// since the property name is an explicit declaration of intent, not an
+// incidental use of color. Declared in <style> blocks or inline style=""
+// attributes, same two sources extractInlineCssFontFamilies() reads above.
+const BRAND_COLOR_VAR_RE = /--(?:[\w-]*-)?(?:primary|accent|brand|theme)[\w-]*\s*:\s*([^;}]+)/gi;
+
+// background-color/color/border-color declarations in <style> blocks —
+// the lowest-priority, noisiest signal (also catches plain structural
+// chrome colors), so it's only checked after the two sources above.
+const COLOR_DECLARATION_RE = /(?:background-color|(?<![\w-])color|border-color)\s*:\s*([^;}]+)/gi;
+
+// Normalizes a CSS color literal (#rgb, #rrggbb, rgb(...)/rgba(...)) to a
+// lowercase 6-digit hex string, or null if it isn't a recognizable literal
+// color (a var() reference, a keyword like "inherit", an unparseable value)
+// — mirrors GENERIC_FONT_KEYWORDS' role above: filtering non-signal noise.
+function normalizeColorToHex(raw) {
+  const value = (raw || '').trim();
+  const hexMatch = value.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hexMatch) {
+    const hex = hexMatch[1];
+    const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+    return `#${full.toLowerCase()}`;
+  }
+  const rgbMatch = value.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+  if (rgbMatch) {
+    const [r, g, b] = rgbMatch.slice(1, 4).map(Number);
+    if ([r, g, b].some((n) => n > 255)) return null;
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return null;
+}
+
+// Filters out grays and near-black/near-white values — we only want an
+// actual brand hue, not structural chrome colors that happen to be
+// expressed as hex/rgb rather than a keyword.
+function isQualifyingBrandColor(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  const saturation = max === min ? 0 : (max - min) / (1 - Math.abs(2 * lightness - 1));
+  if (lightness < 0.08 || lightness > 0.92) return false;
+  if (saturation < 0.15) return false;
+  return true;
+}
+
+function extractCustomPropertyColors($) {
+  const hexes = [];
+  const blobs = [];
+  $('style').each((_, el) => blobs.push($(el).html() || ''));
+  $('[style]').each((_, el) => blobs.push($(el).attr('style') || ''));
+  for (const blob of blobs) {
+    let match;
+    BRAND_COLOR_VAR_RE.lastIndex = 0;
+    while ((match = BRAND_COLOR_VAR_RE.exec(blob))) {
+      const hex = normalizeColorToHex(match[1]);
+      if (hex) hexes.push(hex);
+    }
+  }
+  return hexes;
+}
+
+function extractMetaThemeColor($) {
+  const hex = normalizeColorToHex($('meta[name="theme-color"]').attr('content'));
+  return hex ? [hex] : [];
+}
+
+function extractDeclarationColors($) {
+  const hexes = [];
+  $('style').each((_, el) => {
+    const blob = $(el).html() || '';
+    let match;
+    COLOR_DECLARATION_RE.lastIndex = 0;
+    while ((match = COLOR_DECLARATION_RE.exec(blob))) {
+      const hex = normalizeColorToHex(match[1]);
+      if (hex) hexes.push(hex);
+    }
+  });
+  return hexes;
+}
+
+// Combines all three sources in priority order (custom properties > meta
+// theme-color > plain declarations), filters to qualifying brand hues, then
+// returns the top 2-3 most-frequent hex values — ties keep the earlier
+// (higher-priority) source's position, since it was inserted into the
+// frequency count first.
+function extractColorSignals($) {
+  const allHexes = [
+    ...extractCustomPropertyColors($),
+    ...extractMetaThemeColor($),
+    ...extractDeclarationColors($),
+  ];
+  const counts = new Map();
+  for (const hex of allHexes) {
+    if (!isQualifyingBrandColor(hex)) continue;
+    counts.set(hex, (counts.get(hex) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_DETECTED_COLORS)
+    .map(([hex]) => hex);
+}
+
 async function scrapeWebsite(url) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
@@ -115,9 +223,10 @@ async function scrapeWebsite(url) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const html = await res.text();
     const $ = cheerio.load(html);
-    // Font signals are read BEFORE style/link content is stripped below —
-    // <style> blocks are gone once that removal runs.
+    // Font and color signals are read BEFORE style/link content is stripped
+    // below — <style> blocks are gone once that removal runs.
     const fonts = extractFontSignals($);
+    const colors = extractColorSignals($);
     $('script, style, nav, noscript, svg, iframe').remove();
     const title = $('title').first().text().trim();
     const description = $('meta[name="description"]').attr('content') || '';
@@ -139,7 +248,7 @@ async function scrapeWebsite(url) {
     ]
       .filter(Boolean)
       .join('\n\n');
-    return { text, fonts };
+    return { text, fonts, colors };
   } finally {
     clearTimeout(timeout);
   }
@@ -281,11 +390,26 @@ const THEME_INSTRUCTIONS = {
 // never told they're mandatory. Emits nothing extra when none were detected
 // (no website given, the scrape failed, or the site just used no detectable
 // fonts) — the no-website path is unaffected either way.
-function buildUserPreferences(theme, detectedFonts = []) {
+//
+// detectedColors (from scrapeWebsite()'s color signals) is appended as a
+// literal `scraped_colors: [...]` field, not prose — CREATE_PROMPT's
+// PALETTE ENGINE step (1) looks for exactly that field name/shape and, when
+// present, must use those exact hex values unmodified, so this is
+// deliberately NOT phrased as a soft "prefer these" suggestion the way fonts
+// are. Same "emit nothing extra when none were detected" convention as
+// fonts otherwise.
+function buildUserPreferences(theme, detectedFonts = [], detectedColors = []) {
   const themeInstruction = THEME_INSTRUCTIONS[theme] || THEME_INSTRUCTIONS.default;
-  if (!detectedFonts.length) return themeInstruction;
-  const brandSignals = `BRAND SIGNALS — detected fonts on the company's existing site: ${detectedFonts.join(', ')}. Prefer these fonts (load via Google Fonts) for the site's typography when available; if any isn't available on Google Fonts, choose the closest match fitting the design personality. When no fonts were detected, ignore this and use the DESIGN PERSONALITY typography pairing.`;
-  return `${themeInstruction}\n\n${brandSignals}`;
+  const parts = [themeInstruction];
+  if (detectedFonts.length) {
+    parts.push(
+      `BRAND SIGNALS — detected fonts on the company's existing site: ${detectedFonts.join(', ')}. Prefer these fonts (load via Google Fonts) for the site's typography when available; if any isn't available on Google Fonts, choose the closest match fitting the design personality. When no fonts were detected, ignore this and use the DESIGN PERSONALITY typography pairing.`
+    );
+  }
+  if (detectedColors.length) {
+    parts.push(`scraped_colors: ${JSON.stringify(detectedColors)}`);
+  }
+  return parts.join('\n\n');
 }
 
 function buildUpdateInstructionPrompt({ prompt, companyData }) {
@@ -362,6 +486,7 @@ router.post('/', uploadFields, async (req, res) => {
   const warnings = [];
   let scrapedText = '';
   let detectedFonts = [];
+  let detectedColors = [];
   let instruction;
   // Computed once, below, before the prompt is filled — never recomputed
   // later — so the slug baked into the generated site's own lead-capture
@@ -381,6 +506,7 @@ router.post('/', uploadFields, async (req, res) => {
           const scraped = await scrapeWebsite(websiteUrl);
           scrapedText = scraped.text;
           detectedFonts = scraped.fonts;
+          detectedColors = scraped.colors;
           await setStage(generationId, 'scraping', 'done');
         } catch (err) {
           warnings.push(`Website scrape failed: ${err.message}`);
@@ -392,7 +518,7 @@ router.post('/', uploadFields, async (req, res) => {
       const companyDataBlock = await callClaude(
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
       );
-      const userPreferences = buildUserPreferences(theme, detectedFonts);
+      const userPreferences = buildUserPreferences(theme, detectedFonts, detectedColors);
       // Computed here, BEFORE the fill() call, specifically so {{PROJECT_ID}}
       // resolves to the real slug in the instruction sent to Replit — the
       // exact same value is reused verbatim for the lpb_projects insert below

@@ -149,6 +149,7 @@ DESIGN TOKENS (concrete, non-negotiable):
 - Nav: max 5 links + 1 CTA, no clutter.
 - Card: 12-16px radius, 1px hairline border, ONE treatment reused site-wide.
 - Motion: entrance = fade + 20px rise, stagger 60-100ms, transform/opacity only, 60fps; prefers-reduced-motion keeps simple fades only.
+- Signature moment: pick exactly one, driven by the business — marquee of real names, scroll-draw timeline, parallax depth, or kinetic type reveal — never the same choice as the baseline fade+rise motion alone.
 - Hard caps: max 2 accent colors, max 3 font weights, max 2 button styles (one solid primary, one secondary/ghost — no gradient-glow buttons).
 
 RESTRAINT & ANTI-CLICHÉ: spend boldness in exactly ONE place (hero or signature moment), quiet elsewhere. Avoid AI tells: cream+serif+terracotta as a safe default; near-black+acid-green/vermilion accent; uniform glowing cards; a reflexive giant serif hero; scattered blur blobs. If it would be indistinguishable from a random AI site, change it.

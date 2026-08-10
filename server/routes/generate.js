@@ -8,6 +8,7 @@ import { callBridgeTool, findReplId } from '../lib/mcpBridge.js';
 import { makeProjectId } from '../lib/slug.js';
 import { setStage } from '../lib/stages.js';
 import { startBuildPoll } from '../lib/buildPoller.js';
+import { getSiteStructure } from '../lib/siteStructure.js';
 import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 import { createRouter } from '../lib/asyncHandler.js';
 
@@ -215,7 +216,7 @@ function extractColorSignals($) {
     .map(([hex]) => hex);
 }
 
-async function scrapeWebsite(url) {
+export async function scrapeWebsite(url) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
@@ -255,7 +256,7 @@ async function scrapeWebsite(url) {
 }
 
 function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText }) {
-  return `Compile this into a COMPANY_DATA block: company name, positioning, what they do, services, target customers, pain points, differentiators, stats, clients, industries, contact details, CTA wording, tone. Only use provided facts, never invent. Output only the block.
+  return `Compile this into a COMPANY_DATA block: company name, positioning, what they do, services, target customers, pain points, differentiators, stats, industries, contact details, CTA wording, tone — plus, for each client success story or case study present in the provided data, preserve the full detail available: client (or client type if anonymized), industry, the challenge/problem, the approach taken, and the measurable outcome/results — do not compress these into a single line; keep them as structured multi-field entries. Only use provided facts, never invent. Output only the block.
 
 Company name: ${companyName || 'Not provided'}
 
@@ -487,6 +488,12 @@ router.post('/', uploadFields, async (req, res) => {
   let scrapedText = '';
   let detectedFonts = [];
   let detectedColors = [];
+  // Populated only when websiteUrl is given (see below) — null otherwise
+  // (update mode, or a new project with no website). Logged, persisted,
+  // AND fed into CREATE_PROMPT's {{SITE_STRUCTURE}} placeholder below (see
+  // lib/siteStructure.js and masterPrompt.js's SOURCE SITE STRUCTURE
+  // section).
+  let siteStructure = null;
   let instruction;
   // Computed once, below, before the prompt is filled — never recomputed
   // later — so the slug baked into the generated site's own lead-capture
@@ -512,6 +519,15 @@ router.post('/', uploadFields, async (req, res) => {
           warnings.push(`Website scrape failed: ${err.message}`);
           await setStage(generationId, 'scraping', 'failed', err.message);
         }
+
+        // Independent of scrapeWebsite() above — its own fetch, its own
+        // failure mode — so it runs regardless of whether the scrape itself
+        // succeeded. getSiteStructure() never throws (see lib/siteStructure.js),
+        // so no try/catch is needed here.
+        siteStructure = await getSiteStructure(websiteUrl);
+        console.log(
+          `[siteStructure] ${siteStructure.sections.length} section(s) found: ${siteStructure.sections.map((s) => s.sectionType).join(', ')}`
+        );
       }
       const uploadedFilesText = await extractUploadedFilesText(req.files?.files, warnings);
       await setStage(generationId, 'prompt_compilation', 'running');
@@ -530,6 +546,7 @@ router.post('/', uploadFields, async (req, res) => {
         COMPANY_DATA: companyDataBlock,
         USER_PREFERENCES: userPreferences,
         PROJECT_ID: newProjectId,
+        SITE_STRUCTURE: siteStructure?.sections?.length ? JSON.stringify(siteStructure.sections, null, 2) : '',
       });
       await setStage(generationId, 'prompt_compilation', 'done');
     }
@@ -591,6 +608,7 @@ router.post('/', uploadFields, async (req, res) => {
         status,
         scraped_text: scrapedText || null,
         theme: mode === 'update' ? null : theme || null,
+        site_structure: siteStructure?.sections ?? null,
       })
       .eq('id', generationId);
     if (generationError) {

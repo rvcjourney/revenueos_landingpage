@@ -199,3 +199,11 @@ alter table lpb_projects add column if not exists lead_email text;
 -- — null when no logo was uploaded, which is a completely valid case (the
 -- generated site falls back to a text wordmark).
 alter table lpb_projects add column if not exists logo_url text;
+
+-- Raw section-by-section JSON from lib/siteStructure.js's getSiteStructure()
+-- (new-project mode only, when a websiteUrl was scraped) — null if no
+-- websiteUrl was given, if extraction/classification found nothing usable
+-- (a client-rendered SPA shell, a fetch/Claude failure), or for update-mode
+-- generations, which never call it. Log-only/persist-only for now — not yet
+-- read anywhere else in the pipeline (CREATE_PROMPT/fill() are untouched).
+alter table lpb_generations add column if not exists site_structure jsonb;

@@ -25,7 +25,7 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 // bloat the Claude compile input unbounded.
 const MAX_UPLOADED_TEXT_CHARS = 40000;
 
-async function callClaude(prompt) {
+export async function callClaude(prompt) {
   const response = await anthropic.messages.create({
     model: 'claude-sonnet-4-6',
     max_tokens: 8192,
@@ -255,7 +255,7 @@ export async function scrapeWebsite(url) {
   }
 }
 
-function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText }) {
+export function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText }) {
   return `Compile this into a COMPANY_DATA block: company name, positioning, what they do, services, target customers, pain points, differentiators, stats, industries, contact details, CTA wording, tone — plus, for each client success story or case study present in the provided data, preserve the full detail available: client (or client type if anonymized), industry, the challenge/problem, the approach taken, and the measurable outcome/results — do not compress these into a single line; keep them as structured multi-field entries. Only use provided facts, never invent. Output only the block.
 
 Company name: ${companyName || 'Not provided'}
@@ -302,7 +302,7 @@ async function extractFileText(file) {
 // handful of small documents, not worth parallelizing). Never throws — a
 // single bad/corrupt file is skipped and reported in `warnings`, matching
 // scrapeWebsite()'s "a failure never fails the whole request" convention.
-async function extractUploadedFilesText(files, warnings) {
+export async function extractUploadedFilesText(files, warnings) {
   if (!files || !files.length) return '';
   const blocks = [];
   for (const file of files) {
@@ -399,7 +399,7 @@ const THEME_INSTRUCTIONS = {
 // deliberately NOT phrased as a soft "prefer these" suggestion the way fonts
 // are. Same "emit nothing extra when none were detected" convention as
 // fonts otherwise.
-function buildUserPreferences(theme, detectedFonts = [], detectedColors = []) {
+export function buildUserPreferences(theme, detectedFonts = [], detectedColors = []) {
   const themeInstruction = THEME_INSTRUCTIONS[theme] || THEME_INSTRUCTIONS.default;
   const parts = [themeInstruction];
   if (detectedFonts.length) {

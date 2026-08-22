@@ -25,8 +25,17 @@ export async function fetchFileText(org, repoName, ref, filePath) {
   return Buffer.from(data.content, 'base64').toString('utf8');
 }
 
+// Returns `null` — not a throw — for a brand-new, zero-commit repo: GitHub
+// returns 409 ("Git Repository is empty.") for this exact ref lookup against
+// an empty repo (confirmed against a real client-<slug> repo just created by
+// ensureRepo(), generation da02ef82), and would return a plain 404 for an
+// ordinary missing-ref case on a non-empty repo — both mean the same thing
+// to commitFilesToRepo() below: there is no existing branch to build on top
+// of, so it must construct an initial (parentless) commit instead. Any OTHER
+// non-ok status is still a real error and still throws, unchanged.
 async function getBranchHeadSha(org, repoName, branch) {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers: githubHeaders() });
+  if (res.status === 404 || res.status === 409) return null;
   if (!res.ok) throw new Error(`Failed to fetch branch ref: HTTP ${res.status}`);
   const data = await res.json();
   return data.object.sha;
@@ -57,22 +66,35 @@ async function createBlob(org, repoName, content, encoding = 'utf-8') {
   return data.sha;
 }
 
+// `baseTreeSha` is `null` for a repo's very first commit (nothing to base a
+// delta on yet) — the `base_tree` KEY must be entirely ABSENT from the
+// request body in that case, not present with a null/empty-string value;
+// GitHub rejects a literal null there. Omitting the key entirely is also
+// exactly what GitHub's own docs specify for building a tree from scratch.
 async function createTree(org, repoName, baseTreeSha, entries) {
+  const body = { tree: entries };
+  if (baseTreeSha) body.base_tree = baseTreeSha;
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/trees`, {
     method: 'POST',
     headers: githubHeaders(),
-    body: JSON.stringify({ base_tree: baseTreeSha, tree: entries }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`Failed to create tree: HTTP ${res.status}`);
   const data = await res.json();
   return data.sha;
 }
 
-async function createCommit(org, repoName, message, treeSha, parentSha) {
+// `parents` is now an explicit ARRAY the caller builds — [] for a repo's
+// very first (root) commit, [headSha] for every normal commit — rather than
+// this function wrapping a single sha internally. GitHub's "create a commit"
+// API accepts an empty array for parents to mean "root commit", so unlike
+// createTree()'s base_tree, this key is always safe to include as-is; only
+// its VALUE changes between the two cases.
+async function createCommit(org, repoName, message, treeSha, parents) {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/commits`, {
     method: 'POST',
     headers: githubHeaders(),
-    body: JSON.stringify({ message, tree: treeSha, parents: [parentSha] }),
+    body: JSON.stringify({ message, tree: treeSha, parents }),
   });
   if (!res.ok) throw new Error(`Failed to create commit: HTTP ${res.status}`);
   const data = await res.json();
@@ -97,6 +119,22 @@ async function updateBranchRef(org, repoName, branch, commitSha) {
   }
 }
 
+// Creates a brand-new ref — used ONLY for a repo's very first commit, where
+// refs/heads/<branch> doesn't exist at all yet. PATCHing a nonexistent ref
+// (updateBranchRef() above) 404s/422s; this is the correct primitive for
+// that case (POST /git/refs, not PATCH /git/refs/heads/<branch>).
+async function createBranchRef(org, repoName, branch, commitSha) {
+  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/refs`, {
+    method: 'POST',
+    headers: githubHeaders(),
+    body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Failed to create branch ref (initial commit): HTTP ${res.status} ${text}`);
+  }
+}
+
 // Generic "write N files to a repo in one commit" primitive — head sha ->
 // base tree -> one blob per file -> tree -> commit -> ref update. Pulled out
 // of publishPage() below (which now just calls this with its own two files)
@@ -116,15 +154,25 @@ async function updateBranchRef(org, repoName, branch, commitSha) {
 // above — unchanged behavior for them.
 export async function commitFilesToRepo(org, repoName, branch, files, message) {
   const headSha = await getBranchHeadSha(org, repoName, branch);
-  const baseTreeSha = await getCommitTreeSha(org, repoName, headSha);
+  // Empty repo (headSha === null, see getBranchHeadSha()'s own comment):
+  // nothing to base a tree on, no parent commit — the block below builds a
+  // genuine root commit instead. Every existing (non-empty-repo) caller,
+  // including PSEO's own publishPage()/pseoRoutes.js call sites, always gets
+  // a real headSha back here — for them, everything from this line down is
+  // byte-for-byte the same sequence of GitHub API calls as before this fix.
+  const baseTreeSha = headSha ? await getCommitTreeSha(org, repoName, headSha) : null;
   const treeEntries = [];
   for (const file of files) {
     const blobSha = await createBlob(org, repoName, file.content, file.encoding);
     treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blobSha });
   }
   const newTreeSha = await createTree(org, repoName, baseTreeSha, treeEntries);
-  const newCommitSha = await createCommit(org, repoName, message, newTreeSha, headSha);
-  await updateBranchRef(org, repoName, branch, newCommitSha);
+  const newCommitSha = await createCommit(org, repoName, message, newTreeSha, headSha ? [headSha] : []);
+  if (headSha) {
+    await updateBranchRef(org, repoName, branch, newCommitSha);
+  } else {
+    await createBranchRef(org, repoName, branch, newCommitSha);
+  }
   return newCommitSha;
 }
 

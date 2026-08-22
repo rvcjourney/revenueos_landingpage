@@ -1,0 +1,105 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { supabase } from './supabase.js';
+import { setStage } from './stages.js';
+import { runExclusiveForProject, ensureRepo } from './githubSync.js';
+import { runValidation } from './validate.js';
+import { commitFilesToRepo } from '../pseo/publishPage.js';
+
+// Shared by server/routes/generate.js (fresh HTML-gen build, right after
+// generateSite() produces html-site/ on disk) AND server/routes/
+// generations.js (POST /:id/resume?from=github_sync for an HTML-gen
+// generation stuck at that stage) — the exact same "push whatever's on disk,
+// then continue the generator-agnostic chain" sequence, factored out here so
+// the two call sites can never drift apart (CLAUDE.md §10's "own file only
+// if shared across multiple files" rule).
+
+// GitHub's blob-create endpoint (createBlob(), server/pseo/publishPage.js)
+// supports both encodings explicitly — 'utf-8' for text, 'base64' for
+// binary (pushing a binary image buffer through as a plain 'utf-8' string
+// would corrupt it, since utf-8 "encoding" of arbitrary bytes is lossy).
+// Every generated page (.html) is text; every generated image in
+// html-site/assets/ (whatever extension the design/html agent's own
+// manifest chose) is binary. Anything with an extension in neither set is
+// silently skipped rather than guessed at.
+const TEXT_FILE_EXTENSIONS = new Set(['.html']);
+const BINARY_FILE_EXTENSIONS = new Set(['.webp', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.gif', '.woff2', '.woff', '.ttf', '.otf']);
+
+// Walks a generateSite() run's html-site/ directory recursively (including
+// assets/), returning [{ path, content, encoding? }] with POSIX-style
+// relative paths — GitHub's API always expects '/', never a Windows '\\',
+// regardless of the host OS this server happens to run on. An empty (or
+// entirely absent) assets/ dir — the normal case whenever Gemini billing/
+// credits are unavailable, same as the Replit path today — simply
+// contributes zero entries here, not an error.
+export async function collectSiteFiles(dir, baseDir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectSiteFiles(full, baseDir)));
+      continue;
+    }
+    const ext = path.extname(entry.name).toLowerCase();
+    const relPath = path.relative(baseDir, full).split(path.sep).join('/');
+    if (TEXT_FILE_EXTENSIONS.has(ext)) {
+      const content = await fs.readFile(full, 'utf8');
+      files.push({ path: relPath, content });
+    } else if (BINARY_FILE_EXTENSIONS.has(ext)) {
+      const buffer = await fs.readFile(full);
+      files.push({ path: relPath, content: buffer.toString('base64'), encoding: 'base64' });
+    }
+  }
+  return files;
+}
+
+// Pushes an already-on-disk html-site/ directory to GitHub and continues the
+// generator-agnostic downstream chain (validation -> image_verification ->
+// deployment -> live, all inside runValidation() itself, { static: true }).
+// Always resolves (never throws past its own try/catch) — every failure
+// path is a setStage(..., 'failed', ...) call instead, same "this always
+// runs fire-and-forget, an unhandled rejection here would be invisible"
+// convention as generate.js's own runHtmlGenBuild().
+export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir }) {
+  try {
+    const files = await collectSiteFiles(siteDir, siteDir);
+    if (!files.some((f) => f.path.endsWith('.html'))) {
+      await setStage(generationId, 'github_sync', 'failed', 'No HTML files were produced to push');
+      return;
+    }
+
+    const org = process.env.GITHUB_ORG;
+    const repoName = `client-${projectId}`;
+
+    await setStage(generationId, 'github_sync', 'running');
+    const ensured = await ensureRepo(repoName);
+    if (!ensured.ok) {
+      await setStage(generationId, 'github_sync', 'failed', ensured.error);
+      return;
+    }
+
+    let sha;
+    try {
+      sha = await runExclusiveForProject(projectId, () =>
+        commitFilesToRepo(org, repoName, 'main', files, `automated static build ${generationId}`)
+      );
+    } catch (err) {
+      await setStage(generationId, 'github_sync', 'failed', err.message);
+      return;
+    }
+
+    const { error: repoUpdateError } = await supabase
+      .from('lpb_projects')
+      .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: sha })
+      .eq('id', projectId);
+    if (repoUpdateError) console.error('Supabase update to lpb_projects (github fields) failed:', repoUpdateError);
+
+    await setStage(generationId, 'github_sync', 'done');
+
+    await runValidation(generationId, projectId, org, repoName, sha, { static: true });
+  } catch (err) {
+    console.error(`[gen:${generationId}] pushHtmlSiteAndContinue failed:`, err);
+    await setStage(generationId, 'github_sync', 'failed', err.message);
+  }
+}

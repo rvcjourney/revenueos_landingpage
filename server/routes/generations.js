@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { supabase } from '../lib/supabase.js';
 import { setStage, STAGES } from '../lib/stages.js';
 import { cancelBuildPoll, storeImageManifest, completeBuildAndContinue } from '../lib/buildPoller.js';
@@ -6,9 +8,11 @@ import { runGithubSync } from '../lib/githubSync.js';
 import { runValidation } from '../lib/validate.js';
 import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
+import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
+import genConfig from '../gen/config.js';
 
 const router = createRouter();
 
@@ -153,9 +157,28 @@ router.post('/:id/resume', async (req, res) => {
     });
   }
 
-  const replId = getStructuredContent(gen.bridge_response)?.replId;
-  if (!replId) {
-    return res.status(400).json({ error: 'Could not determine replId for this generation — cannot resume' });
+  // HTML-vs-Replit signal: an HTML-gen generation (server/gen, behind
+  // USE_HTML_GEN — see generate.js's runHtmlGenBuild()) never calls the MCP
+  // bridge at all, so bridge_response is never set for it — not at insert
+  // time, and no later write sets it either (unlike the Replit path, which
+  // always writes bridge_response — even {ok:false, data:{error:...}} on a
+  // failed bridge call — in its own final lpb_generations update before
+  // responding). By the time a generation can reach this route at all, every
+  // Replit-path row has therefore already had bridge_response written, so
+  // "no bridge_response" reliably means "this is an HTML-gen row" for any
+  // generation whose stage is replit_building or later — earlier stages
+  // (scraping/prompt_compilation) are already rejected above. repl_id being
+  // null is NOT used as the primary signal on its own: a rare historical
+  // edge case (CLAUDE.md §5/§11's ".result-wrapper" incident) could in
+  // theory leave a genuine Replit-path project row with repl_id: null too.
+  const isHtmlGen = !gen.bridge_response;
+
+  let replId = null;
+  if (!isHtmlGen) {
+    replId = getStructuredContent(gen.bridge_response)?.replId;
+    if (!replId) {
+      return res.status(400).json({ error: 'Could not determine replId for this generation — cannot resume' });
+    }
   }
 
   let project = null;
@@ -169,66 +192,163 @@ router.post('/:id/resume', async (req, res) => {
   }
 
   let resumeFn;
-  switch (stage) {
-    case 'replit_building':
-      // Same skipImages consistency as POST /:id/complete above — an
-      // update-mode generation resumed from here shouldn't regenerate images.
-      resumeFn = () => completeBuildAndContinue(generationId, replId, gen.mode === 'update');
-      break;
-    case 'image_manifest':
-      resumeFn = () => storeImageManifest(generationId, replId);
-      break;
-    case 'image_generation':
-    case 'image_injection':
-      if (!gen.image_manifest) {
-        return res.status(400).json({ error: 'No stored image manifest to resume image generation from' });
-      }
-      // Re-runs the whole manifest, including entries that already
-      // succeeded last time — this is correct but not optimally cheap; see
-      // CLAUDE.md §7 for the known limitation.
-      resumeFn = () => generateAndInjectImages(generationId, replId, gen.image_manifest);
-      break;
-    case 'github_sync':
-      resumeFn = () => runGithubSync(generationId, replId);
-      break;
-    case 'validation': {
-      if (!project?.github_repo || !project?.last_pushed_commit) {
-        return res.status(400).json({ error: 'Missing github_repo/last_pushed_commit — resume github_sync first' });
-      }
-      const slashIdx = project.github_repo.indexOf('/');
-      const org = project.github_repo.slice(0, slashIdx);
-      const repoName = project.github_repo.slice(slashIdx + 1);
-      resumeFn = () => runValidation(generationId, gen.project_id, org, repoName, project.last_pushed_commit);
-      break;
-    }
-    case 'image_verification':
-      if (!project?.github_repo) {
-        return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
-      }
-      // Only continues on to deployment if verification actually passes (or
-      // legitimately found nothing to verify) — same gate validate.js's own
-      // continuation uses, so resuming from here can never skip straight to
-      // deployment past a genuine image_verification failure.
-      resumeFn = async () => {
-        const result = await ensureImagesPresent(generationId);
-        if (result.ok) {
-          await runDeployment(generationId, gen.project_id, project.github_repo);
+
+  if (isHtmlGen) {
+    // HTML-gen generator-agnostic downstream chain — same stages as the
+    // Replit path from github_sync onward (validation/image_verification/
+    // deployment/live all run inside runValidation() itself), but every
+    // validation/deployment call here must carry { static: true } — a
+    // pushed static-HTML site has no Vite monorepo to locate and no build
+    // step to check for; omitting this flag is exactly the bug this resume
+    // path is fixing (see CLAUDE.md's own audit note on this).
+    switch (stage) {
+      case 'replit_building':
+        // HTML-gen has no async external build to poll — generateSite() and
+        // the downstream push already run synchronously inside one
+        // fire-and-forget call (runHtmlGenBuild()). A generation stuck
+        // 'running' here means the server died mid-generateSite() call —
+        // the only way to resume is to run generateSite() again from
+        // scratch, which necessarily re-spends real Claude/Gemini credits
+        // (the compiled COMPANY_DATA text isn't persisted anywhere for this
+        // path — see CLAUDE.md's own trace). Deliberately NOT done
+        // automatically; same "never silently regenerate" principle as the
+        // scraping/prompt_compilation rejection above.
+        return res.status(400).json({
+          error:
+            'Cannot resume "replit_building" for an HTML-gen generation — the site was never finished generating, and resuming would require regenerating it from scratch (real Claude/Gemini cost). Submit a new generation instead.',
+        });
+      case 'image_manifest':
+      case 'image_generation':
+      case 'image_injection':
+        // These are Replit-only stages (server/lib/buildPoller.js /
+        // imagePipeline.js) — the HTML-gen pipeline generates and writes its
+        // own images directly into html-site/assets/ inside generateSite()
+        // itself, before anything is ever pushed, so a generation actually
+        // stuck at one of these stage names could not really be HTML-gen in
+        // the first place.
+        return res.status(400).json({
+          error: `Stage "${stage}" does not apply to HTML-gen generations (no separate image-manifest step) — cannot resume from here.`,
+        });
+      case 'github_sync': {
+        // The one case this fix specifically targets: re-collect whatever
+        // generateSite() already wrote to disk and re-enter the same push
+        // + validate/deploy chain generate.js's own fresh-build path uses
+        // (server/lib/htmlSitePush.js — shared, not reimplemented).
+        if (!gen.project_id) {
+          return res.status(400).json({ error: 'This generation has no project_id — cannot resume' });
         }
-      };
-      break;
-    case 'deployment':
-    case 'live':
-      if (!project?.github_repo) {
-        return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
+        const siteDir = path.join(genConfig.runDir(gen.project_id), 'html-site');
+        try {
+          await fs.access(siteDir);
+        } catch {
+          // Flagged, not silently regenerated — the run directory not
+          // existing means this generation's site files are gone (e.g. never
+          // written, or removed since), and re-collecting from disk is
+          // impossible. Resuming from here would require a full
+          // regeneration, which this route deliberately never does on its
+          // own.
+          return res.status(400).json({
+            error: `Cannot resume "github_sync" — no generated site files found on disk at ${siteDir}. The site must be regenerated from scratch to resume (not done automatically here).`,
+          });
+        }
+        resumeFn = () => pushHtmlSiteAndContinue({ generationId, projectId: gen.project_id, siteDir });
+        break;
       }
-      resumeFn = () => runDeployment(generationId, gen.project_id, project.github_repo);
-      break;
-    default:
-      return res.status(400).json({ error: `Unknown stage "${stage}"` });
+      case 'validation': {
+        if (!project?.github_repo || !project?.last_pushed_commit) {
+          return res.status(400).json({ error: 'Missing github_repo/last_pushed_commit — resume github_sync first' });
+        }
+        const slashIdx = project.github_repo.indexOf('/');
+        const org = project.github_repo.slice(0, slashIdx);
+        const repoName = project.github_repo.slice(slashIdx + 1);
+        resumeFn = () =>
+          runValidation(generationId, gen.project_id, org, repoName, project.last_pushed_commit, { static: true });
+        break;
+      }
+      case 'image_verification':
+        if (!project?.github_repo) {
+          return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
+        }
+        resumeFn = async () => {
+          const result = await ensureImagesPresent(generationId);
+          if (result.ok) {
+            await runDeployment(generationId, gen.project_id, project.github_repo, { static: true });
+          }
+        };
+        break;
+      case 'deployment':
+      case 'live':
+        if (!project?.github_repo) {
+          return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
+        }
+        resumeFn = () => runDeployment(generationId, gen.project_id, project.github_repo, { static: true });
+        break;
+      default:
+        return res.status(400).json({ error: `Unknown stage "${stage}"` });
+    }
+  } else {
+    // Replit path — UNCHANGED from before this fix.
+    switch (stage) {
+      case 'replit_building':
+        // Same skipImages consistency as POST /:id/complete above — an
+        // update-mode generation resumed from here shouldn't regenerate images.
+        resumeFn = () => completeBuildAndContinue(generationId, replId, gen.mode === 'update');
+        break;
+      case 'image_manifest':
+        resumeFn = () => storeImageManifest(generationId, replId);
+        break;
+      case 'image_generation':
+      case 'image_injection':
+        if (!gen.image_manifest) {
+          return res.status(400).json({ error: 'No stored image manifest to resume image generation from' });
+        }
+        // Re-runs the whole manifest, including entries that already
+        // succeeded last time — this is correct but not optimally cheap; see
+        // CLAUDE.md §7 for the known limitation.
+        resumeFn = () => generateAndInjectImages(generationId, replId, gen.image_manifest);
+        break;
+      case 'github_sync':
+        resumeFn = () => runGithubSync(generationId, replId);
+        break;
+      case 'validation': {
+        if (!project?.github_repo || !project?.last_pushed_commit) {
+          return res.status(400).json({ error: 'Missing github_repo/last_pushed_commit — resume github_sync first' });
+        }
+        const slashIdx = project.github_repo.indexOf('/');
+        const org = project.github_repo.slice(0, slashIdx);
+        const repoName = project.github_repo.slice(slashIdx + 1);
+        resumeFn = () => runValidation(generationId, gen.project_id, org, repoName, project.last_pushed_commit);
+        break;
+      }
+      case 'image_verification':
+        if (!project?.github_repo) {
+          return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
+        }
+        // Only continues on to deployment if verification actually passes (or
+        // legitimately found nothing to verify) — same gate validate.js's own
+        // continuation uses, so resuming from here can never skip straight to
+        // deployment past a genuine image_verification failure.
+        resumeFn = async () => {
+          const result = await ensureImagesPresent(generationId);
+          if (result.ok) {
+            await runDeployment(generationId, gen.project_id, project.github_repo);
+          }
+        };
+        break;
+      case 'deployment':
+      case 'live':
+        if (!project?.github_repo) {
+          return res.status(400).json({ error: 'Missing github_repo — resume github_sync first' });
+        }
+        resumeFn = () => runDeployment(generationId, gen.project_id, project.github_repo);
+        break;
+      default:
+        return res.status(400).json({ error: `Unknown stage "${stage}"` });
+    }
   }
 
   resumeFn().catch((err) => console.error(`Resume failed for generation ${generationId} at stage ${stage}:`, err));
-  res.json({ ok: true, resumedFrom: stage });
+  res.json({ ok: true, resumedFrom: stage, htmlGen: isHtmlGen });
 });
 
 export default router;

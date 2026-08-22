@@ -25,6 +25,15 @@ export async function fetchFileText(org, repoName, ref, filePath) {
   return Buffer.from(data.content, 'base64').toString('utf8');
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// A few tries is enough to clear the race and cheap enough not to matter for
+// the normal (already-populated-repo, first-try-succeeds) case.
+const HEAD_SHA_RETRY_ATTEMPTS = 4;
+const HEAD_SHA_RETRY_DELAY_MS = 1500;
+
 // Returns `null` — not a throw — for a brand-new, zero-commit repo: GitHub
 // returns 409 ("Git Repository is empty.") for this exact ref lookup against
 // an empty repo (confirmed against a real client-<slug> repo just created by
@@ -33,12 +42,34 @@ export async function fetchFileText(org, repoName, ref, filePath) {
 // to commitFilesToRepo() below: there is no existing branch to build on top
 // of, so it must construct an initial (parentless) commit instead. Any OTHER
 // non-ok status is still a real error and still throws, unchanged.
+//
+// Retries a few times (with a short delay) on a 404/409 before giving up —
+// GitHub creates a repo's `auto_init` seed commit/branch asynchronously
+// (see ensureRepo({ autoInit: true }), githubSync.js), so the very next
+// request after ensureRepo() returns can still race that seed and see a
+// transient 404/409 even though the repo won't really stay empty. An
+// already-populated repo (the normal PSEO case, or a second+ commit to an
+// existing HTML-gen repo) always succeeds on the first attempt, so this adds
+// no latency there. A genuinely empty repo (auto_init not requested, or the
+// seed somehow never landed) still correctly returns null after exhausting
+// retries, taking the existing initial-commit fallback path in
+// commitFilesToRepo() below unchanged — this retry only closes the race, it
+// doesn't change what happens when there's truly nothing to find.
 async function getBranchHeadSha(org, repoName, branch) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers: githubHeaders() });
-  if (res.status === 404 || res.status === 409) return null;
-  if (!res.ok) throw new Error(`Failed to fetch branch ref: HTTP ${res.status}`);
-  const data = await res.json();
-  return data.object.sha;
+  for (let attempt = 1; attempt <= HEAD_SHA_RETRY_ATTEMPTS; attempt++) {
+    const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers: githubHeaders() });
+    if (res.status === 404 || res.status === 409) {
+      if (attempt < HEAD_SHA_RETRY_ATTEMPTS) {
+        await delay(HEAD_SHA_RETRY_DELAY_MS);
+        continue;
+      }
+      return null;
+    }
+    if (!res.ok) throw new Error(`Failed to fetch branch ref: HTTP ${res.status}`);
+    const data = await res.json();
+    return data.object.sha;
+  }
+  return null;
 }
 
 async function getCommitTreeSha(org, repoName, commitSha) {

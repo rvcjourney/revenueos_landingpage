@@ -56,12 +56,25 @@ export function githubHeaders() {
 // Exported for the HTML-pipeline branch (server/routes/generate.js, behind
 // USE_HTML_GEN) — same repo-creation need as this file's own git_sync stage,
 // reused rather than re-POSTing the same GitHub endpoint a second way.
-export async function ensureRepo(repoName) {
+// `autoInit` defaults to false, preserving this function's exact original
+// behavior for its existing caller below (the Replit `agent` export
+// provider's own git_sync stage) — that provider does its own `git init` +
+// push from scratch on the Agent's side, with no relationship to any commit
+// GitHub might seed itself; if the remote already had an auto_init'd initial
+// commit the Agent doesn't know about, its first push (force-with-lease with
+// no known remote-tracking ref, falling back to a plain `push -u`) would
+// very likely be rejected as non-fast-forward. Only the HTML-pipeline
+// caller (server/lib/htmlSitePush.js) opts into `autoInit: true` — it pushes
+// via the GitHub Git Data API directly (commitFilesToRepo(), see
+// server/pseo/publishPage.js), which builds its tree/commit from whatever
+// branch state actually exists, so a seeded initial commit is just a normal
+// (harmless) base to build on top of, not a conflict.
+export async function ensureRepo(repoName, { autoInit = false } = {}) {
   try {
     const res = await fetch(`${GITHUB_API}/orgs/${process.env.GITHUB_ORG}/repos`, {
       method: 'POST',
       headers: githubHeaders(),
-      body: JSON.stringify({ name: repoName, private: true, auto_init: false }),
+      body: JSON.stringify({ name: repoName, private: true, auto_init: autoInit }),
     });
     if (res.ok) return { ok: true, created: true };
     if (res.status === 422) return { ok: true, created: false };

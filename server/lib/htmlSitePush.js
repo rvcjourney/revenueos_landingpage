@@ -73,7 +73,22 @@ export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir
     const repoName = `client-${projectId}`;
 
     await setStage(generationId, 'github_sync', 'running');
-    const ensured = await ensureRepo(repoName);
+    // autoInit: true — this repo is only ever populated by this file's own
+    // commitFilesToRepo() (the GitHub Git Data API), never a Replit Agent
+    // `git push`, so a GitHub-seeded initial commit/README is just a normal
+    // base to build on top of, not a conflict (see ensureRepo()'s own
+    // comment in githubSync.js for why the Replit path can't do the same).
+    // Seeding the repo means it's never truly empty by the time
+    // commitFilesToRepo() runs — both the branch-ref 404/409 AND a genuine
+    // empty-repo blob-create 409 (confirmed against a real repo, generation
+    // 3a1b1044 — GitHub's blob endpoint itself can 409 on a zero-commit
+    // repo, not just the branch-ref lookup the previous fix handled) are
+    // avoided at the source. commitFilesToRepo()'s own empty-repo fallback
+    // path stays in place regardless, as a harmless safety net for the rare
+    // case auto_init's seed commit somehow isn't there yet even after
+    // getBranchHeadSha()'s retry below, or for any other caller that hits
+    // this function against a genuinely empty repo in the future.
+    const ensured = await ensureRepo(repoName, { autoInit: true });
     if (!ensured.ok) {
       await setStage(generationId, 'github_sync', 'failed', ensured.error);
       return;

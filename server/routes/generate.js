@@ -3,6 +3,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import * as cheerio from 'cheerio';
 import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { supabase } from '../lib/supabase.js';
 import { callBridgeTool, findReplId } from '../lib/mcpBridge.js';
 import { makeProjectId } from '../lib/slug.js';
@@ -11,6 +13,11 @@ import { startBuildPoll } from '../lib/buildPoller.js';
 import { getSiteStructure } from '../lib/siteStructure.js';
 import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 import { createRouter } from '../lib/asyncHandler.js';
+import { runExclusiveForProject, ensureRepo } from '../lib/githubSync.js';
+import { runValidation } from '../lib/validate.js';
+import { commitFilesToRepo } from '../pseo/publishPage.js';
+import { generateSite } from '../gen/generateSite.js';
+import genConfig from '../gen/config.js';
 
 const router = createRouter();
 // Two distinct file fields in one multipart request — 'files' (company
@@ -375,6 +382,128 @@ async function uploadLogo(file, projectId, warnings) {
   return data.publicUrl;
 }
 
+// ==== HTML-pipeline branch (server/gen), behind USE_HTML_GEN ====
+
+// GitHub's blob-create endpoint (createBlob(), server/pseo/publishPage.js)
+// now supports both encodings explicitly — 'utf-8' for text, 'base64' for
+// binary (pushing a binary image buffer through as a plain 'utf-8' string
+// would corrupt it, since utf-8 "encoding" of arbitrary bytes is lossy).
+// Every generated page (.html) is text; every generated image in
+// html-site/assets/ (whatever extension the design/html agent's own
+// manifest chose) is binary. Anything with an extension in neither set is
+// silently skipped rather than guessed at.
+const TEXT_FILE_EXTENSIONS = new Set(['.html']);
+const BINARY_FILE_EXTENSIONS = new Set(['.webp', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.gif', '.woff2', '.woff', '.ttf', '.otf']);
+
+// Walks a generateSite() run's html-site/ directory recursively (now
+// including assets/, previously skipped entirely), returning
+// [{ path, content, encoding? }] with POSIX-style relative paths — GitHub's
+// API always expects '/', never a Windows '\\', regardless of the host OS
+// this server happens to run on. An empty (or entirely absent) assets/ dir
+// — the normal case whenever Gemini billing/credits are unavailable, same
+// as the Replit path today — simply contributes zero entries here, not an
+// error: fs.readdir on an empty directory returns [], and generateSite()
+// itself already guarantees html-site/assets/ exists (created in its own
+// verify stage) even when nothing was ever generated into it.
+async function collectSiteFiles(dir, baseDir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectSiteFiles(full, baseDir)));
+      continue;
+    }
+    const ext = path.extname(entry.name).toLowerCase();
+    const relPath = path.relative(baseDir, full).split(path.sep).join('/');
+    if (TEXT_FILE_EXTENSIONS.has(ext)) {
+      const content = await fs.readFile(full, 'utf8');
+      files.push({ path: relPath, content });
+    } else if (BINARY_FILE_EXTENSIONS.has(ext)) {
+      const buffer = await fs.readFile(full);
+      files.push({ path: relPath, content: buffer.toString('base64'), encoding: 'base64' });
+    }
+  }
+  return files;
+}
+
+// Runs the whole server/gen pipeline for one fresh build and feeds its
+// result into the SAME generator-agnostic downstream chain the Replit path
+// already uses from github_sync onward (see CLAUDE.md's own trace of that
+// chain) — never re-implemented, only entered differently. Always resolves
+// (never throws past its own try/catch) — every failure path is a
+// setStage(..., 'failed', ...) call instead, since this always runs
+// fire-and-forget (see the call site below) and an unhandled rejection here
+// would otherwise be invisible.
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText }) {
+  try {
+    const result = await generateSite({
+      runName: projectId,
+      projectId,
+      intent: { preset: intent || 'other', freeText: intentFreeText || '' },
+      websiteUrl,
+      userData,
+      config: genConfig,
+      onProgress(stage, detail) {
+        console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
+      },
+    });
+
+    if (!result.ok) {
+      await setStage(generationId, 'replit_building', 'failed', `[${result.stage}] ${result.error}`);
+      return;
+    }
+    if (result.errors.length) {
+      console.warn(`[gen:${generationId}] completed with ${result.errors.length} page-level error(s):`, result.errors);
+    }
+    await setStage(generationId, 'replit_building', 'done');
+
+    const files = await collectSiteFiles(result.siteDir, result.siteDir);
+    if (!files.some((f) => f.path.endsWith('.html'))) {
+      await setStage(generationId, 'github_sync', 'failed', 'No HTML files were produced to push');
+      return;
+    }
+
+    const org = process.env.GITHUB_ORG;
+    const repoName = `client-${projectId}`;
+
+    await setStage(generationId, 'github_sync', 'running');
+    const ensured = await ensureRepo(repoName);
+    if (!ensured.ok) {
+      await setStage(generationId, 'github_sync', 'failed', ensured.error);
+      return;
+    }
+
+    let sha;
+    try {
+      sha = await runExclusiveForProject(projectId, () =>
+        commitFilesToRepo(org, repoName, 'main', files, `automated static build ${generationId}`)
+      );
+    } catch (err) {
+      await setStage(generationId, 'github_sync', 'failed', err.message);
+      return;
+    }
+
+    const { error: repoUpdateError } = await supabase
+      .from('lpb_projects')
+      .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: sha })
+      .eq('id', projectId);
+    if (repoUpdateError) console.error('Supabase update to lpb_projects (github fields) failed:', repoUpdateError);
+
+    await setStage(generationId, 'github_sync', 'done');
+
+    // validation -> image_verification -> deployment -> live all run inside
+    // runValidation() itself, exactly as they already do for the Replit
+    // path (githubSync.js:241) — fully generator-agnostic from here.
+    // { static: true } only changes which checks validation runs internally
+    // (see validate.js); nothing else about this call differs.
+    await runValidation(generationId, projectId, org, repoName, sha, { static: true });
+  } catch (err) {
+    console.error(`[gen:${generationId}] HTML-pipeline build failed:`, err);
+    await setStage(generationId, 'replit_building', 'failed', err.message);
+  }
+}
+
 const THEME_INSTRUCTIONS = {
   dark: 'Use a dark theme: dark backgrounds, light text, high-contrast accent colors.',
   warm: 'Use a warm theme: warm color palette (terracotta, amber, cream tones), inviting and human mood.',
@@ -424,7 +553,7 @@ ${companyData || 'None provided'}`;
 }
 
 router.post('/', uploadFields, async (req, res) => {
-  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme } = req.body;
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {
@@ -495,6 +624,11 @@ router.post('/', uploadFields, async (req, res) => {
   // section).
   let siteStructure = null;
   let instruction;
+  // Hoisted out of the new-project branch below (was a `const` scoped to
+  // just that `else` block) — the HTML-pipeline branch (USE_HTML_GEN) needs
+  // this same compiled fact block as its own userData input, from outside
+  // that block's scope.
+  let companyDataBlock = '';
   // Computed once, below, before the prompt is filled — never recomputed
   // later — so the slug baked into the generated site's own lead-capture
   // forms (CREATE_PROMPT's {{PROJECT_ID}}) is guaranteed to match the row
@@ -531,7 +665,7 @@ router.post('/', uploadFields, async (req, res) => {
       }
       const uploadedFilesText = await extractUploadedFilesText(req.files?.files, warnings);
       await setStage(generationId, 'prompt_compilation', 'running');
-      const companyDataBlock = await callClaude(
+      companyDataBlock = await callClaude(
         buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
       );
       const userPreferences = buildUserPreferences(theme, detectedFonts, detectedColors);
@@ -565,6 +699,72 @@ router.post('/', uploadFields, async (req, res) => {
       : { appDescription: instruction, app_stack: 'react_website', userSpecifiedAppName: companyName || 'Untitled' };
 
   await setStage(generationId, 'replit_building', 'running');
+
+  // HTML-pipeline port (server/gen), behind USE_HTML_GEN. Gated to
+  // non-update mode: the new pipeline only ever does a fresh full-site
+  // build (see server/gen/generateSite.js), so an update request always
+  // goes to Replit regardless of the flag.
+  const useHtmlGen = process.env.USE_HTML_GEN === 'true';
+  const isFreshBuild = mode !== 'update';
+
+  if (useHtmlGen && isFreshBuild) {
+    // Minimal project row up front — everything downstream (github_sync's
+    // lpb_projects.update(), runValidation()'s own lookups) needs a row to
+    // already exist at this id, same as the Replit path's own insert below,
+    // just without repl_id (no Replit repl exists for this path) and
+    // without logo handling (not wired into this branch yet — flagged, not
+    // silently dropped).
+    const { data: htmlProject, error: htmlProjectError } = await supabase
+      .from('lpb_projects')
+      .insert({
+        id: newProjectId,
+        repl_id: null,
+        company_name: companyName || 'Untitled',
+        lead_email: leadEmail,
+        intent: intent || null,
+        user_id: req.user.id,
+      })
+      .select()
+      .single();
+    if (htmlProjectError) {
+      console.error('Supabase insert into lpb_projects failed:', htmlProjectError);
+      supabaseErrors.push(`lpb_projects insert: ${htmlProjectError.message}`);
+    }
+    const project =
+      htmlProject || { id: newProjectId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id };
+
+    if (generationId) {
+      const { error: genLinkError } = await supabase.from('lpb_generations').update({ project_id: project.id }).eq('id', generationId);
+      if (genLinkError) console.error('Supabase update to lpb_generations (project_id) failed:', genLinkError);
+    }
+
+    // Fire-and-forget — generateSite() alone can take several minutes
+    // (multiple sequential Claude calls per page), so this must never block
+    // the HTTP response. The UI already polls GET /api/generations/:id for
+    // stage/status; every setStage() call inside runHtmlGenBuild() (and,
+    // downstream, inside runValidation()/runDeployment() themselves) feeds
+    // that exact same polling loop — same pattern the Replit path's own
+    // startBuildPoll() already uses.
+    runHtmlGenBuild({
+      generationId,
+      projectId: project.id,
+      userData: companyDataBlock,
+      websiteUrl,
+      intent,
+      intentFreeText,
+    }).catch((err) => {
+      console.error(`[gen:${generationId}] HTML-pipeline build failed unexpectedly:`, err);
+    });
+
+    return res.json({
+      status: 'pending',
+      project,
+      generationId,
+      ...(supabaseErrors.length && { supabaseError: supabaseErrors.join('; ') }),
+    });
+  }
+
+  // Replit path — UNCHANGED, runs for: flag off, OR update mode.
   const bridgeResult = await callBridgeTool(toolName, toolArgs);
   const status = bridgeResult.ok ? 'success' : 'error';
   const replId = mode === 'update' ? existingProject.repl_id : findReplId(bridgeResult.data);

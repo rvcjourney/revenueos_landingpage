@@ -1,0 +1,202 @@
+// Stage 4b — the SECOND design/build output target, alongside
+// designAgent.js. Turns one page's FINAL written content (contentAgent.js's
+// output — the exact same content designAgent.js consumes) into a real,
+// complete, self-contained static HTML page, using SKILL.md's OWN NATIVE
+// format: semantic HTML + a <style> block + a <script> block, no framework,
+// no build step. designAgent.js exists because THIS pipeline's live
+// scaffold target is React/Next.js; this file exists because that's a
+// pipeline adaptation, not what the skill actually describes when followed
+// literally — this is SKILL.md followed as originally authored. Only the
+// design/build step differs from the designAgent.js path: crawling
+// (crawler.js), planning (plannerAgent.js), and content-writing
+// (contentAgent.js) are all fully reused as-is (see run-html.js, which
+// reads the SAME plan.json/content/<slug>.json a prior run-plan.js/
+// run-content.js run already produced).
+//
+// ONE streaming Claude call per page — NOT anthropic.messages.create() —
+// same established, previously-confirmed lesson dataAgent.js/plannerAgent.js/
+// contentAgent.js/designAgent.js already follow: a plain non-streaming call
+// hangs once the response gets long enough, and a complete HTML document
+// plus a large skill-context prompt is a response of exactly that size.
+
+import Anthropic from '@anthropic-ai/sdk';
+import { loadSkillText, extractFencedBlocks } from './designAgent.js';
+import { detectThemeFromCrawl, firstSaturatedColor } from './assembleSite.js';
+
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+// ==== system prompt ====
+
+// Appended AFTER the full skill text (SKILL.md + references), per this
+// stage's own assembly order — same convention designAgent.js already
+// established: the skill establishes the design authority first, this
+// block then tells the model how that authority applies for THIS output
+// target specifically. Deliberately short (per the same "SKILL.md decides,
+// this only states the few things that actually override it" philosophy
+// designAgent.js's own OPERATING_MODE_BLOCK follows) — there is far less to
+// say here than for the Next.js target, because this target needs almost
+// no adaptation: SKILL.md was ORIGINALLY authored for exactly this format
+// (one HTML file, CSS in a <style> block, vanilla JS), so there is no
+// "disregard the flat-file architecture" caveat to give at all — the one
+// still needed for designAgent.js's React/Next.js target — and no
+// Output Target Note to defer to either.
+const OPERATING_MODE_BLOCK = `================================================================================
+OPERATING MODE (this pipeline's HTML-output adaptation of the skill above — applies now)
+================================================================================
+
+Work autonomously, start to finish — there is no human available to answer a question or approve a step, so never ask one and never pause; decide and proceed.
+
+Build a complete, premium, self-contained static page as SKILL.md specifies: semantic HTML, CSS in a single \`<style>\` block, vanilla JavaScript in a single \`<script>\` block. Follow the skill COMPLETELY — its layout, section rhythm, the industries/services marquee, motion/animation, scroll effects, footer design, and quality bar all apply in full, exactly as written; this is the skill's own native format, not an adaptation of it. No frameworks, no build step, no external CSS/JS files, no CDN dependency — this single HTML file must run entirely on its own, opened directly from disk or served as one flat file plus its assets/ folder.
+
+SCOPE ALL STRUCTURAL/POSITIONING CSS TO IDS OR CLASSES — NEVER a bare element selector like \`nav {\`, \`header {\`, \`section {\`, \`footer {\` for a layout/position/fixed rule, because multiple such elements exist on a real page and a bare selector collides across every one of them (confirmed as a real bug: a bare \`nav { position: fixed; ... }\` rule also pinned an unrelated footer \`<nav class="footer-legal">\` to the top of the page, stacking an empty bar over the real header). The site's header \`<nav>\` MUST carry \`id="nav"\`, and every rule that positions or styles it as the header (\`position: fixed\`/\`sticky\`, its \`.scrolled\` state, any descendant rule, etc.) must be scoped to \`#nav\` — e.g. \`#nav\`, \`#nav.scrolled\` — never a bare \`nav\` selector. Any other \`<nav>\` on the page (a footer's legal-links nav, etc.) must never be affected by the header's own rules — it stays in normal document flow unless its own class explicitly says otherwise. The same scoping discipline applies to every other repeated element type on the page, not just nav.
+
+LOCKED — THE PALETTE, NOT THE DESIGN: use ONLY the brand palette resolved from plan.brand (accent / bg / fg), provided below as literal CSS custom-property values — declare them (e.g. on \`:root\`) and use them for every color anywhere on the page; never a different or invented hex value. The canvas mode (light vs dark) is already resolved from the real scraped site, provided below — design WITH that mode, never against it. In every OTHER respect — layout, composition, typography, motion, section count and order — the skill decides.
+
+Use the provided CONTACT details for the footer/contact section exactly as given — never invent a phone number, email, or address beyond what's provided. Use the provided PAGE CONTENT as this page's copy, verbatim: grounded source material, not a prompt to paraphrase or invent beyond — you arrange, structure, group, and pace it into a real designed page, but every fact/claim on the page must trace back to it.
+
+Every site includes a working contact form (fields: Name, Email, Phone, Company, Message) at the end of the home page and on the Contact page — the same form design in both places. Build it as a real HTML \`<form>\` styled with the brand tokens, paired with a clear submit button using the site's primary CTA styling. On submit, prevent the default form submission and use vanilla JS \`fetch\` to POST JSON to \`https://studio.b2botix.ai/api/leads\` with body \`{ projectId, name, email, phone, company, message }\`. The \`projectId\` value is provided to you as PROJECT_ID below — declare it as a literal JS constant in the page's \`<script>\` block (e.g. \`const PROJECT_ID = "...";\`) and use that constant as \`projectId\` in the POST body; it is REQUIRED — the endpoint 400s without it — so it must never be omitted, invented, or a different value. Show a simple inline success message on a 2xx response, and a simple inline error message otherwise (use the response body's \`error\` string when present, a generic fallback otherwise) — this is the real endpoint's actual response contract, do not invent a different one. Place the resolved CONTACT details (email/phone/address/social) near the form, not folded invisibly into it. Note: submissions only succeed when the page is actually served from its real deployed \`*.b2botix.ai\` (or connected custom) domain — the live endpoint's CORS policy only allows those origins. Build the form correctly for that deployed context; do not add any workaround for a local/file:// preview being unable to submit — that limitation is expected, not a bug to route around.`;
+
+async function buildSystemPrompt() {
+  const skillText = await loadSkillText();
+  return `${skillText}\n\n${OPERATING_MODE_BLOCK}`;
+}
+
+// ==== user message ====
+
+// Resolves the LOCKED bg/fg/accent tokens deterministically, in code, from
+// plan.brand.colors — NOT left to the model's own per-call judgment the way
+// designAgent.js's designTokens are. Two reasons this is the right call for
+// this output target specifically: (1) designAgent.js's model-chooses-then-
+// sharedDesign-propagates mechanism exists to keep MULTIPLE independently
+// generated React pages visually consistent with each other; reusing that
+// same mechanism here would just be complexity with no payoff, since
+// detectThemeFromCrawl()/firstSaturatedColor() already produce the exact
+// same values every time they're called for a given plan.brand — every
+// page gets identical tokens for free, with no cross-call negotiation
+// needed at all. (2) Reusing assembleSite.js's own crawl-theme detection
+// (rather than asking the model to interpret plan.brand.colors itself, the
+// way designAgent.js's PALETTE MAPPING GUIDANCE does) means this output
+// target can never resolve the same site's palette differently than the
+// Next.js target does — both read the real scraped site the same way.
+function resolveLockedTokens(plan) {
+  const theme = detectThemeFromCrawl(plan?.brand?.colors);
+  const accent = firstSaturatedColor(plan?.brand?.colors) || (theme.mode === 'light' ? '#1a4d8f' : '#5b8def');
+  return { ...theme, accent };
+}
+
+function buildSharedContextBlock(sharedContext) {
+  if (sharedContext) {
+    return `SHARED CONTEXT (already established by the home page — reuse this site name, tagline register, and established language; this page must read as belonging to the same site):
+${JSON.stringify(sharedContext, null, 2)}`;
+  }
+  return `SHARED CONTEXT: none yet — this is the first page being built (normally Home). The site name/tagline register/language you establish here becomes the standard every later page inherits, so write deliberately.`;
+}
+
+const OUTPUT_SHAPE_REMINDER = `OUTPUT SHAPE — exactly two fenced blocks, nothing else:
+
+First, a \`\`\`json block with exactly this shape:
+{
+  "images": [
+    { "id": "", "filename": "", "prompt": "", "aspect": "", "width": 0, "height": 0, "section": "", "alt": "" }
+  ]
+}
+Each entry's "prompt" must be derived DIRECTLY from the specific section it belongs to and that section's own actual written copy above — the image must depict what that section is literally about, never a generic/unrelated stock visual. "filename" is a plain lowercase file name with an extension (e.g. "hero-export-strategy.jpg", no spaces, no path) — this exact string is what the HTML below must reference. "alt" describes the real image, not a restatement of the section heading.
+
+Then, a \`\`\`html block containing the ENTIRE page as one complete, valid, self-contained HTML document — \`<!DOCTYPE html>\` through \`</html>\`, nothing before or after it. Every image reference in this document (an \`<img src="...">\`, or a CSS \`background-image\`) must point at \`assets/<filename>\` — a RELATIVE path (no leading slash, no domain), using the EXACT SAME "filename" string as its matching manifest entry above, character for character, both directions: every filename referenced in the HTML has a manifest entry, and every manifest entry is referenced somewhere in the HTML. A relative path is required, not a convention — this page and its assets/ folder must work opened directly from disk (file://) per SKILL.md's own preview flow, which an absolute/root-relative path would break.`;
+
+function buildUserMessage({ page, pageContent, plan, sharedContext, projectId }) {
+  const tokens = resolveLockedTokens(plan);
+
+  return `PAGE PLAN (this page only, from plan.json):
+${JSON.stringify(page, null, 2)}
+
+FINAL WRITTEN CONTENT FOR THIS PAGE (verbatim — see OPERATING MODE above):
+${JSON.stringify(pageContent, null, 2)}
+
+LOCKED BRAND TOKENS (resolved from the real scraped site — declare as CSS custom properties and use them for EVERY color on the page; never a different or invented hex):
+  --brand-bg: ${tokens.bg};
+  --brand-fg: ${tokens.fg};
+  --brand-accent: ${tokens.accent};
+Canvas mode: ${tokens.mode} — design WITH this mode (light: dark text on the light bg; dark: light text on the dark bg), never against it.
+
+CONTACT (use for the footer/contact section — never invent different contact details):
+${JSON.stringify(plan?.contact || {}, null, 2)}
+
+PROJECT_ID (see OPERATING MODE above — declare this EXACT string as a JS constant, e.g. \`const PROJECT_ID = ${JSON.stringify(projectId)};\`, and use it as the \`projectId\` field in the contact form's POST body; never invent or omit it): ${projectId}
+
+${buildSharedContextBlock(sharedContext)}
+
+${OUTPUT_SHAPE_REMINDER}
+
+Build this page now, following SKILL.md/references above and OPERATING MODE. Output EXACTLY two fenced blocks and nothing else: first \`\`\`json with the image manifest, then \`\`\`html with the complete page document.`;
+}
+
+// { page, pageContent, plan, sharedContext, config }. Never throws for a
+// bad/malformed model response — parse failures degrade to
+// { ok: false, error, rawText, stopReason }, same resilience convention
+// designAgent.js's designPage() already established for this exact class
+// of large, structurally fragile response, so a multi-page run-html.js loop
+// can report one page's failure and continue with the rest. A setup
+// problem (missing config/arguments) still throws immediately — that is a
+// caller bug, not a model-response issue.
+export async function buildHtmlPage({ page, pageContent, plan, sharedContext, projectId, config }) {
+  if (!config?.models?.design) {
+    throw new Error('buildHtmlPage: config.models.design is not set');
+  }
+  if (!page || typeof page !== 'object') {
+    throw new Error('buildHtmlPage: page is required');
+  }
+  if (!pageContent || typeof pageContent !== 'object') {
+    throw new Error('buildHtmlPage: pageContent is required');
+  }
+  if (!projectId || typeof projectId !== 'string') {
+    throw new Error('buildHtmlPage: projectId is required (the exact value the contact form must POST as leads-endpoint projectId)');
+  }
+
+  const system = await buildSystemPrompt();
+
+  const stream = anthropic.messages.stream({
+    model: config.models.design,
+    max_tokens: 64000,
+    system,
+    messages: [{ role: 'user', content: buildUserMessage({ page, pageContent, plan, sharedContext, projectId }) }],
+  });
+
+  let fullText = '';
+  stream.on('text', (chunk) => {
+    fullText += chunk;
+  });
+  const final = await stream.finalMessage();
+  const stopReason = final.stop_reason;
+
+  const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
+  const jsonBlock = blocks[0];
+  const htmlBlock = blocks[1];
+
+  if (!jsonBlock || jsonBlock.lang !== 'json' || !htmlBlock || htmlBlock.lang !== 'html') {
+    const truncated = stopReason === 'max_tokens';
+    const error = truncated
+      ? `response was truncated at the max_tokens limit (64000) before both fenced blocks completed${trailingUnclosed ? ` — trailing unclosed \`\`\`${trailingUnclosed.lang || ''}\` block present` : ''}`
+      : `expected exactly two fenced blocks (\`\`\`json then \`\`\`html), found ${blocks.length}`;
+    return { ok: false, slug: page.slug, error, rawText: fullText, stopReason };
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(jsonBlock.content);
+  } catch (err) {
+    return { ok: false, slug: page.slug, error: `image manifest block was not valid JSON: ${err.message}`, rawText: fullText, stopReason };
+  }
+  if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.images)) {
+    return { ok: false, slug: page.slug, error: 'image manifest block was valid JSON but had no "images" array', rawText: fullText, stopReason };
+  }
+
+  return {
+    ok: true,
+    slug: page.slug,
+    images: manifest.images,
+    htmlSource: htmlBlock.content.trim(),
+    rawText: fullText,
+    stopReason,
+  };
+}

@@ -28,6 +28,23 @@ function http01SiteConfig({ subdomain, distDir }) {
   return `${subdomain} {\n\troot * ${distDir}\n\ttry_files {path} /index.html\n\tfile_server\n\tencode gzip\n}\n`;
 }
 
+// Static multi-page HTML sites (server/gen's HTML pipeline, USE_HTML_GEN) —
+// deliberately NOT the SPA fallback above. This pipeline's pages are real,
+// separate files (index.html, services.html, ...) cross-linked via plain
+// relative <a href="services.html"> hrefs (SKILL.md's own native,
+// file://-openable format — see CLAUDE.md's server/gen section), never
+// client-side-routed. Falling back to the ROOT index.html for every
+// unmatched path (the SPA config's whole point) would be actively wrong
+// here — it would silently serve the home page for a request meant for a
+// different real page, not surface a 404. `try_files {path} {path}.html` is
+// a defensive nicety on top of a bare file_server: it lets a visitor who
+// types/bookmarks a clean URL like /services (without the .html a real link
+// on the site never omits) still resolve correctly; neither matching falls
+// through to a plain 404, never to an unrelated page.
+function staticHttp01SiteConfig({ subdomain, distDir }) {
+  return `${subdomain} {\n\troot * ${distDir}\n\ttry_files {path} {path}.html\n\tfile_server\n\tencode gzip\n}\n`;
+}
+
 // Not implemented — the migration target. Once b2botix.ai's DNS moves to a
 // provider Caddy has a plugin for and the main Caddyfile wraps everything in
 // one `*.b2botix.ai { tls { dns ... } }` block (see README), this should
@@ -40,12 +57,19 @@ function wildcardSiteConfig() {
 }
 
 const GENERATORS = { http01: http01SiteConfig, wildcard: wildcardSiteConfig };
+// Same TLS-mode seam, orthogonal "static vs SPA" dimension — wildcard mode
+// isn't implemented either way yet, so it reuses the same not-implemented
+// stub regardless of `static`.
+const STATIC_GENERATORS = { http01: staticHttp01SiteConfig, wildcard: wildcardSiteConfig };
 
-// { slug, subdomain, distDir } -> the exact text to write to
-// CADDY_SITES_DIR/<slug>.caddy. Callers never need to know which mode is
-// active — that's the point of the seam.
-export function buildSiteConfig({ slug, subdomain, distDir }) {
-  const generator = GENERATORS[TLS_MODE];
+// { slug, subdomain, distDir, static } -> the exact text to write to
+// CADDY_SITES_DIR/<slug>.caddy. Callers never need to know which TLS mode is
+// active — that's the point of the seam. `static` (optional, default
+// falsy — every existing caller passes nothing) selects the static-site
+// generator instead of the SPA one; omitted, this is byte-for-byte the same
+// selection as before.
+export function buildSiteConfig({ slug, subdomain, distDir, static: isStatic }) {
+  const generator = (isStatic ? STATIC_GENERATORS : GENERATORS)[TLS_MODE];
   if (!generator) throw new Error(`Unknown CADDY_TLS_MODE: ${TLS_MODE}`);
   return generator({ slug, subdomain, distDir });
 }

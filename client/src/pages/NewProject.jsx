@@ -9,11 +9,28 @@ import ThemeSelector from '../components/ThemeSelector.jsx';
 
 const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
 
+// Mirrors server/gen/intentSchema.js's presetIntents exactly — duplicated
+// here rather than imported, since that file lives outside this Vite
+// project's root in a separate (Node-only) runtime. Keep both lists in
+// sync by hand if either changes.
+const INTENT_PRESETS = [
+  { value: 'marketing', label: 'Marketing site' },
+  { value: 'lead-generation', label: 'Lead generation' },
+  { value: 'export-business', label: 'Export business' },
+  { value: 'ecommerce', label: 'Ecommerce' },
+  { value: 'saas-product', label: 'SaaS product' },
+  { value: 'services-firm', label: 'Services firm' },
+  { value: 'portfolio', label: 'Portfolio' },
+  { value: 'other', label: 'Other' },
+];
+
 export default function NewProject() {
   const navigate = useNavigate();
   const [companyName, setCompanyName] = useState('');
   const [leadEmail, setLeadEmail] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [intentPreset, setIntentPreset] = useState('other');
+  const [intentFreeText, setIntentFreeText] = useState('');
   const [companyData, setCompanyData] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [theme, setTheme] = useState('default');
@@ -61,7 +78,10 @@ export default function NewProject() {
     setLoading(true);
     setError('');
     try {
-      const data = await generate({ mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, theme, files, logo: logoFile });
+      const data = await generate({
+        mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, theme, files, logo: logoFile,
+        intent: intentPreset, intentFreeText,
+      });
       if (data.project?.id) {
         navigate(`/projects/${data.project.id}`);
       } else {
@@ -116,6 +136,25 @@ export default function NewProject() {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 helperText="The more specific you are, the closer the first draft will be to what you want."
+              />
+              <div>
+                <span className="block text-sm font-medium text-slate-700 mb-1.5">Site intent</span>
+                <select
+                  value={intentPreset}
+                  onChange={(e) => setIntentPreset(e.target.value)}
+                  className="w-full rounded-lg border-slate-300 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500"
+                >
+                  {INTENT_PRESETS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+                <span className="block text-xs text-slate-400 mt-1.5">What kind of site this is — helps shape structure and copy.</span>
+              </div>
+              <Field
+                label="Anything else about the intent? (optional)"
+                placeholder="e.g. an export catalog site targeting Gulf-region B2B buyers"
+                value={intentFreeText}
+                onChange={(e) => setIntentFreeText(e.target.value)}
               />
             </section>
 

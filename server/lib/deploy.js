@@ -32,7 +32,13 @@ function delay(ms) {
 // page-only update; the new page just comes along for the ride since App.tsx
 // now routes to it), so it reuses this rather than duplicating the request
 // shape/error handling.
-export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir }) {
+// `static` (optional, default false — every existing caller passes nothing,
+// so the request body is byte-for-byte unchanged for them): the
+// HTML-pipeline branch (server/routes/generate.js, USE_HTML_GEN) sets this
+// so vps-deploy-service skips its npm/pnpm install+build step entirely and
+// serves the cloned repo directly — a flat HTML export has no package.json
+// to build in the first place.
+export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir, static: isStatic }) {
   try {
     const res = await fetch(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
       method: 'POST',
@@ -40,7 +46,7 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
         Authorization: `Bearer ${process.env.DEPLOY_SERVICE_TOKEN}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ repo: repoFullName, slug, subdomain, appDir }),
+      body: JSON.stringify({ repo: repoFullName, slug, subdomain, appDir, ...(isStatic && { static: true }) }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) return { ok: true, liveUrl: data.liveUrl };
@@ -88,7 +94,11 @@ export async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
 // without needing to fake the row back to a 'validation'/'done' state).
 // Checked here directly, not just enforced by where it's called from, so
 // the gate holds even if this ever gets called from somewhere else later.
-export async function runDeployment(generationId, projectId, repoFullName) {
+// `options.static` (default false — every existing caller passes nothing,
+// so behavior is byte-for-byte unchanged for them) is forwarded straight to
+// the deploy provider; see deployViaVpsService()'s own comment above for
+// what it does on the VPS side.
+export async function runDeployment(generationId, projectId, repoFullName, options = {}) {
   const { data: gen } = await supabase
     .from('lpb_generations')
     .select('stage, stage_status')
@@ -134,7 +144,7 @@ export async function runDeployment(generationId, projectId, repoFullName) {
 
   let result;
   try {
-    result = await provider({ repoFullName, slug, subdomain, appDir });
+    result = await provider({ repoFullName, slug, subdomain, appDir, static: Boolean(options.static) });
   } catch (err) {
     result = { ok: false, detail: err.message };
   }

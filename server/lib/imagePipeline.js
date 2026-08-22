@@ -130,7 +130,18 @@ function snapToNearestGeminiAspect(width, height) {
   return best.label;
 }
 
-async function generateOneImage(ai, entry) {
+// Pure extraction of generateImages()'s own sharp step — same resize/webp
+// call, now a named, reusable function instead of inline. width/height are
+// enforced regardless of what Gemini actually returned; fit:'cover' crops
+// to fill exactly, withoutEnlargement never upscales past the source.
+export async function resizeAndOptimizeImage(buffer, width, height) {
+  return sharp(buffer)
+    .resize(width, height, { fit: 'cover', withoutEnlargement: true })
+    .webp({ quality: 82 })
+    .toBuffer();
+}
+
+export async function generateOneImage(ai, entry) {
   const aspect = snapToNearestGeminiAspect(entry.width, entry.height);
   const imageConfig = { aspectRatio: aspect };
   if (IMAGE_SIZE_SUPPORTED) {
@@ -198,10 +209,7 @@ async function generateImages(generationId, manifest, tempDir) {
       results.push({ id: entry.id, section: entry.section, path: entry.path, storage_url: null, status: 'failed', error: extractErrorMessage(lastError) });
     } else {
       const webpPath = entry.path.replace(/\.\w+$/, '.webp');
-      const optimized = await sharp(buffer)
-        .resize(entry.width, entry.height, { fit: 'cover', withoutEnlargement: true })
-        .webp({ quality: 82 })
-        .toBuffer();
+      const optimized = await resizeAndOptimizeImage(buffer, entry.width, entry.height);
       await fs.writeFile(path.join(tempDir, `${entry.id}.webp`), optimized);
       results.push({ id: entry.id, section: entry.section, path: webpPath, storage_url: null, status: 'generated' });
     }

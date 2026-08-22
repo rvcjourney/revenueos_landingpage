@@ -283,6 +283,16 @@ async function checkBuildScript(org, repoName, sha, appDir, hasPackageJson) {
   }
 }
 
+// Static-site required-files check (HTML-pipeline branch, USE_HTML_GEN) —
+// the pushed repo IS the site, at its own root: no monorepo subdirectory to
+// locate, so this only ever checks for a root-level index.html. Deliberately
+// NOT reusing checkRequiredFiles() above (which checks package.json/
+// vite.config.*/src/ — none of which a static HTML export has).
+function checkRequiredFilesStatic(paths) {
+  const hasIndexHtml = paths.includes('index.html');
+  return { name: 'required_files', pass: hasIndexHtml, ...(!hasIndexHtml && { detail: 'missing: index.html at repo root' }) };
+}
+
 // Lightweight, path-based only — guards against the obvious mistakes
 // (a committed .git/config, .env, or a path with the token baked into it),
 // not a full content scan. Deliberately whole-repo, not scoped to appDir —
@@ -305,7 +315,12 @@ function checkNoLeakedSecrets(paths) {
 
 // Runs only after a confirmed github_sync (called from runGithubSync() right
 // after it marks that stage done) — nothing to validate otherwise.
-export async function runValidation(generationId, projectId, org, repoName, sha) {
+// `options.static` (default false — every existing caller passes nothing,
+// so behavior is byte-for-byte unchanged for them): the HTML-pipeline branch
+// (server/routes/generate.js, behind USE_HTML_GEN) passes { static: true }
+// since a pushed static-HTML site has no Vite monorepo to locate and no
+// build step to check for — the repo root IS the site.
+export async function runValidation(generationId, projectId, org, repoName, sha, options = {}) {
   await setStage(generationId, 'validation', 'running');
 
   const commitCheck = await checkCommitConfirmed(projectId, org, repoName, sha);
@@ -320,6 +335,19 @@ export async function runValidation(generationId, projectId, org, repoName, sha)
       { name: 'build_script', pass: false, detail: 'skipped — tree unavailable' },
       { name: 'no_leaked_secrets', pass: false, detail: 'skipped — tree unavailable' },
     ];
+  } else if (options.static) {
+    // No scoreAppDirCandidates() — no monorepo subdirectory to locate. Set
+    // immediately, same as the Vite path sets it once detected (a structural
+    // fact about repo layout, not a pass/fail signal).
+    appDir = '';
+    const { error: appDirError } = await supabase.from('lpb_projects').update({ app_dir: appDir }).eq('id', projectId);
+    if (appDirError) console.error('Supabase update to lpb_projects (app_dir) failed:', appDirError);
+
+    // Swapped check set: required_files looks for root index.html instead of
+    // package.json/vite.config.*/src/; build_script is dropped entirely
+    // (a static export has no build step); commit_confirmed/no_leaked_secrets
+    // are unchanged.
+    checks = [commitCheck, checkRequiredFilesStatic(paths), checkNoLeakedSecrets(paths)];
   } else {
     const detected = await scoreAppDirCandidates(paths, org, repoName, sha, projectId);
     for (const c of detected.scored) {
@@ -410,6 +438,10 @@ export async function runValidation(generationId, projectId, org, repoName, sha)
 
   // Deployment gate: this is the only place runDeployment() is ever called —
   // validation having reached 'done' is the sole condition it runs under.
-  // runDeployment() also re-checks this itself, see CLAUDE.md §7.
-  await runDeployment(generationId, projectId, `${org}/${repoName}`);
+  // runDeployment() also re-checks this itself, see CLAUDE.md §7. `static`
+  // is threaded straight through from this function's own options — the
+  // HTML-pipeline branch's { static: true } call above must reach the
+  // deploy provider too, or the VPS service would try to npm/pnpm build a
+  // flat HTML repo that has no package.json to build.
+  await runDeployment(generationId, projectId, `${org}/${repoName}`, { static: Boolean(options.static) });
 }

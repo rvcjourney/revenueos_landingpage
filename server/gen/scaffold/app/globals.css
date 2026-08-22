@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Brand palette + typography tokens — a neutral placeholder set. The
+     pipeline overrides these values (never the token names) per generated
+     site, from plan.json's resolved brand block (brand.colors/brand.fonts/
+     brand.logo — see server/gen/plannerAgent.js). Every component in this
+     scaffold consumes color via the Tailwind brand-* utilities (see
+     tailwind.config.js), which resolve to these custom properties, so a
+     brand swap never requires touching component code. */
+  --brand-bg: #ffffff;
+  --brand-fg: #111111;
+  --brand-accent: #2563eb;
+  --brand-accent-2: #0f172a;
+  --brand-muted: #6b7280;
+  --brand-border: #e5e7eb;
+
+  --brand-font-display: 'Inter', system-ui, sans-serif;
+  --brand-font-body: 'Inter', system-ui, sans-serif;
+}
+
+body {
+  background-color: var(--brand-bg);
+  color: var(--brand-fg);
+  font-family: var(--brand-font-body);
+}

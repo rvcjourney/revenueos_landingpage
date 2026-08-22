@@ -4,3 +4,16 @@ dist/
 *.log
 .vscode/
 .idea/
+
+# local scratch test workspace - never commit
+test-lab/
+
+# new generation pipeline artifacts
+server/gen/runs/
+
+# Next.js build artifacts from the (abandoned) scaffold — never commit
+server/gen/scaffold/.next/
+server/gen/scaffold/out/
+
+# scratch Gemini key tester — never commit
+server/test-gemini.js

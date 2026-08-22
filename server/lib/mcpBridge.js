@@ -23,6 +23,7 @@ export async function callBridgeTool(name, args) {
     // `{ result: { isError: true, ... } }` has `data.isError === undefined`,
     // so a top-level-only check silently read it as `ok: true`. Check both.
     const isError = data?.result?.isError === true || data?.isError === true;
+    if (!res.ok || isError) console.error('[bridge-debug]', JSON.stringify(data));
     return { ok: res.ok && !isError, data };
   } catch (err) {
     return { ok: false, data: { error: err.message } };

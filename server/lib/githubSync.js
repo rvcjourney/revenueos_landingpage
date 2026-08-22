@@ -53,7 +53,10 @@ export function githubHeaders() {
 
 // Returns { ok: true, created } or { ok: false, error }. A 422 means the repo
 // already exists — that's the update path, not a failure.
-async function ensureRepo(repoName) {
+// Exported for the HTML-pipeline branch (server/routes/generate.js, behind
+// USE_HTML_GEN) — same repo-creation need as this file's own git_sync stage,
+// reused rather than re-POSTing the same GitHub endpoint a second way.
+export async function ensureRepo(repoName) {
   try {
     const res = await fetch(`${GITHUB_API}/orgs/${process.env.GITHUB_ORG}/repos`, {
       method: 'POST',

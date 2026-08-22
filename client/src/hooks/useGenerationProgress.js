@@ -11,6 +11,7 @@ export const STAGES = [
   { key: 'image_injection', label: 'Injecting images' },
   { key: 'github_sync', label: 'Syncing to GitHub' },
   { key: 'validation', label: 'Validating' },
+  { key: 'image_verification', label: 'Verifying images' },
   { key: 'deployment', label: 'Deploying' },
   { key: 'live', label: 'Live' },
 ];
@@ -32,6 +33,7 @@ const FRIENDLY_PHASE_BY_STAGE = {
   image_injection: 1,
   github_sync: 2,
   validation: 2,
+  image_verification: 2,
   deployment: 2,
   live: 3,
 };

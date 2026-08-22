@@ -36,7 +36,7 @@ export async function fetchMe() {
 // new-project mode only) is a single File object (PNG/SVG) uploaded to
 // Storage and saved as lpb_projects.logo_url — no logo is a valid, common
 // case (falls back to a text wordmark).
-export async function generate({ mode, prompt, companyData, companyName, leadEmail, websiteUrl, theme, projectId, files, logo }) {
+export async function generate({ mode, prompt, companyData, companyName, leadEmail, websiteUrl, theme, projectId, files, logo, intent, intentFreeText }) {
   const formData = new FormData();
   formData.append('prompt', prompt);
   formData.append('companyData', companyData || '');
@@ -48,6 +48,8 @@ export async function generate({ mode, prompt, companyData, companyName, leadEma
     formData.append('leadEmail', leadEmail || '');
     formData.append('websiteUrl', websiteUrl || '');
     formData.append('theme', theme || 'default');
+    formData.append('intent', intent || 'other');
+    formData.append('intentFreeText', intentFreeText || '');
     (files || []).forEach((file) => formData.append('files', file));
     if (logo) formData.append('logo', logo);
   }

@@ -1,0 +1,450 @@
+// The single end-to-end orchestrator for the HTML output pipeline —
+// crawl -> company data -> plan -> content -> html -> images -> verify —
+// as ONE importable function, so a future live-app caller (not yet wired;
+// nothing outside server/gen imports this today) can drive the whole thing
+// in-process instead of shelling out to seven separate CLI scripts.
+//
+// Reuses the EXACT SAME core agent functions run-crawl.js/run-plan.js/
+// run-content.js/run-html.js/run-images.js already call — imported
+// directly, never re-implemented — so this produces byte-for-byte the same
+// runs/<name>/ output those scripts do today. Deliberately does NOT touch
+// the Next.js-scaffold path (run-design.js/run-assemble.js/designAgent.js)
+// — this pipeline only ever builds the SKILL.md-native HTML target.
+//
+// Every write lands under runs/<runName>/, same filenames/shapes the CLI
+// scripts already use (crawl.json, company-data.json, intent.json,
+// plan.json, content/<slug>.json, content.json, html-site/<slug>.html,
+// html-manifest.json, html-raw-<slug>.md, html-image-results.json,
+// html-image-verify.json) — a run produced by generateSite() and a run
+// produced by the seven CLI scripts in sequence are indistinguishable on
+// disk.
+
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import config from './config.js';
+import { crawlSite } from './crawler.js';
+import { compileUserData } from './dataAgent.js';
+import { planSite } from './plannerAgent.js';
+import { writePageContent, validatePageContent } from './contentAgent.js';
+import { buildHtmlPage } from './htmlAgent.js';
+import { generateImages } from './imageAgent.js';
+import { verifyHtmlImages } from './run-html.js';
+
+// ==== small helpers, duplicated from the CLI scripts on purpose ====
+//
+// slugToFileName/slugToHtmlFileName/buildSharedContext already exist,
+// identically, in run-design.js, run-content.js, and run-html.js — each a
+// small, independent copy, matching this codebase's own established
+// "own file only if shared across MULTIPLE files, otherwise duplicate"
+// threshold (CLAUDE.md §10; already the convention every one of those three
+// files' own header comments cite for their copy). generateSite.js is a
+// fourth consumer of the exact same few lines, so it gets its own copy too
+// rather than reaching for a new shared-utils file nothing asked for.
+
+function slugToFileName(slug) {
+  if (slug === '/') return 'home';
+  return slug.replace(/^\//, '').replace(/\//g, '-');
+}
+
+// '/' -> 'index.html', '/who-we-serve' -> 'who-we-serve.html' — SKILL.md's
+// own native output shape (a flat directory of .html files plus assets/),
+// same as run-html.js's own slugToHtmlFileName().
+function slugToHtmlFileName(slug) {
+  if (slug === '/') return 'index.html';
+  return `${slug.replace(/^\//, '').replace(/\//g, '-')}.html`;
+}
+
+const MAX_KEY_PHRASES = 8;
+function buildSharedContext(plan, homeContent) {
+  const nonOmitted = (homeContent?.sections || []).filter((s) => !s.omitted);
+  const hero = nonOmitted.find((s) => s.type === 'hero') || nonOmitted[0];
+  const keyPhrases = [...new Set(nonOmitted.map((s) => s.heading).filter(Boolean))].slice(0, MAX_KEY_PHRASES);
+  return {
+    siteName: plan?.siteName || '',
+    tagline: hero?.heading || '',
+    keyPhrases,
+  };
+}
+
+function buildRevisionNotes(validation) {
+  const parts = [];
+  if (validation.grounding?.violations?.length) {
+    parts.push(`Grounding violations to fix (remove them or ground them in COMPANY DATA): ${validation.grounding.violations.join('; ')}`);
+  }
+  if (validation.richness?.weakSections?.length) {
+    parts.push(`Weak/thin sections to strengthen: ${validation.richness.weakSections.join('; ')}`);
+  }
+  if (validation.notes) parts.push(validation.notes);
+  return parts.join('\n');
+}
+
+// { preset, freeText } required by compileUserData()/intentSchema.js —
+// generateSite() accepts either that exact shape or a bare preset string
+// (run-generate.js's own --intent=<preset> flag has no separate freeText
+// source, unlike run-crawl.js's intent.txt), and normalizes here so every
+// downstream stage always sees the real object shape.
+function normalizeIntent(intent) {
+  if (typeof intent === 'string') return { preset: intent || 'other', freeText: '' };
+  if (intent && typeof intent === 'object') return { preset: intent.preset || 'other', freeText: intent.freeText || '' };
+  return { preset: 'other', freeText: '' };
+}
+
+async function reportProgress(onProgress, stage, detail) {
+  if (typeof onProgress === 'function') {
+    await onProgress(stage, detail);
+  } else {
+    console.log(`[gen:${stage}]`, detail === undefined ? '' : detail);
+  }
+}
+
+// Home ("/") always ordered first — every later page's sharedContext (for
+// content) and shared brand tokens (for html, though those are resolved
+// deterministically from plan.brand, not from sharedContext — see
+// htmlAgent.js) depend on it. Same ordering rule run-content.js/
+// run-design.js/run-html.js's own CLI loops already apply.
+function orderPages(pages) {
+  const home = pages.find((p) => p.slug === '/');
+  const rest = pages.filter((p) => p.slug !== '/');
+  return home ? [home, ...rest] : pages;
+}
+
+// { runName, projectId, intent, websiteUrl, userData, config, onProgress,
+//   skip }.
+//
+// `skip` — { crawl, plan, content, images }, all optional booleans (default
+// falsy) — reuses an already-written artifact from a PRIOR run instead of
+// re-generating it, so testing the orchestration itself doesn't re-spend
+// Claude on stages that already produced good output. Each stage checks its
+// own flag independently EXCEPT skip.crawl, which governs stage 1 AND
+// stage 2 together (see the stage-1/2 block below for why): a skipped stage
+// loads its existing runs/<runName>/ artifact straight off disk; a missing
+// artifact for a skipped stage is a clear, immediate FATAL abort (the exact
+// "--skip-X given but Y not found" message this was asked for), never a
+// silent fall-through into regenerating it anyway — that would defeat the
+// whole point of asking to skip it.
+//
+// Two distinct return shapes, both documented in-line at their own return
+// statement below:
+//   - a FATAL early-abort: { ok: false, stage, error, runName } — only for
+//     the three single-shot stages (crawl/company-data/plan) where a
+//     failure leaves nothing for any later stage to work from, so the whole
+//     call aborts immediately rather than pretending there's a partial site.
+//   - a NORMAL completion (including a PARTIAL one, e.g. one page's content
+//     or html generation failed but others succeeded): the full
+//     { ok, runName, siteDir, pagesBuilt, imageReport, errors } shape.
+//     `ok` here means "at least one page's HTML was actually written" —
+//     matching this whole codebase's established "partial success over
+//     total failure" convention (contentAgent.js's per-section degrade,
+//     designAgent.js/htmlAgent.js's per-page resilience in the CLI loops
+//     this function mirrors). Per-page failures inside the content/html
+//     stages are collected into `errors`, never abort the run outright —
+//     same resilience contract run-content.js/run-html.js's own CLI loops
+//     already have; only images (step 6) are unconditionally non-fatal
+//     regardless of how many succeed, per this task's own explicit rule.
+// `pages` (optional) — an array of slugs (e.g. ['/', '/services']) to
+// restrict the run to, for testing the orchestrator on a partial site
+// without touching every page. When given, content/html/verify all operate
+// ONLY on the matching plan.json pages — a --skip-content check (stage 4)
+// then only requires content/<slug>.json for a REQUESTED page, not every
+// page in the plan, since the loop it runs in never sees the others. A
+// requested slug with no match in plan.json is a fatal error (same "don't
+// silently do less than what was asked" principle as the --skip-X missing-
+// artifact errors). content.json and html-manifest.json are MERGED with
+// whatever's already on disk for pages NOT part of this run (same "retain
+// entries for pages not part of this run" convention run-design.js/
+// run-html.js's own CLI loops already use) — a partial run must never wipe
+// out other pages' already-generated data just because this call didn't
+// touch them.
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, config: cfg, onProgress, skip, pages: pageFilter }) {
+  const conf = cfg || config;
+  const runDir = conf.runDir(runName);
+  await fs.mkdir(runDir, { recursive: true });
+
+  const { crawl: skipCrawl, plan: skipPlan, content: skipContent, images: skipImages } = skip || {};
+  const errors = [];
+  let intentObj = normalizeIntent(intent);
+
+  // ---- stage 1+2: crawl + company data (skip.crawl reuses BOTH, as one
+  // unit — company-data.json's own compileUserData() output already has
+  // the intent it was compiled with baked in as its own `.intent` field, so
+  // re-deriving intentObj from a possibly-different --intent flag on this
+  // run while reusing the OLD company-data.json would silently desync the
+  // two; loading company-data.json's own `.intent` back out avoids that) ----
+  let crawl;
+  let companyData;
+  if (skipCrawl) {
+    await reportProgress(onProgress, 'crawl', { skipped: true });
+    const crawlPath = path.join(runDir, 'crawl.json');
+    const companyDataPath = path.join(runDir, 'company-data.json');
+    if (!existsSync(crawlPath)) {
+      return { ok: false, stage: 'crawl', error: '--skip-crawl given but crawl.json not found', runName };
+    }
+    if (!existsSync(companyDataPath)) {
+      return { ok: false, stage: 'crawl', error: '--skip-crawl given but company-data.json not found', runName };
+    }
+    try {
+      crawl = JSON.parse(await fs.readFile(crawlPath, 'utf8'));
+      companyData = JSON.parse(await fs.readFile(companyDataPath, 'utf8'));
+    } catch (err) {
+      return { ok: false, stage: 'crawl', error: `--skip-crawl given but existing crawl.json/company-data.json could not be read: ${err.message}`, runName };
+    }
+    if (companyData.intent) intentObj = companyData.intent;
+    await reportProgress(onProgress, 'company-data', { skipped: true });
+  } else {
+    await reportProgress(onProgress, 'crawl', { websiteUrl });
+    try {
+      crawl = await crawlSite(websiteUrl, conf);
+      await fs.writeFile(path.join(runDir, 'crawl.json'), JSON.stringify(crawl, null, 2) + '\n');
+    } catch (err) {
+      return { ok: false, stage: 'crawl', error: err.message, runName };
+    }
+
+    await reportProgress(onProgress, 'company-data', { intent: intentObj });
+    try {
+      companyData = await compileUserData(userData, intentObj);
+      await fs.writeFile(path.join(runDir, 'company-data.json'), JSON.stringify(companyData, null, 2) + '\n');
+      await fs.writeFile(path.join(runDir, 'intent.json'), JSON.stringify(intentObj, null, 2) + '\n');
+    } catch (err) {
+      return { ok: false, stage: 'company-data', error: err.message, runName };
+    }
+  }
+
+  // ---- stage 3: plan ----
+  let plan;
+  if (skipPlan) {
+    await reportProgress(onProgress, 'plan', { skipped: true });
+    const planPath = path.join(runDir, 'plan.json');
+    if (!existsSync(planPath)) {
+      return { ok: false, stage: 'plan', error: '--skip-plan given but plan.json not found', runName };
+    }
+    try {
+      plan = JSON.parse(await fs.readFile(planPath, 'utf8'));
+    } catch (err) {
+      return { ok: false, stage: 'plan', error: `--skip-plan given but plan.json could not be read: ${err.message}`, runName };
+    }
+  } else {
+    await reportProgress(onProgress, 'plan', {});
+    try {
+      plan = await planSite({ companyData, crawl, intent: intentObj, config: conf });
+      await fs.writeFile(path.join(runDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n');
+    } catch (err) {
+      return { ok: false, stage: 'plan', error: err.message, runName };
+    }
+  }
+
+  let planPages = plan.pages || [];
+  if (pageFilter && pageFilter.length) {
+    const wanted = new Set(pageFilter);
+    const matched = planPages.filter((p) => wanted.has(p.slug));
+    const matchedSlugs = new Set(matched.map((p) => p.slug));
+    const notFound = pageFilter.filter((slug) => !matchedSlugs.has(slug));
+    if (notFound.length) {
+      return { ok: false, stage: 'plan', error: `--pages requested slug(s) not found in plan.json: ${notFound.join(', ')}`, runName };
+    }
+    planPages = matched;
+  }
+
+  const pages = orderPages(planPages);
+  if (!pages.length) {
+    return { ok: false, stage: 'plan', error: 'plan.json has no pages', runName };
+  }
+
+  // ---- stage 4: content (per page, write + validate + one revise retry) ----
+  const contentDir = path.join(runDir, 'content');
+  await fs.mkdir(contentDir, { recursive: true });
+
+  const contentBySlug = new Map(); // slug -> pageContent, for stage 5 below
+  const combinedContent = {};
+  let sharedContentContext;
+
+  if (skipContent) {
+    for (const page of pages) {
+      await reportProgress(onProgress, 'content', { slug: page.slug, skipped: true });
+      const fileSlug = slugToFileName(page.slug);
+      const contentPath = path.join(contentDir, `${fileSlug}.json`);
+      if (!existsSync(contentPath)) {
+        return { ok: false, stage: 'content', error: `--skip-content given but content/${fileSlug}.json not found for page "${page.slug}"`, runName };
+      }
+      let pageContent;
+      try {
+        pageContent = JSON.parse(await fs.readFile(contentPath, 'utf8'));
+      } catch (err) {
+        return { ok: false, stage: 'content', error: `--skip-content given but content/${fileSlug}.json could not be read: ${err.message}`, runName };
+      }
+      combinedContent[page.slug] = pageContent;
+      contentBySlug.set(page.slug, pageContent);
+      if (page.slug === '/') {
+        sharedContentContext = buildSharedContext(plan, pageContent);
+      }
+    }
+  } else {
+    for (const page of pages) {
+      await reportProgress(onProgress, 'content', { slug: page.slug });
+      try {
+        let pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf });
+        let validation = await validatePageContent({ pageContent, companyData, plan, config: conf });
+
+        if (validation.verdict === 'revise') {
+          const revisionNotes = buildRevisionNotes(validation);
+          pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf, revisionNotes });
+          validation = await validatePageContent({ pageContent, companyData, plan, config: conf });
+        }
+
+        const fileSlug = slugToFileName(page.slug);
+        await fs.writeFile(path.join(contentDir, `${fileSlug}.json`), JSON.stringify(pageContent, null, 2) + '\n');
+        combinedContent[page.slug] = pageContent;
+        contentBySlug.set(page.slug, pageContent);
+
+        if (page.slug === '/') {
+          sharedContentContext = buildSharedContext(plan, pageContent);
+        }
+      } catch (err) {
+        errors.push({ stage: 'content', slug: page.slug, error: err.message });
+      }
+    }
+
+    if (!contentBySlug.size) {
+      return { ok: false, stage: 'content', error: 'no page content was successfully written for any page', runName };
+    }
+  }
+
+  // Merged with whatever's already in content.json for pages NOT part of
+  // this run — see this function's own doc comment on `pages` above for
+  // why (a partial --pages run must never wipe out other pages' data).
+  {
+    const combinedPath = path.join(runDir, 'content.json');
+    let existingCombined = {};
+    if (existsSync(combinedPath)) {
+      try {
+        existingCombined = JSON.parse(await fs.readFile(combinedPath, 'utf8'));
+      } catch {
+        existingCombined = {};
+      }
+    }
+    const mergedContent = { ...existingCombined, ...combinedContent };
+    await fs.writeFile(combinedPath, JSON.stringify(mergedContent, null, 2) + '\n');
+  }
+
+  // ---- stage 5: html (per page) ----
+  const htmlSiteDir = path.join(runDir, 'html-site');
+  await fs.mkdir(htmlSiteDir, { recursive: true });
+
+  let sharedHtmlContext;
+  const manifestEntries = [];
+  let pagesBuilt = 0;
+
+  for (const page of pages) {
+    const pageContent = contentBySlug.get(page.slug);
+    if (!pageContent) continue; // this page's content stage already failed and was recorded above
+
+    await reportProgress(onProgress, 'html', { slug: page.slug });
+
+    let result;
+    try {
+      result = await buildHtmlPage({ page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, config: conf });
+    } catch (err) {
+      result = { ok: false, slug: page.slug, error: err.message, rawText: '' };
+    }
+
+    const fileSlug = slugToFileName(page.slug);
+    await fs.writeFile(path.join(runDir, `html-raw-${fileSlug}.md`), result.rawText || '(no response captured — see error below)');
+
+    if (!result.ok) {
+      errors.push({ stage: 'html', slug: page.slug, error: result.error });
+      continue;
+    }
+
+    const htmlFileName = slugToHtmlFileName(page.slug);
+    await fs.writeFile(path.join(htmlSiteDir, htmlFileName), result.htmlSource + '\n');
+    pagesBuilt++;
+
+    if (page.slug === '/' && !sharedHtmlContext) {
+      sharedHtmlContext = buildSharedContext(plan, pageContent);
+    }
+
+    for (const img of result.images) {
+      manifestEntries.push({ ...img, page: page.slug });
+    }
+  }
+
+  // Merged the same way content.json is above — entries for pages NOT part
+  // of this run are retained; entries for pages that ARE part of this run
+  // are replaced wholesale by manifestEntries (this run's fresh output for
+  // them), never appended alongside their own stale prior entries.
+  {
+    const manifestPath = path.join(runDir, 'html-manifest.json');
+    let existingManifest = [];
+    if (existsSync(manifestPath)) {
+      try {
+        const parsed = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+        if (Array.isArray(parsed)) existingManifest = parsed;
+      } catch {
+        existingManifest = [];
+      }
+    }
+    const thisRunSlugs = new Set(pages.map((p) => p.slug));
+    const retainedManifest = existingManifest.filter((entry) => !thisRunSlugs.has(entry.page));
+    const mergedManifest = [...retainedManifest, ...manifestEntries];
+    await fs.writeFile(manifestPath, JSON.stringify(mergedManifest, null, 2) + '\n');
+  }
+
+  if (!pagesBuilt) {
+    return { ok: false, stage: 'html', error: 'no page HTML was successfully built for any page', runName };
+  }
+
+  // ---- stage 6: images (never fatal — the site ships without images if
+  // Gemini fails, same "optional, degrade gracefully" convention the live
+  // pipeline's own image_generation stage already follows) ----
+  await reportProgress(onProgress, 'images', { count: manifestEntries.length, skipped: Boolean(skipImages) });
+
+  let imageResults = [];
+  if (skipImages) {
+    // No Gemini calls at all, assets/ and any prior html-image-results.json
+    // are left exactly as they are — this is a "don't touch images this
+    // run" flag, not "treat every image as failed", so nothing is rewritten
+    // here. Stage 7's verify still runs below, against whatever is
+    // currently on disk, since that's still useful to see even when this
+    // run made no attempt to fix a prior gap.
+  } else if (manifestEntries.length) {
+    const assetsDir = path.join(htmlSiteDir, 'assets');
+    try {
+      await fs.mkdir(assetsDir, { recursive: true });
+      imageResults = await generateImages(manifestEntries, assetsDir, conf);
+    } catch (err) {
+      // generateImages() itself never throws (see imageAgent.js) — this
+      // catch exists only as a last-resort net around a truly unexpected
+      // failure (e.g. the assets/ mkdir itself), logged and continued past,
+      // never allowed to take the whole run down over an optional asset.
+      errors.push({ stage: 'images', error: err.message });
+    }
+    await fs.writeFile(path.join(runDir, 'html-image-results.json'), JSON.stringify(imageResults, null, 2) + '\n');
+  }
+
+  // ---- stage 7: verify (referenced-vs-on-disk report) ----
+  // htmlFiles is passed explicitly (this run's own `pages`, not a directory
+  // scan) so a --pages partial run reports only on those pages' HTML, not
+  // every .html file physically sitting in html-site/ from an earlier full
+  // run — see verifyHtmlImages()'s own comment in run-html.js.
+  await reportProgress(onProgress, 'verify', {});
+  const assetsDir = path.join(htmlSiteDir, 'assets');
+  await fs.mkdir(assetsDir, { recursive: true });
+  const htmlFiles = pages.map((p) => path.join(htmlSiteDir, slugToHtmlFileName(p.slug))).filter((f) => existsSync(f));
+  const verification = await verifyHtmlImages({ manifest: manifestEntries, assetsDir, htmlSiteDir, htmlFiles });
+  await fs.writeFile(path.join(runDir, 'html-image-verify.json'), JSON.stringify(verification, null, 2) + '\n');
+
+  return {
+    ok: pagesBuilt > 0,
+    runName,
+    siteDir: htmlSiteDir,
+    pagesBuilt,
+    imageReport: {
+      manifestCount: manifestEntries.length,
+      generated: imageResults.filter((r) => r.status === 'generated').length,
+      failed: imageResults.filter((r) => r.status !== 'generated').length,
+      results: imageResults,
+      verify: verification,
+    },
+    errors,
+  };
+}

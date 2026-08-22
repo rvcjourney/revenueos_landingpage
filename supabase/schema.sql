@@ -73,6 +73,11 @@ alter table lpb_generations add column if not exists user_id uuid references aut
 create index if not exists lpb_projects_user_id_idx on lpb_projects(user_id);
 create index if not exists lpb_generations_user_id_idx on lpb_generations(user_id);
 
+-- Added for the HTML-pipeline port (server/gen, behind USE_HTML_GEN) — the
+-- site-intent preset (+ free text) a project was generated with. Nullable;
+-- every existing/Replit-path project simply has no value here.
+alter table lpb_projects add column if not exists intent text;
+
 -- PSEO module (Phase 1 scaffold, see CLAUDE.md §14) — fully separate from the
 -- main generation pipeline above. One lpb_pseo_plans row per monthly planning
 -- cycle per project; one lpb_pseo_entries row per keyword/page within a plan.

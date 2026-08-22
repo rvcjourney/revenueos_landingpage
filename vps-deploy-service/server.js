@@ -394,7 +394,7 @@ const inFlight = new Set();
 app.post('/deploy', writeLimiter, async (req, res) => {
   if (!isAuthorized(req)) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
-  const { repo, slug, appDir: rawAppDir } = req.body || {};
+  const { repo, slug, appDir: rawAppDir, static: rawStatic } = req.body || {};
   if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
     return res.status(400).json({ ok: false, error: 'invalid slug' });
   }
@@ -407,6 +407,12 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   if (!isSafeAppDir(appDir)) {
     return res.status(400).json({ ok: false, error: 'invalid appDir' });
   }
+  // Explicit boolean, not inferred from repo shape — same "don't guess,
+  // require the caller to say so" convention the main app's own
+  // runValidation({ static: true }) already established. Absent/anything
+  // other than the literal `true` means the existing clone->build->serve
+  // path, unchanged.
+  const isStatic = rawStatic === true;
 
   const siteDir = siteDirFor(slug);
   if (!siteDir) return res.status(400).json({ ok: false, error: 'invalid slug path' });
@@ -423,7 +429,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   }
 
   inFlight.add(slug);
-  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'})`);
+  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'}${isStatic ? ', static' : ''})`);
 
   // subdomain is always computed here from the validated slug — the request
   // body's own subdomain field (if any) is ignored entirely.
@@ -439,11 +445,25 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     await cloneOrPull(slug, repo, siteDir, distDir, distPrevDir);
     log(slug, 'clone/pull done');
 
-    const serveDir = await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
+    let serveDir;
+    if (isStatic) {
+      // No install, no build — the pushed repo IS the static site (a flat
+      // export with no package.json to build in the first place). buildDir
+      // is siteDir itself whenever appDir is '' (repo root), which the HTML
+      // pipeline always uses — see runValidation()'s own { static: true }
+      // handling in the main app.
+      if (!(await fileExists(path.join(buildDir, 'index.html')))) {
+        throw new Error(`static deploy: no index.html found at ${buildDir}`);
+      }
+      serveDir = buildDir;
+      log(slug, `static passthrough — serving directly from ${serveDir}, no build step`);
+    } else {
+      serveDir = await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
+    }
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
     log(slug, 'writing caddy config and reloading');
-    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir }));
+    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir, static: isStatic }));
     log(slug, `deploy succeeded, live at https://${subdomain}`);
 
     res.json({ ok: true, liveUrl: `https://${subdomain}` });

@@ -39,11 +39,18 @@ async function getCommitTreeSha(org, repoName, commitSha) {
   return data.tree.sha;
 }
 
-async function createBlob(org, repoName, content) {
+// `encoding` defaults to 'utf-8' — every existing caller (publishPage()
+// below, pseoRoutes.js's demo endpoint) passes plain text and never sets it,
+// so this default keeps them byte-for-byte unchanged. 'base64' is for the
+// HTML-pipeline branch (server/routes/generate.js, USE_HTML_GEN) pushing
+// binary image assets — `content` must already be the base64-encoded
+// STRING in that case (a raw Buffer can't be JSON.stringify'd as base64
+// automatically), see commitFilesToRepo()'s own comment below.
+async function createBlob(org, repoName, content, encoding = 'utf-8') {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/blobs`, {
     method: 'POST',
     headers: githubHeaders(),
-    body: JSON.stringify({ content, encoding: 'utf-8' }),
+    body: JSON.stringify({ content, encoding }),
   });
   if (!res.ok) throw new Error(`Failed to create blob: HTTP ${res.status}`);
   const data = await res.json();
@@ -101,12 +108,18 @@ async function updateBranchRef(org, repoName, branch, commitSha) {
 // can end up corrupted or with a lost push). Caller is responsible for
 // serializing this via runExclusiveForProject if the repo could be mutated
 // concurrently by something else — this function itself has no locking.
+// `files` entries are { path, content, encoding? } — encoding is an
+// explicit per-file HINT the caller must set (never guessed here from the
+// path/extension), matching this codebase's own "explicit flag, not
+// inferred from shape" convention (see runValidation()'s options.static).
+// Omitted (every pre-existing caller) defaults to 'utf-8' in createBlob()
+// above — unchanged behavior for them.
 export async function commitFilesToRepo(org, repoName, branch, files, message) {
   const headSha = await getBranchHeadSha(org, repoName, branch);
   const baseTreeSha = await getCommitTreeSha(org, repoName, headSha);
   const treeEntries = [];
   for (const file of files) {
-    const blobSha = await createBlob(org, repoName, file.content);
+    const blobSha = await createBlob(org, repoName, file.content, file.encoding);
     treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blobSha });
   }
   const newTreeSha = await createTree(org, repoName, baseTreeSha, treeEntries);

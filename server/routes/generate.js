@@ -435,7 +435,7 @@ async function collectSiteFiles(dir, baseDir) {
 // setStage(..., 'failed', ...) call instead, since this always runs
 // fire-and-forget (see the call site below) and an unhandled rejection here
 // would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -443,6 +443,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       intent: { preset: intent || 'other', freeText: intentFreeText || '' },
       websiteUrl,
       userData,
+      logoUrl,
       config: genConfig,
       onProgress(stage, detail) {
         console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
@@ -708,12 +709,19 @@ router.post('/', uploadFields, async (req, res) => {
   const isFreshBuild = mode !== 'update';
 
   if (useHtmlGen && isFreshBuild) {
+    // Optional — same "no logo is a completely valid, unremarkable case"
+    // convention the Replit path's own logo handling already established
+    // (uploadLogo() itself never throws; a missing/unsupported/failed
+    // upload just returns null and pushes a warning). Reused as-is, not
+    // reimplemented — this is the exact same function/Storage bucket the
+    // Replit path below uses.
+    const htmlLogoFile = req.files?.logo?.[0];
+    const logoUrl = await uploadLogo(htmlLogoFile, newProjectId, warnings);
+
     // Minimal project row up front — everything downstream (github_sync's
     // lpb_projects.update(), runValidation()'s own lookups) needs a row to
     // already exist at this id, same as the Replit path's own insert below,
-    // just without repl_id (no Replit repl exists for this path) and
-    // without logo handling (not wired into this branch yet — flagged, not
-    // silently dropped).
+    // just without repl_id (no Replit repl exists for this path).
     const { data: htmlProject, error: htmlProjectError } = await supabase
       .from('lpb_projects')
       .insert({
@@ -721,6 +729,7 @@ router.post('/', uploadFields, async (req, res) => {
         repl_id: null,
         company_name: companyName || 'Untitled',
         lead_email: leadEmail,
+        logo_url: logoUrl,
         intent: intent || null,
         user_id: req.user.id,
       })
@@ -731,7 +740,7 @@ router.post('/', uploadFields, async (req, res) => {
       supabaseErrors.push(`lpb_projects insert: ${htmlProjectError.message}`);
     }
     const project =
-      htmlProject || { id: newProjectId, company_name: companyName || 'Untitled', lead_email: leadEmail, user_id: req.user.id };
+      htmlProject || { id: newProjectId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
 
     if (generationId) {
       const { error: genLinkError } = await supabase.from('lpb_generations').update({ project_id: project.id }).eq('id', generationId);
@@ -752,6 +761,7 @@ router.post('/', uploadFields, async (req, res) => {
       websiteUrl,
       intent,
       intentFreeText,
+      logoUrl,
     }).catch((err) => {
       console.error(`[gen:${generationId}] HTML-pipeline build failed unexpectedly:`, err);
     });

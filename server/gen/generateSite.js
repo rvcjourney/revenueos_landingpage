@@ -156,7 +156,14 @@ function orderPages(pages) {
 // run-html.js's own CLI loops already use) — a partial run must never wipe
 // out other pages' already-generated data just because this call didn't
 // touch them.
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, config: cfg, onProgress, skip, pages: pageFilter }) {
+//
+// `logoUrl` (optional) — an already-hosted, absolute URL (Supabase Storage
+// for an uploaded logo; the caller resolves that upload, this function never
+// does) passed straight through to every page's buildHtmlPage() call
+// unchanged. Not a file this pipeline pushes or manages itself — see
+// htmlAgent.js's own handling for why it's rendered as a direct <img src>,
+// never downloaded/treated as a local asset.
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, config: cfg, onProgress, skip, pages: pageFilter }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -342,7 +349,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
 
     let result;
     try {
-      result = await buildHtmlPage({ page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, config: conf });
+      result = await buildHtmlPage({ page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, logoUrl, config: conf });
     } catch (err) {
       result = { ok: false, slug: page.slug, error: err.message, rawText: '' };
     }

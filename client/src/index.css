@@ -10,4 +10,11 @@ body {
     ui-sans-serif,
     system-ui,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: theme('colors.accent.100');
+  color: theme('colors.accent.900');
 }

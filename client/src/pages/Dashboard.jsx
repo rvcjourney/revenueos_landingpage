@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Sparkles, LogOut, LayoutGrid } from 'lucide-react';
+import { Plus, LogOut, LayoutGrid } from 'lucide-react';
 import { fetchProjects } from '../api.js';
 import { useAuth } from '../hooks/useAuth.js';
 import ProjectCard from '../components/ProjectCard.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import EmptyState from '../components/EmptyState.jsx';
 import Button from '../components/ui/Button.jsx';
+import Logo from '../components/ui/Logo.jsx';
 
 // Google sign-in already populates full_name/name automatically; email/password
 // sign-up collects an optional name (Login.jsx) — anyone with neither still
@@ -32,29 +33,22 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 text-white" />
-            </div>
-            <span className="font-semibold text-slate-900">Landing Page Builder</span>
-          </div>
+      <header className="sticky top-0 z-10 bg-white/80 backdrop-blur-sm border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+          <Logo size="sm" />
           <div className="flex items-center gap-4">
             <span className="text-sm text-slate-500 hidden sm:inline">{user?.email}</span>
-            <Button variant="ghost" onClick={signOut}>
-              <LogOut className="w-4 h-4" /> Sign out
+            <Button variant="ghost" size="sm" onClick={signOut}>
+              <LogOut className="w-3.5 h-3.5" /> Sign out
             </Button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
-        <div className="mb-8">
-          <h1 className="text-2xl font-semibold text-slate-900">
-            Welcome back, {displayName(user)} <span aria-hidden>👋</span>
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-12">
+        <div className="mb-10">
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">Welcome back, {displayName(user)}</h1>
+          <p className="text-sm text-slate-500 mt-1.5">
             {hasProjects ? "Here's what you've built." : "Let's get your first site live."}
           </p>
         </div>
@@ -62,7 +56,7 @@ export default function Dashboard() {
         {error && <p className="text-red-600 text-sm mb-4">{error}</p>}
 
         {!projects ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {[0, 1, 2].map((i) => (
               <ProjectCardSkeleton key={i} />
             ))}
@@ -83,15 +77,15 @@ export default function Dashboard() {
           />
         ) : (
           <>
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="text-lg font-semibold text-slate-900">Your projects</h2>
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="text-lg font-semibold text-slate-900 tracking-tight">Your projects</h2>
               <Link to="/new">
                 <Button>
                   <Plus className="w-4 h-4" /> New Project
                 </Button>
               </Link>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {projects.map((project) => (
                 <ProjectCard key={project.id} project={project} />
               ))}

@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Sparkles, Upload, X, FileText } from 'lucide-react';
+import { ArrowLeft, Sparkles, Upload, X, FileText, Layers, FileStack, Palette } from 'lucide-react';
 import { generate } from '../api.js';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
-import ThemeSelector from '../components/ThemeSelector.jsx';
 
 const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
 
@@ -24,6 +23,26 @@ const INTENT_PRESETS = [
   { value: 'other', label: 'Other' },
 ];
 
+// Small eyebrow used above each of the form's three sections — a light
+// "guided" touch (icon + label) rather than a bare uppercase label.
+function SectionHeading({ icon: Icon, children }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Icon className="w-4 h-4 text-accent-600" strokeWidth={2.25} />
+      <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wide">{children}</h2>
+    </div>
+  );
+}
+
+function Dropzone({ children, onChange, accept, multiple, ...props }) {
+  return (
+    <label className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 py-6 px-4 cursor-pointer bg-slate-50/50 hover:border-accent-400 hover:bg-accent-50/40 transition-colors">
+      {children}
+      <input type="file" multiple={multiple} accept={accept} onChange={onChange} className="hidden" {...props} />
+    </label>
+  );
+}
+
 export default function NewProject() {
   const navigate = useNavigate();
   const [companyName, setCompanyName] = useState('');
@@ -33,7 +52,6 @@ export default function NewProject() {
   const [intentFreeText, setIntentFreeText] = useState('');
   const [companyData, setCompanyData] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
-  const [theme, setTheme] = useState('default');
   const [files, setFiles] = useState([]);
   const [logoFile, setLogoFile] = useState(null);
   const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
@@ -79,7 +97,7 @@ export default function NewProject() {
     setError('');
     try {
       const data = await generate({
-        mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, theme, files, logo: logoFile,
+        mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, files, logo: logoFile,
         intent: intentPreset, intentFreeText,
       });
       if (data.project?.id) {
@@ -95,22 +113,22 @@ export default function NewProject() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-8">
+    <div className="min-h-screen bg-slate-50 px-4 py-10">
       <div className="max-w-2xl mx-auto">
-        <Link to="/" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mb-6">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mb-6">
           <ArrowLeft className="w-4 h-4" /> Back to dashboard
         </Link>
 
-        <Card padding="lg">
+        <Card padding="lg" className="animate-fade-in">
           <div className="flex items-center gap-2 mb-1">
-            <Sparkles className="w-5 h-5 text-indigo-600" />
-            <h1 className="text-xl font-semibold text-slate-900">New Project</h1>
+            <Sparkles className="w-5 h-5 text-accent-600" />
+            <h1 className="text-xl font-semibold text-slate-900 tracking-tight">New Project</h1>
           </div>
-          <p className="text-sm text-slate-500 mb-8">Describe the site you want — we'll design, build, and deploy it.</p>
+          <p className="text-sm text-slate-500 mb-9">Describe the site you want — we'll design, build, and deploy it.</p>
 
-          <form onSubmit={handleSubmit} className="space-y-8">
+          <form onSubmit={handleSubmit} className="space-y-9">
             <section className="space-y-4">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Basics</h2>
+              <SectionHeading icon={Layers}>Basics</SectionHeading>
               <Field
                 label="Company name"
                 required
@@ -137,19 +155,17 @@ export default function NewProject() {
                 onChange={(e) => setPrompt(e.target.value)}
                 helperText="The more specific you are, the closer the first draft will be to what you want."
               />
-              <div>
-                <span className="block text-sm font-medium text-slate-700 mb-1.5">Site intent</span>
-                <select
-                  value={intentPreset}
-                  onChange={(e) => setIntentPreset(e.target.value)}
-                  className="w-full rounded-lg border-slate-300 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500"
-                >
-                  {INTENT_PRESETS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-                <span className="block text-xs text-slate-400 mt-1.5">What kind of site this is — helps shape structure and copy.</span>
-              </div>
+              <Field
+                as="select"
+                label="Site intent"
+                value={intentPreset}
+                onChange={(e) => setIntentPreset(e.target.value)}
+                helperText="What kind of site this is — helps shape structure and copy."
+              >
+                {INTENT_PRESETS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </Field>
               <Field
                 label="Anything else about the intent? (optional)"
                 placeholder="e.g. an export catalog site targeting Gulf-region B2B buyers"
@@ -158,8 +174,9 @@ export default function NewProject() {
               />
             </section>
 
-            <section className="space-y-4 pt-6 border-t border-slate-100">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Company details (optional)</h2>
+            <section className="space-y-4 pt-8 border-t border-slate-100">
+              <SectionHeading icon={FileStack}>Details</SectionHeading>
+              <p className="text-xs text-slate-400 -mt-2">Optional — anything you add here enriches the copy we write.</p>
               <Field
                 as="textarea"
                 label="Company data"
@@ -178,17 +195,10 @@ export default function NewProject() {
               />
               <div>
                 <span className="block text-sm font-medium text-slate-700 mb-1.5">Company files</span>
-                <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 py-6 px-4 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors">
+                <Dropzone onChange={handleFilesChange} accept={ACCEPTED_FILE_TYPES} multiple>
                   <Upload className="w-4 h-4 text-slate-400" />
                   <span className="text-sm text-slate-500">Click to upload PDF, DOCX, or TXT files</span>
-                  <input
-                    type="file"
-                    multiple
-                    accept={ACCEPTED_FILE_TYPES}
-                    onChange={handleFilesChange}
-                    className="hidden"
-                  />
-                </label>
+                </Dropzone>
                 <span className="block text-xs text-slate-400 mt-1.5">
                   Brochures, decks, or docs about the company — we'll extract the text and fold it into the copy we write.
                 </span>
@@ -216,18 +226,17 @@ export default function NewProject() {
                   </ul>
                 )}
               </div>
+            </section>
+
+            <section className="space-y-4 pt-8 border-t border-slate-100">
+              <SectionHeading icon={Palette}>Brand</SectionHeading>
+              <p className="text-xs text-slate-400 -mt-2">Optional — helps the site look like yours from the start.</p>
               <div>
                 <span className="block text-sm font-medium text-slate-700 mb-1.5">Company logo</span>
-                <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 py-6 px-4 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors">
+                <Dropzone onChange={handleLogoChange} accept="image/png,image/svg+xml">
                   <Upload className="w-4 h-4 text-slate-400" />
                   <span className="text-sm text-slate-500">Click to upload a logo (PNG or SVG)</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/svg+xml"
-                    onChange={handleLogoChange}
-                    className="hidden"
-                  />
-                </label>
+                </Dropzone>
                 <span className="block text-xs text-slate-400 mt-1.5">
                   Please upload a high-quality logo image (PNG or SVG). It will be scaled to fit the site's header automatically.
                 </span>
@@ -252,11 +261,6 @@ export default function NewProject() {
                   </div>
                 )}
               </div>
-            </section>
-
-            <section className="space-y-4 pt-6 border-t border-slate-100">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Theme</h2>
-              <ThemeSelector value={theme} onChange={setTheme} />
             </section>
 
             {error && <p className="text-sm text-red-600">{error}</p>}

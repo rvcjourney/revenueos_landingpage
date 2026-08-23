@@ -1,14 +1,40 @@
-import { Check, X, CircleDot, Minus } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { STAGES, stageDisplayStatus, formatElapsed } from '../hooks/useGenerationProgress.js';
 
-// Extracted from the original App.jsx's inline stage-list rendering — same
-// per-stage status logic (pending/running/done/failed), now reusable icons
-// (lucide) instead of literal Unicode glyphs.
+// Same per-stage status logic (pending/running/done/failed) as before —
+// only the visual presentation changed, to a vertical timeline (connected
+// nodes + a line) instead of a flat list with a right-aligned icon.
+function StageNode({ status }) {
+  if (status === 'done') {
+    return (
+      <span className="relative z-10 flex items-center justify-center w-6 h-6 rounded-full bg-accent-600 shrink-0">
+        <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
+      </span>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <span className="relative z-10 flex items-center justify-center w-6 h-6 rounded-full bg-red-600 shrink-0">
+        <X className="w-3.5 h-3.5 text-white" strokeWidth={3} />
+      </span>
+    );
+  }
+  if (status === 'running') {
+    return (
+      <span className="relative z-10 flex items-center justify-center w-6 h-6 rounded-full bg-accent-50 ring-2 ring-accent-500 shrink-0">
+        <span className="w-2 h-2 rounded-full bg-accent-600 animate-pulse" />
+      </span>
+    );
+  }
+  return <span className="relative z-10 w-6 h-6 rounded-full border-2 border-slate-200 bg-white shrink-0" />;
+}
+
 export default function StageTracker({ progress, now }) {
   return (
-    <div className="space-y-1">
-      {STAGES.map((s) => {
+    <div>
+      {STAGES.map((s, i) => {
         const st = stageDisplayStatus(s.key, progress);
+        const isLast = i === STAGES.length - 1;
         // HTML-gen only — the Replit path never writes subStage (see
         // generate.js's runHtmlGenBuild()/generations.js's GET /:id), so
         // progress.subStage is always null/undefined for a Replit-path row
@@ -17,32 +43,32 @@ export default function StageTracker({ progress, now }) {
         // a done/pending stage has nothing live to report.
         const showSubStage = st === 'running' && progress?.subStage;
         return (
-          <div key={s.key} className="py-1.5">
-            <div className="flex items-center justify-between">
-              <span className={`text-sm ${st === 'pending' ? 'text-slate-400' : 'text-slate-700'}`}>{s.label}</span>
-              <span
-                className={`flex items-center gap-1.5 text-sm ${
-                  st === 'failed'
-                    ? 'text-red-600'
-                    : st === 'done'
-                      ? 'text-emerald-600'
-                      : st === 'running'
-                        ? 'text-amber-600 font-medium'
-                        : 'text-slate-300'
-                }`}
-              >
-                {st === 'pending' && <Minus className="w-4 h-4" />}
-                {st === 'running' && (
-                  <>
-                    <CircleDot className="w-4 h-4 animate-pulse" />
-                    {formatElapsed(now - new Date(progress.updatedAt).getTime())}
-                  </>
-                )}
-                {st === 'done' && <Check className="w-4 h-4" />}
-                {st === 'failed' && <X className="w-4 h-4" />}
-              </span>
+          <div key={s.key} className="flex gap-3">
+            <div className="flex flex-col items-center">
+              <StageNode status={st} />
+              {!isLast && <div className={`w-px flex-1 my-0.5 ${st === 'done' ? 'bg-accent-200' : 'bg-slate-200'}`} />}
             </div>
-            {showSubStage && <p className="text-xs text-slate-400 mt-0.5">{progress.subStage}</p>}
+            <div className={`min-w-0 flex-1 ${isLast ? '' : 'pb-4'}`}>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span
+                  className={`text-sm transition-colors ${
+                    st === 'pending' ? 'text-slate-400' : st === 'failed' ? 'text-red-600' : 'text-slate-800'
+                  } ${st === 'running' ? 'font-medium' : ''}`}
+                >
+                  {s.label}
+                </span>
+                {st === 'running' && (
+                  <span className="text-xs text-slate-400 tabular-nums shrink-0">
+                    {formatElapsed(now - new Date(progress.updatedAt).getTime())}
+                  </span>
+                )}
+              </div>
+              {showSubStage && (
+                <p key={progress.subStage} className="text-xs text-accent-600 mt-1 animate-fade-in">
+                  {progress.subStage}
+                </p>
+              )}
+            </div>
           </div>
         );
       })}

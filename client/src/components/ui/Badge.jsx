@@ -1,11 +1,13 @@
+// Soft fill + inset ring, not a flat saturated pill — the Stripe/Linear
+// "status chip" look. `approved` uses the app's own accent (previously
+// indigo, now the accent-600 scale) since it doesn't map cleanly onto any
+// of the other semantic tones.
 const TONES = {
-  live: 'bg-emerald-100 text-emerald-700',
-  failed: 'bg-red-100 text-red-700',
-  running: 'bg-amber-100 text-amber-700',
-  neutral: 'bg-slate-100 text-slate-600',
-  // Added for PSEO entry statuses (CLAUDE.md §14) — approved doesn't map
-  // cleanly onto any existing tone's meaning, so it gets its own.
-  approved: 'bg-indigo-100 text-indigo-700',
+  live: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  failed: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
+  running: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/15',
+  neutral: 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-600/10',
+  approved: 'bg-accent-50 text-accent-700 ring-1 ring-inset ring-accent-600/15',
 };
 
 // Generalizes the status-pill pattern that used to be inline in

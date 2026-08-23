@@ -28,18 +28,23 @@ function initials(name) {
 export default function ProjectCard({ project }) {
   const status = projectStatus(project);
   return (
-    <div className="group bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all">
-      <Link to={`/projects/${project.id}`} className="block h-32 bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center">
+    <div className="group bg-white rounded-2xl border border-slate-200/80 shadow-card overflow-hidden hover:shadow-card-hover hover:border-slate-300 transition-all duration-200">
+      <Link
+        to={`/projects/${project.id}`}
+        className="block h-36 bg-slate-50 border-b border-slate-100 flex items-center justify-center relative overflow-hidden"
+      >
         {project.thumbnailUrl ? (
           <img src={project.thumbnailUrl} alt="" className="w-full h-full object-cover" />
         ) : (
-          <span className="text-2xl font-semibold text-white/90">{initials(project.company_name)}</span>
+          <span className="w-12 h-12 rounded-full bg-accent-600 flex items-center justify-center text-sm font-semibold text-white">
+            {initials(project.company_name)}
+          </span>
         )}
       </Link>
       <div className="p-4">
-        <div className="flex items-start justify-between gap-2 mb-1.5">
+        <div className="flex items-start justify-between gap-2 mb-2">
           <Link to={`/projects/${project.id}`} className="min-w-0">
-            <h3 className="font-medium text-slate-900 truncate hover:text-indigo-600 transition-colors">
+            <h3 className="font-medium text-slate-900 truncate group-hover:text-accent-700 transition-colors">
               {project.company_name}
             </h3>
           </Link>
@@ -57,7 +62,7 @@ export default function ProjectCard({ project }) {
           )}
           <Link
             to={`/projects/${project.id}`}
-            className="shrink-0 flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+            className="shrink-0 flex items-center gap-1 text-xs font-medium text-accent-600 hover:text-accent-700"
           >
             <Pencil className="w-3.5 h-3.5" /> Update
           </Link>

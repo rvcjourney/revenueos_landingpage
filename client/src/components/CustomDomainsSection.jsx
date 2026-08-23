@@ -7,7 +7,7 @@ import Button from './ui/Button.jsx';
 import Badge from './ui/Badge.jsx';
 import Skeleton from './ui/Skeleton.jsx';
 
-// dns_verified reuses the "approved" tone (indigo) — reads naturally as
+// dns_verified reuses the "approved" tone (accent) — reads naturally as
 // "confirmed, one step before fully live," same tone-reuse convention this
 // app already uses elsewhere (PseoPlan.jsx's own STATUS_TONE map) rather
 // than inventing a new one.
@@ -50,7 +50,7 @@ function CopyButton({ value }) {
       type="button"
       onClick={handleCopy}
       title="Copy"
-      className="inline-flex items-center text-slate-400 hover:text-indigo-600 shrink-0"
+      className="inline-flex items-center text-slate-400 hover:text-accent-600 shrink-0"
     >
       {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
     </button>
@@ -245,7 +245,7 @@ export default function CustomDomainsSection({ projectId }) {
   return (
     <Card>
       <div className="flex items-center gap-2 mb-1">
-        <Link2 className="w-4 h-4 text-indigo-600" />
+        <Link2 className="w-4 h-4 text-accent-600" />
         <h2 className="font-semibold text-slate-900">Custom domain</h2>
       </div>
       <p className="text-sm text-slate-500 mb-4">

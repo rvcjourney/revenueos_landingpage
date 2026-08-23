@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Sparkles } from 'lucide-react';
 import { supabase } from '../supabaseClient.js';
 import { useAuth } from '../hooks/useAuth.js';
 import Card from '../components/ui/Card.jsx';
 import Button from '../components/ui/Button.jsx';
+import Field from '../components/ui/Field.jsx';
+import Logo from '../components/ui/Logo.jsx';
 
 export default function Login() {
   const { user, loading: authLoading } = useAuth();
@@ -63,17 +64,20 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-slate-50 to-indigo-50/40 px-4">
-      <div className="w-full max-w-sm">
-        <div className="flex items-center justify-center gap-2 mb-8">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center">
-            <Sparkles className="w-4 h-4 text-white" />
-          </div>
-          <span className="text-lg font-semibold text-slate-900">Landing Page Builder</span>
-        </div>
+    <div className="relative min-h-screen flex items-center justify-center bg-slate-50 px-4 overflow-hidden">
+      {/* A single soft, restrained decorative glow behind the card — the
+          only non-flat visual flourish on this screen, and deliberately
+          faint rather than a loud gradient wash across the whole page. */}
+      <div
+        aria-hidden
+        className="absolute top-[-8rem] left-1/2 -translate-x-1/2 w-[36rem] h-[24rem] rounded-full bg-accent-200/30 blur-3xl pointer-events-none"
+      />
 
-        <Card padding="lg">
-          <h1 className="text-xl font-semibold text-slate-900 mb-1">
+      <div className="relative w-full max-w-sm">
+        <Logo className="justify-center mb-8" />
+
+        <Card padding="lg" className="animate-fade-in">
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight mb-1">
             {isSignUp ? 'Create your account' : 'Welcome back'}
           </h1>
           <p className="text-sm text-slate-500 mb-6">
@@ -83,7 +87,7 @@ export default function Login() {
           <button
             type="button"
             onClick={handleGoogle}
-            className="w-full flex items-center justify-center gap-2 border border-slate-300 rounded-lg py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+            className="w-full flex items-center justify-center gap-2.5 border border-slate-200 rounded-lg py-2.5 text-sm font-medium text-slate-700 shadow-soft hover:bg-slate-50 hover:border-slate-300 transition-colors"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24">
               <path
@@ -106,37 +110,37 @@ export default function Login() {
             Continue with Google
           </button>
 
-          <div className="flex items-center gap-3 my-5">
+          <div className="flex items-center gap-3 my-6">
             <div className="h-px bg-slate-200 flex-1" />
-            <span className="text-xs text-slate-400">or</span>
+            <span className="text-xs font-medium text-slate-400 tracking-wide">OR</span>
             <div className="h-px bg-slate-200 flex-1" />
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-3">
+          <form onSubmit={handleSubmit} className="space-y-4">
             {isSignUp && (
-              <input
-                placeholder="Your name (optional)"
+              <Field
+                label="Your name"
+                placeholder="Jamie Rivera"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
               />
             )}
-            <input
+            <Field
               type="email"
+              label="Email"
               required
-              placeholder="Email"
+              placeholder="you@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
             />
-            <input
+            <Field
               type="password"
+              label="Password"
               required
               minLength={6}
-              placeholder="Password"
+              placeholder="••••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
             />
             {error && <p className="text-sm text-red-600">{error}</p>}
             {message && <p className="text-sm text-emerald-600">{message}</p>}
@@ -145,7 +149,7 @@ export default function Login() {
             </Button>
           </form>
 
-          <p className="text-sm text-slate-500 text-center mt-5">
+          <p className="text-sm text-slate-500 text-center mt-6">
             {isSignUp ? 'Already have an account?' : "Don't have an account?"}{' '}
             <button
               type="button"
@@ -154,7 +158,7 @@ export default function Login() {
                 setError('');
                 setMessage('');
               }}
-              className="text-indigo-600 font-medium hover:underline"
+              className="text-accent-600 font-medium hover:text-accent-700 hover:underline"
             >
               {isSignUp ? 'Sign in' : 'Sign up'}
             </button>

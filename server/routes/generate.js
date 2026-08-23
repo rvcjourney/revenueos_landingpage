@@ -380,6 +380,48 @@ async function uploadLogo(file, projectId, warnings) {
 
 // ==== HTML-pipeline branch (server/gen), behind USE_HTML_GEN ====
 
+// Friendly text for the HTML-gen pipeline's own sub-stages (generateSite()'s
+// onProgress() callback, server/gen/generateSite.js) — persisted to
+// lpb_generations.sub_stage (supabase/schema.sql) so the UI can show real
+// movement while the DB `stage` column itself sits frozen at
+// 'replit_building'/'running' for the whole multi-minute crawl-through-verify
+// run. Per-page sub-stages (content/html) get the page slug appended when
+// available, since those are the two stages a run spends the most real
+// wall-clock time in (one Claude call per page, sequentially).
+const SUB_STAGE_LABELS = {
+  crawl: 'Scanning your website',
+  'company-data': 'Understanding your company',
+  plan: 'Planning site structure',
+  content: 'Writing page content',
+  html: 'Designing the pages',
+  images: 'Generating images',
+  verify: 'Finalizing',
+};
+
+function subStageText(stage, detail) {
+  const label = SUB_STAGE_LABELS[stage] || stage;
+  if ((stage === 'content' || stage === 'html') && detail?.slug) {
+    return `${label} (${detail.slug})`;
+  }
+  return label;
+}
+
+// Fire-and-forget by design — never awaited by onProgress below, so a slow
+// or failed write here can never hold up the actual generation pipeline,
+// same "don't block on a non-essential write" principle setStage() itself
+// already follows (it no-ops silently on a falsy generationId rather than
+// throwing). Passing `null` clears the column back to empty.
+function writeSubStage(generationId, text) {
+  if (!generationId) return;
+  supabase
+    .from('lpb_generations')
+    .update({ sub_stage: text })
+    .eq('id', generationId)
+    .then(({ error }) => {
+      if (error) console.error('Supabase update to lpb_generations (sub_stage) failed:', error);
+    });
+}
+
 // Runs the whole server/gen pipeline for one fresh build, then hands off to
 // pushHtmlSiteAndContinue() (server/lib/htmlSitePush.js) for the SAME
 // generator-agnostic downstream chain the Replit path already uses from
@@ -401,6 +443,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       config: genConfig,
       onProgress(stage, detail) {
         console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
+        writeSubStage(generationId, subStageText(stage, detail));
       },
     });
 
@@ -412,6 +455,9 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       console.warn(`[gen:${generationId}] completed with ${result.errors.length} page-level error(s):`, result.errors);
     }
     await setStage(generationId, 'replit_building', 'done');
+    // Leaving replit_building for good — clear the sub-stage text so it
+    // never lingers stale into github_sync/validation/deployment.
+    writeSubStage(generationId, null);
 
     await pushHtmlSiteAndContinue({ generationId, projectId, siteDir: result.siteDir });
   } catch (err) {

@@ -5,10 +5,10 @@ import { fetchGenerationProgress } from '../api.js';
 export const STAGES = [
   { key: 'scraping', label: 'Scraping website' },
   { key: 'prompt_compilation', label: 'Compiling prompt' },
-  { key: 'replit_building', label: 'Building on Replit' },
-  { key: 'image_manifest', label: 'Retrieving image manifest' },
+  { key: 'replit_building', label: 'Building your site' },
+  { key: 'image_manifest', label: 'Preparing images' },
   { key: 'image_generation', label: 'Generating images' },
-  { key: 'image_injection', label: 'Injecting images' },
+  { key: 'image_injection', label: 'Placing images' },
   { key: 'github_sync', label: 'Syncing to GitHub' },
   { key: 'validation', label: 'Validating' },
   { key: 'image_verification', label: 'Verifying images' },

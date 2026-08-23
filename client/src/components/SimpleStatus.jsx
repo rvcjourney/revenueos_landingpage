@@ -22,11 +22,19 @@ export default function SimpleStatus({ progress }) {
       {FRIENDLY_PHASES.map((label, i) => {
         const state = i < currentIdx ? 'done' : i === currentIdx ? (isLive ? 'done' : 'active') : 'pending';
         return (
-          <div key={label} className="flex items-center gap-2.5">
-            {state === 'done' && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
-            {state === 'active' && <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />}
-            {state === 'pending' && <div className="w-4 h-4 rounded-full border-2 border-slate-200 shrink-0" />}
-            <span className={`text-sm ${state === 'pending' ? 'text-slate-400' : 'text-slate-700'}`}>{label}</span>
+          <div key={label} className="flex items-start gap-2.5">
+            {state === 'done' && <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />}
+            {state === 'active' && <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0 mt-0.5" />}
+            {state === 'pending' && <div className="w-4 h-4 rounded-full border-2 border-slate-200 shrink-0 mt-0.5" />}
+            <div>
+              <span className={`text-sm ${state === 'pending' ? 'text-slate-400' : 'text-slate-700'}`}>{label}</span>
+              {/* HTML-gen only — always null for a Replit-path row (that path
+                  never writes subStage), so this line simply never renders
+                  there and every other phase is unchanged from before. */}
+              {state === 'active' && progress?.subStage && (
+                <p className="text-xs text-slate-400">{progress.subStage}</p>
+              )}
+            </div>
           </div>
         );
       })}

@@ -63,6 +63,15 @@ router.get('/:id', async (req, res) => {
   res.json({
     stage: data.stage,
     stage_status: data.stage_status,
+    // Friendly HTML-gen sub-stage text (e.g. "Writing page content
+    // (/services)") — deliberately NOT gated behind `admin` like every field
+    // below it. It's plain, non-technical progress text (never a repo name,
+    // id, or raw error), safe for every user to see, and is exactly what
+    // lets a regular user's SimpleStatus view show real movement instead of
+    // one frozen "Building" phase. Always null for a Replit-path row (that
+    // path never writes this column) and null once the HTML-gen pipeline
+    // itself moves past replit_building (see generate.js's runHtmlGenBuild()).
+    subStage: data.sub_stage || null,
     error: admin ? data.error_message : undefined,
     replId: admin ? getStructuredContent(data.bridge_response)?.replId || null : undefined,
     replUrl: admin ? getStructuredContent(data.bridge_response)?.replUrl || null : undefined,

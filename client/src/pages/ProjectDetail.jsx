@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe } from 'lucide-react';
-import { fetchProjects, fetchMe, generate, markGenerationComplete } from '../api.js';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2 } from 'lucide-react';
+import {
+  fetchProjects,
+  fetchMe,
+  generate,
+  markGenerationComplete,
+  fetchPreviewToken,
+  publishGeneration,
+  editGeneration,
+} from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
@@ -35,10 +43,47 @@ export default function ProjectDetail() {
 
   const [changePrompt, setChangePrompt] = useState('');
   const [changeCompanyData, setChangeCompanyData] = useState('');
+  const [changePage, setChangePage] = useState(''); // HTML-gen only — which page to edit
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState('');
+
   const { progress, now } = useGenerationProgress(activeGenerationId);
+
+  const [previewToken, setPreviewToken] = useState(null);
+  // Bumped after a successful edit to force the iframe to actually reload —
+  // the underlying file changed on disk, but its URL didn't, so the browser
+  // has no other reason to re-fetch it. Included in the iframe's own `key`
+  // below, which forces a full remount rather than relying on a cache-
+  // busting query string.
+  const [previewReloadKey, setPreviewReloadKey] = useState(0);
+
+  // HTML-gen only — once a generation stops at preview_ready (not yet
+  // pushed/deployed, server/lib/stages.js), fetch a short-lived preview
+  // token so the iframe below can load the generated site straight off
+  // disk instead of showing an empty "no preview yet" placeholder. Reads
+  // progress/project directly rather than the `liveUrl` const further down
+  // (computed after this component's early-return guards) — hooks must run
+  // unconditionally in the same order every render, so this has to sit up
+  // here with every other hook. Silently no-ops on failure (falls back to
+  // the existing "no preview yet" empty state, same as before this stage
+  // existed) — nothing new to surface as an error for a background nicety.
+  useEffect(() => {
+    const liveUrlNow = progress?.liveUrl || project?.live_url;
+    if (!project?.id || liveUrlNow) return;
+    if (progress?.stage !== 'preview_ready' || progress?.stage_status !== 'done') return;
+    let cancelled = false;
+    fetchPreviewToken(project.id)
+      .then((data) => {
+        if (!cancelled) setPreviewToken(data.token);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [project?.id, progress?.liveUrl, project?.live_url, progress?.stage, progress?.stage_status]);
 
   useEffect(() => {
     fetchProjects()
@@ -64,20 +109,52 @@ export default function ProjectDetail() {
     await markGenerationComplete(activeGenerationId);
   }
 
+  // HTML-gen only — pushes + deploys whatever is currently sitting in
+  // preview (server/routes/generations.js's POST /:id/publish, which itself
+  // just calls the existing pushHtmlSiteAndContinue()). `publishing` only
+  // needs to cover the brief window between the click and the next 5s poll
+  // picking up the stage change to github_sync — `busy` (derived from
+  // `progress` further down) takes over as the real "in progress" signal
+  // for the rest of the multi-minute chain, since the row's own `stage`
+  // reflects that automatically.
+  async function handlePublish() {
+    setPublishing(true);
+    setPublishError('');
+    try {
+      await publishGeneration(activeGenerationId);
+    } catch (err) {
+      setPublishError(err.message);
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  // Branches on progress.isHtmlGen — fixes a real, confirmed bug: this used
+  // to unconditionally send mode: 'update' to the Replit bridge, which for
+  // an HTML-gen project means replId: null (HTML-gen rows never have a
+  // Replit repl at all), silently misrouting every "make changes" attempt.
+  // HTML-gen projects now call the new prompt-based edit endpoint instead;
+  // Replit-path projects keep their exact original behavior, untouched.
   async function handleMakeChanges(e) {
     e.preventDefault();
     setSubmitting(true);
     setSubmitError('');
     try {
-      const data = await generate({
-        mode: 'update',
-        projectId: id,
-        prompt: changePrompt,
-        companyData: changeCompanyData,
-      });
-      setActiveGenerationId(data.generationId || null);
+      if (progress?.isHtmlGen) {
+        await editGeneration(activeGenerationId, changePage, changePrompt);
+        setPreviewReloadKey((k) => k + 1);
+      } else {
+        const data = await generate({
+          mode: 'update',
+          projectId: id,
+          prompt: changePrompt,
+          companyData: changeCompanyData,
+        });
+        setActiveGenerationId(data.generationId || null);
+      }
       setChangePrompt('');
       setChangeCompanyData('');
+      setChangePage('');
     } catch (err) {
       setSubmitError(err.message);
     } finally {
@@ -113,6 +190,11 @@ export default function ProjectDetail() {
   }
 
   const liveUrl = progress?.liveUrl || project.live_url;
+  // Unpublished preview (HTML-gen only) — only used once there's no live
+  // URL yet and a token has actually loaded; liveUrl always wins once it
+  // exists, so this never fights with the real deployed site.
+  const previewUrl = !liveUrl && previewToken ? `/api/preview/${project.id}/${previewToken}/` : null;
+  const previewSrc = liveUrl || previewUrl;
   const busy = progress && !isPipelineFinished(progress);
   const status = deriveStatus(progress, project);
 
@@ -155,22 +237,31 @@ export default function ProjectDetail() {
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
         <div className="lg:col-span-3 space-y-6">
           <Card padding="none" className="overflow-hidden">
-            {liveUrl ? (
+            {previewSrc ? (
               <div>
                 {/* A minimal fake browser toolbar — frames the iframe as a
-                    real preview of a live site rather than a bare embed. */}
+                    real preview rather than a bare embed. Amber/"Unpublished
+                    preview" for the not-yet-deployed HTML-gen case, green/
+                    real URL once it's actually live — the one visual cue
+                    that distinguishes the two, so nobody mistakes a preview
+                    for the real deployed site. */}
                 <div className="flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 border-b border-slate-200">
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
                   <div className="flex-1 min-w-0 flex items-center justify-center">
                     <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 bg-white border border-slate-200 rounded-md px-2.5 py-1 max-w-full">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
-                      <span className="truncate">{liveUrl.replace(/^https?:\/\//, '')}</span>
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 animate-pulse ${liveUrl ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                      <span className="truncate">{liveUrl ? liveUrl.replace(/^https?:\/\//, '') : 'Unpublished preview'}</span>
                     </span>
                   </div>
                 </div>
-                <iframe title="Live site preview" src={liveUrl} className="w-full h-[30rem] border-0 block" />
+                <iframe
+                  key={previewReloadKey}
+                  title="Site preview"
+                  src={previewSrc}
+                  className="w-full h-[30rem] border-0 block"
+                />
               </div>
             ) : (
               <EmptyState
@@ -183,34 +274,96 @@ export default function ProjectDetail() {
             )}
           </Card>
 
+          {/* HTML-gen only — visible in exactly two states: prominent when
+              there's a preview ready to go live for the first time, low-key
+              once it's already live (re-publish, for after a future edit).
+              Absent for every other state (still building, failed, no
+              generation yet, or a Replit-path project). */}
+          {progress?.stage === 'preview_ready' && progress?.stage_status === 'done' && !liveUrl && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-accent-100 bg-accent-50/50 px-5 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-lg bg-accent-600 flex items-center justify-center shrink-0">
+                  <Rocket className="w-4 h-4 text-white" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">Ready to publish</p>
+                  <p className="text-xs text-slate-500">Happy with the preview? Push it live.</p>
+                </div>
+              </div>
+              <Button onClick={handlePublish} loading={publishing || busy} disabled={publishing || busy} className="shrink-0">
+                Publish
+              </Button>
+            </div>
+          )}
+          {liveUrl && progress?.isHtmlGen && (
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm text-slate-500">Made changes? Push the latest version live.</p>
+              <Button
+                variant="secondary"
+                onClick={handlePublish}
+                loading={publishing || busy}
+                disabled={publishing || busy}
+                className="shrink-0"
+              >
+                Re-publish
+              </Button>
+            </div>
+          )}
+          {publishError && <p className="text-sm text-red-600">{publishError}</p>}
+
           <Card>
             <div className="flex items-center gap-2 mb-1">
               <Pencil className="w-4 h-4 text-accent-600" />
               <h2 className="font-semibold text-slate-900">Make changes</h2>
             </div>
-            <p className="text-sm text-slate-500 mb-4">Describe what you'd like different and we'll rebuild it.</p>
+            <p className="text-sm text-slate-500 mb-4">
+              {progress?.isHtmlGen
+                ? "Describe what you'd like different on a page — we'll apply just that change."
+                : "Describe what you'd like different and we'll rebuild it."}
+            </p>
             <form onSubmit={handleMakeChanges} className="space-y-3">
+              {progress?.isHtmlGen && (
+                <Field
+                  label="Which page?"
+                  placeholder="Home"
+                  value={changePage}
+                  onChange={(e) => setChangePage(e.target.value)}
+                  disabled={busy}
+                  helperText='e.g. "Home", "Services", "Contact" — leave blank for the home page.'
+                />
+              )}
               <Field
                 as="textarea"
                 label="What should change?"
                 required
                 rows={3}
-                placeholder="Make the hero headline punchier and add a pricing section…"
+                placeholder={
+                  progress?.isHtmlGen
+                    ? 'Make the hero headline punchier and swap the CTA button text…'
+                    : 'Make the hero headline punchier and add a pricing section…'
+                }
                 value={changePrompt}
                 onChange={(e) => setChangePrompt(e.target.value)}
                 disabled={busy}
               />
-              <Field
-                as="textarea"
-                label="Additional company data (optional)"
-                rows={2}
-                value={changeCompanyData}
-                onChange={(e) => setChangeCompanyData(e.target.value)}
-                disabled={busy}
-              />
+              {!progress?.isHtmlGen && (
+                <Field
+                  as="textarea"
+                  label="Additional company data (optional)"
+                  rows={2}
+                  value={changeCompanyData}
+                  onChange={(e) => setChangeCompanyData(e.target.value)}
+                  disabled={busy}
+                />
+              )}
               {submitError && <p className="text-sm text-red-600">{submitError}</p>}
+              {submitting && progress?.isHtmlGen && (
+                <p className="text-sm text-accent-600 flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Applying your changes…
+                </p>
+              )}
               <Button type="submit" loading={submitting} disabled={busy}>
-                {busy ? 'A generation is already in progress…' : 'Submit change'}
+                {busy ? 'A generation is already in progress…' : progress?.isHtmlGen ? 'Apply change' : 'Submit change'}
               </Button>
             </form>
           </Card>

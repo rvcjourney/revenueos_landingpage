@@ -9,12 +9,58 @@ import { runValidation } from '../lib/validate.js';
 import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
+import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
+import { editHtmlPage } from '../gen/htmlAgent.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import genConfig from '../gen/config.js';
 
 const router = createRouter();
+
+// ==== edit-endpoint helpers (server/routes/generations.js's POST
+// /:id/edit only — kept local rather than exported/shared, same "own file
+// only if genuinely shared across multiple files" judgment already applied
+// to routes/preview.js's own resolveRelPath()) ====
+
+// Normalizes the free-text "page" field from the Make Changes form into the
+// generator's own flat <slug>.html naming (slugToHtmlFileName() in
+// server/gen/generateSite.js — not exported, so reimplemented here rather
+// than exported for one small caller). Forgiving of common input: "",
+// "home", "/", "Home", "index" all map to index.html; anything else is
+// lowercased, trimmed, a leading slash stripped, spaces collapsed to
+// hyphens, and given a .html extension if it doesn't already have one.
+function pageInputToFileName(raw) {
+  const cleaned = (raw || '').trim().toLowerCase().replace(/^\/+/, '');
+  if (!cleaned || cleaned === 'home' || cleaned === 'index') return 'index.html';
+  const slug = cleaned.replace(/\s+/g, '-');
+  return slug.endsWith('.html') ? slug : `${slug}.html`;
+}
+
+// For a clear, corrective error message when the requested page doesn't
+// exist — never throws, an unreadable/missing directory just yields no
+// suggestions rather than failing the whole request differently.
+async function listAvailablePages(siteDir) {
+  try {
+    const entries = await fs.readdir(siteDir);
+    return entries.filter((f) => f.endsWith('.html')).map((f) => (f === 'index.html' ? 'Home' : f.replace(/\.html$/, '')));
+  } catch {
+    return [];
+  }
+}
+
+// A small local variant of setStage() (lib/stages.js) that also writes
+// sub_stage in the same update — setStage() itself deliberately isn't
+// extended with a subStage param for this one caller's need (it's used
+// everywhere else in this codebase without it). See POST /:id/edit below
+// for why `stage` is passed through UNCHANGED here, never reassigned.
+async function setEditStatus(generationId, stage, status, { subStage = null, errorMessage = null } = {}) {
+  const { error } = await supabase
+    .from('lpb_generations')
+    .update({ stage, stage_status: status, sub_stage: subStage, error_message: errorMessage, updated_at: new Date().toISOString() })
+    .eq('id', generationId);
+  if (error) console.error(`Supabase setEditStatus(${stage}, ${status}) failed:`, error);
+}
 
 router.get('/', async (req, res) => {
   const limit = Number(req.query.limit) || 20;
@@ -72,6 +118,14 @@ router.get('/:id', async (req, res) => {
     // path never writes this column) and null once the HTML-gen pipeline
     // itself moves past replit_building (see generate.js's runHtmlGenBuild()).
     subStage: data.sub_stage || null,
+    // Same non-sensitive treatment as subStage above, and the same signal
+    // /resume and /publish both use server-side (an HTML-gen row never
+    // calls the MCP bridge, so bridge_response is never set for it) — lets
+    // the frontend tell HTML-gen and Replit-path projects apart even for a
+    // non-admin caller, e.g. to gate the Publish/Re-publish button so it
+    // only ever shows for a project that actually has a publish step at
+    // all (the Replit path deploys automatically and has no such button).
+    isHtmlGen: !data.bridge_response,
     error: admin ? data.error_message : undefined,
     replId: admin ? getStructuredContent(data.bridge_response)?.replId || null : undefined,
     replUrl: admin ? getStructuredContent(data.bridge_response)?.replUrl || null : undefined,
@@ -127,6 +181,255 @@ router.post('/:id/complete', async (req, res) => {
   );
 
   res.json({ ok: true });
+});
+
+// Publish (HTML-gen only) — the user-triggered action that turns a
+// preview_ready generation (server/lib/stages.js) into a real, deployed
+// site. Calls the exact same pushHtmlSiteAndContinue() (server/lib/
+// htmlSitePush.js) the resume-from-github_sync case below already uses —
+// never reimplemented, so this endpoint and /resume can never drift apart
+// on what "push and continue" actually means.
+//
+// Also doubles as the re-publish path once a site is already live (a
+// future "edit" step regenerates the same run directory in place, then
+// this same endpoint pushes the update) — pushHtmlSiteAndContinue() needs
+// no special-casing for that: it unconditionally resets `stage` back to
+// github_sync and walks the chain again regardless of the row's current
+// stage, and ensureRepo()/commitFilesToRepo() already treat an
+// already-existing, already-populated repo as their normal path (a
+// 422 on repo-create just means "already exists, carry on"; the
+// auto_init/empty-repo handling only ever matters for the very first push
+// on a brand-new repo — see CLAUDE.md's own history on that fix). Nothing
+// in htmlSitePush.js, validate.js, or deploy.js needed to change for
+// re-publish to work.
+router.post('/:id/publish', async (req, res) => {
+  const generationId = req.params.id;
+  const { data: gen, error } = await supabase
+    .from('lpb_generations')
+    .select('*')
+    .eq('id', generationId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (error || !gen) {
+    return res.status(404).json({ error: 'generation not found' });
+  }
+
+  // Same HTML-vs-Replit signal as /resume below — an HTML-gen row never
+  // calls the MCP bridge, so bridge_response is never set for it.
+  const isHtmlGen = !gen.bridge_response;
+  if (!isHtmlGen) {
+    return res
+      .status(400)
+      .json({ error: 'Publish only applies to HTML-gen generations — the Replit path deploys automatically.' });
+  }
+  if (!gen.project_id) {
+    return res.status(400).json({ error: 'This generation has no project_id — cannot publish' });
+  }
+
+  // Allow-list, not a blocklist — this is also what stops a double-fire
+  // while the chain is already mid-flight (github_sync/validation/
+  // deployment all sit outside this list while `running`, so a second
+  // click before the frontend's own disabled-button state catches up is
+  // rejected here too, not just relied on client-side).
+  const publishable =
+    (gen.stage === 'preview_ready' && gen.stage_status === 'done') ||
+    (gen.stage === 'live' && gen.stage_status === 'done');
+  if (!publishable) {
+    return res.status(400).json({
+      error: `Cannot publish from stage "${gen.stage}"/"${gen.stage_status}" — publish is only available once the site is ready to preview, or already live (to push an update).`,
+    });
+  }
+
+  // Durability fix: the local run directory (server/gen/runs/<projectId>/)
+  // is gitignored and ephemeral — it can be gone by the time a re-publish
+  // happens, even for a project that's genuinely live right now (confirmed
+  // for real against generation 3a1b1044/project globalsdo-2). Once a
+  // project has been published at least once, GitHub is the durable source
+  // of truth for its files — ensureSiteFilesOnDisk() (server/lib/
+  // siteFiles.js) rehydrates from there when needed and is a zero-API-call
+  // no-op when the directory is already present (the normal first-publish
+  // case, right after generateSite() just wrote it).
+  const { data: project } = await supabase
+    .from('lpb_projects')
+    .select('github_repo, last_pushed_commit')
+    .eq('id', gen.project_id)
+    .single();
+  const [org, repoName] = (project?.github_repo || '').split('/');
+  let siteDir;
+  try {
+    siteDir = await ensureSiteFilesOnDisk({
+      projectId: gen.project_id,
+      org,
+      repoName,
+      ref: project?.last_pushed_commit || 'main',
+    });
+  } catch (err) {
+    return res.status(502).json({ error: `Failed to rehydrate site files from GitHub: ${err.message}` });
+  }
+
+  // Same existence check as before this fix — flagged, not silently
+  // regenerated, if there's truly nothing to recover (never published, or
+  // rehydration itself found nothing).
+  try {
+    await fs.access(siteDir);
+  } catch {
+    return res.status(400).json({ error: `No generated site files found on disk at ${siteDir} — cannot publish.` });
+  }
+
+  // Fire-and-forget — the push/validate/deploy chain can take minutes; the
+  // UI already polls GET /api/generations/:id for stage/status, same as
+  // every other long-running trigger in this app.
+  pushHtmlSiteAndContinue({ generationId, projectId: gen.project_id, siteDir }).catch((err) =>
+    console.error(`Publish failed for generation ${generationId}:`, err)
+  );
+
+  res.json({ ok: true, publishedFrom: gen.stage });
+});
+
+// Prompt-based section editing (HTML-gen only) — "Option 3" per the
+// feasibility audit: sends the whole current page as ground truth plus a
+// scoped instruction, gets the whole page back with only the requested
+// change applied (editHtmlPage(), server/gen/htmlAgent.js — a sibling of
+// buildHtmlPage(), see that file's own comment for why sibling over
+// extend). Works both before publish (edits the preview files a user is
+// still previewing) and after (edits the same on-disk files; the change
+// only reaches the live site once the user hits Re-publish, POST
+// /:id/publish above — this endpoint never pushes/deploys anything itself).
+// Deliberately synchronous — awaited, not fire-and-forget — this is ONE
+// Claude call (seconds, not the multi-minute push/validate/deploy chain),
+// so the caller just awaits the response and reloads the preview iframe.
+router.post('/:id/edit', async (req, res) => {
+  const generationId = req.params.id;
+  const { page, instruction } = req.body || {};
+  if (!instruction || typeof instruction !== 'string' || !instruction.trim()) {
+    return res.status(400).json({ error: 'instruction is required' });
+  }
+
+  const { data: gen, error } = await supabase
+    .from('lpb_generations')
+    .select('*')
+    .eq('id', generationId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (error || !gen) {
+    return res.status(404).json({ error: 'generation not found' });
+  }
+
+  // Same HTML-vs-Replit signal as /publish and /resume above.
+  const isHtmlGen = !gen.bridge_response;
+  if (!isHtmlGen) {
+    return res.status(400).json({ error: 'Editing only applies to HTML-gen generations.' });
+  }
+  if (!gen.project_id) {
+    return res.status(400).json({ error: 'This generation has no project_id — cannot edit' });
+  }
+
+  const { data: project } = await supabase
+    .from('lpb_projects')
+    .select('logo_url, github_repo, last_pushed_commit')
+    .eq('id', gen.project_id)
+    .single();
+
+  // Durability fix: rehydrate runs/<projectId>/html-site/ from GitHub
+  // first if the local run directory is gone — see the identical comment
+  // in POST /:id/publish above (this is the exact same fix, applied here
+  // too since editing needs the real on-disk file just as much as
+  // publishing needs the whole directory). A zero-API-call no-op when the
+  // directory is already present.
+  const [org, repoName] = (project?.github_repo || '').split('/');
+  let siteDir;
+  try {
+    siteDir = await ensureSiteFilesOnDisk({
+      projectId: gen.project_id,
+      org,
+      repoName,
+      ref: project?.last_pushed_commit || 'main',
+    });
+  } catch (err) {
+    return res.status(502).json({ error: `Failed to rehydrate site files from GitHub: ${err.message}` });
+  }
+
+  const fileName = pageInputToFileName(page);
+  const filePath = path.join(siteDir, fileName);
+
+  let existingHtml;
+  try {
+    existingHtml = await fs.readFile(filePath, 'utf8');
+  } catch {
+    const available = await listAvailablePages(siteDir);
+    return res.status(400).json({
+      error: `Page "${page || 'Home'}" not found (looked for ${fileName}).${
+        available.length ? ` Available pages: ${available.join(', ')}.` : ' No generated pages found on disk for this project — cannot edit.'
+      }`,
+    });
+  }
+
+  // plan.json is always written by generateSite() (server/gen/generateSite.js)
+  // — the same brand-tokens/contact source the original page build used.
+  // Missing/unreadable degrades to null rather than failing the whole edit:
+  // resolveLockedTokens()/buildLogoBlock() (htmlAgent.js) already tolerate a
+  // null/undefined plan, falling back to their own defaults.
+  let plan = null;
+  try {
+    plan = JSON.parse(await fs.readFile(path.join(genConfig.runDir(gen.project_id), 'plan.json'), 'utf8'));
+  } catch (err) {
+    console.error(`Failed to read plan.json for edit on generation ${generationId}:`, err.message);
+  }
+
+  // stage/stage_status handling: deliberately NOT "reuse preview_ready" as
+  // literally suggested, and NOT a brand-new ordinal stage either — traced
+  // through both and found each has a real problem. Reusing preview_ready
+  // would overwrite `stage` while editing an ALREADY-LIVE project, and
+  // stageDisplayStatus()'s purely-positional done/pending logic (client/
+  // src/hooks/useGenerationProgress.js) would then show github_sync/
+  // validation/deployment/live as "pending" again (their index sits after
+  // preview_ready's) — a real, user-visible false regression for a site
+  // that's still fully live and unaffected; SimpleStatus's friendly-phase
+  // mapping would drop from "Live!" back to "Almost ready" for the same
+  // reason. A new ordinal stage has the identical problem in the mirror
+  // direction — no single fixed position in a LINEAR stage list is ever
+  // correct for a repeatable side-action that can happen at multiple
+  // different points along that line. Instead: `stage` passes through
+  // COMPLETELY UNCHANGED (still preview_ready, or still live, whichever it
+  // already was) and only `stage_status` toggles — 'running' while the
+  // edit is in flight, 'done'/'failed' after. This correctly drives `busy`
+  // (via isPipelineFinished) to disable Make Changes/Publish/Re-publish
+  // during the edit, and reuses the EXISTING StageTracker/SimpleStatus
+  // sub_stage rendering (built in an earlier step) to show "Applying your
+  // changes…" — all without ever making an already-true "done"/"live" fact
+  // look false, even briefly.
+  await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Applying your changes…' });
+
+  let result;
+  try {
+    result = await editHtmlPage({
+      existingHtml,
+      editInstruction: instruction,
+      plan,
+      projectId: gen.project_id,
+      logoUrl: project?.logo_url || null,
+      config: genConfig,
+    });
+  } catch (err) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: err.message });
+    return res.status(502).json({ error: `Edit failed: ${err.message}` });
+  }
+
+  if (!result.ok) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: result.error });
+    return res.status(502).json({ error: `Edit failed: ${result.error}` });
+  }
+
+  try {
+    await fs.writeFile(filePath, result.htmlSource, 'utf8');
+  } catch (err) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
+    return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });
+  }
+
+  await setEditStatus(generationId, gen.stage, 'done');
+
+  res.json({ ok: true, page: fileName });
 });
 
 // Re-triggers the pipeline continuation from whatever stage a generation is

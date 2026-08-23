@@ -64,6 +64,22 @@ export async function generate({ mode, prompt, companyData, companyName, leadEma
   return data;
 }
 
+// Preview (HTML-gen only, the preview-publish decoupling — see
+// CLAUDE.md/server/lib/stages.js's preview_ready stage) — issues a
+// short-lived, project-scoped token for the UNAUTHENTICATED preview-file
+// route (server/routes/preview.js) the iframe and its own sub-resources
+// load directly by URL, which can't carry a bearer header. This call
+// itself IS authenticated (the normal Bearer header, like every other call
+// in this file) — only the resulting token, embedded in the returned
+// preview URL, is what authorizes the iframe's own subsequent requests.
+// Returns { token, expiresAt }.
+export async function fetchPreviewToken(projectId) {
+  const res = await fetch(`/api/preview-token/${projectId}`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load preview');
+  return data;
+}
+
 export async function fetchGenerationProgress(id) {
   const res = await fetch(`/api/generations/${id}`, { headers: await authHeaders() });
   return res.json();
@@ -71,6 +87,39 @@ export async function fetchGenerationProgress(id) {
 
 export async function markGenerationComplete(id) {
   await fetch(`/api/generations/${id}/complete`, { method: 'POST', headers: await authHeaders() });
+}
+
+// Publish (HTML-gen only, the preview-publish decoupling — see
+// CLAUDE.md/server/lib/stages.js's preview_ready stage) — triggers the
+// actual push + deploy for a generation currently sitting at preview_ready
+// (or re-publish once already live). Fire-and-forget on the server side —
+// this resolves once the request is accepted, not once publishing
+// finishes; the caller keeps polling generation progress the normal way.
+export async function publishGeneration(id) {
+  const res = await fetch(`/api/generations/${id}/publish`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to publish');
+  return data;
+}
+
+// Prompt-based section editing (HTML-gen only) — sends the whole current
+// page as ground truth plus a scoped instruction (server/gen/htmlAgent.js's
+// editHtmlPage()) and gets the whole page back with only the requested
+// change applied, written straight back to the same on-disk file. `page`
+// is free text (e.g. "Home", "Services", or blank for the home page) — the
+// backend normalizes it. Synchronous — resolves once the edit is actually
+// done (one Claude call), not fire-and-forget, so the caller can reload the
+// preview iframe right after. Never pushes/deploys anything itself — see
+// publishGeneration() above for that.
+export async function editGeneration(id, page, instruction) {
+  const res = await fetch(`/api/generations/${id}/edit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ page, instruction }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to apply edit');
+  return data;
 }
 
 // PSEO (see CLAUDE.md §14) — phase 2 plan/entry viewing+editing. Returns []

@@ -233,3 +233,110 @@ export async function buildHtmlPage({ page, pageContent, plan, sharedContext, pr
     stopReason,
   };
 }
+
+// ==== edit mode (prompt-based section editing, "Option 3": whole page as
+// ground truth) ====
+//
+// A SIBLING of buildHtmlPage() above, not an extension of it — deliberate.
+// The two have genuinely different response contracts: generation returns
+// TWO fenced blocks (a fresh image manifest + the html), edit returns ONE
+// (just the html) — edit mode never generates new images (see
+// buildEditUserMessage()'s own EDIT RULES below), so there is no manifest
+// to parse. Folding that into buildHtmlPage()'s existing two-block parsing
+// via a mode flag would mean more branching in already-nontrivial parsing
+// code for two truly different shapes, rather than two small, readable
+// functions. System-prompt construction (buildSystemPrompt(), unchanged)
+// and the brand-tokens/logo/contact building blocks below are shared as-is
+// — only the user message and the response contract differ.
+
+const EDIT_OUTPUT_SHAPE_REMINDER = `OUTPUT SHAPE — exactly one fenced block, nothing else:
+
+A single \`\`\`html block containing the ENTIRE revised page as one complete, valid, self-contained HTML document — \`<!DOCTYPE html>\` through \`</html>\`, nothing before or after it. No JSON block, no image manifest — this edit must never introduce a new image that needs generating (see EDIT RULES above).`;
+
+function buildEditUserMessage({ existingHtml, editInstruction, plan, projectId, logoUrl }) {
+  const tokens = resolveLockedTokens(plan);
+
+  return `CURRENT PAGE — this is the exact, complete, currently-live HTML document for this page. It is ground truth, not a draft: your job is to return this SAME document with ONLY the requested change applied.
+\`\`\`html
+${existingHtml}
+\`\`\`
+
+REQUESTED CHANGE:
+${editInstruction}
+
+EDIT RULES — read carefully, these override nothing else above but constrain HOW you apply the change:
+- Apply ONLY the requested change. Preserve everything else — layout, copy, other sections, structure, CSS, JS — BYTE-FOR-BYTE identical to the current page above, UNLESS the requested change genuinely requires touching shared CSS or JS (e.g. a new interactive behavior, a color token the change specifically needs). Do not "improve," reformat, rewrite, restyle, or reorganize anything the request didn't ask about — resist the urge to polish unrelated parts of the page.
+- Every existing \`assets/<filename>\` reference (an \`<img src>\`, a CSS \`background-image: url(...)\`) must remain EXACTLY as it is now — same filename, same location, same alt text — UNLESS the requested change is SPECIFICALLY about that image. Never invent a new image reference, never rename or drop an existing one as a side effect of an unrelated change.
+- This edit must NOT introduce a NEW image needing generation — there is no image-generation step attached to an edit. If the requested change genuinely seems to need a new photo/graphic that doesn't already exist in assets/, do not reference a file that doesn't exist; instead make the best copy/layout change you can without it (e.g. adjust text/spacing/an existing image's placement) and leave a brief \`<!-- NOTE: ... -->\` HTML comment near that spot explaining what a follow-up image would add — never a broken or fabricated image reference.
+- Never remove or rename the header logo, the contact form, its \`PROJECT_ID\` constant, or its POST endpoint (\`https://studio.b2botix.ai/api/leads\`) — every buildability rule from the original build (SKILL.md, OPERATING MODE above) still applies in full: scoped CSS selectors (never a bare \`nav\`/\`header\`/\`section\`/\`footer\` rule), the locked brand tokens below, the mandatory header logo, the working contact form.
+- Keep the exact same document shape: one self-contained HTML file, all CSS still in the existing single \`<style>\` block, all JS still in the existing single \`<script>\` block — never split into external files.
+
+LOCKED BRAND TOKENS (already declared in the page above — reuse the exact same values, never a different or invented hex):
+  --brand-bg: ${tokens.bg};
+  --brand-fg: ${tokens.fg};
+  --brand-accent: ${tokens.accent};
+Canvas mode: ${tokens.mode} — design WITH this mode, never against it.
+
+${buildLogoBlock(logoUrl, plan)}
+
+CONTACT (use for the footer/contact section if the edit touches it — never invent different contact details):
+${JSON.stringify(plan?.contact || {}, null, 2)}
+
+PROJECT_ID (must still appear as the exact JS constant in the page's contact-form script, unchanged): ${projectId}
+
+${EDIT_OUTPUT_SHAPE_REMINDER}
+
+Apply the requested change now. Output EXACTLY one fenced block: \`\`\`html with the complete revised page document.`;
+}
+
+// { existingHtml, editInstruction, plan, projectId, logoUrl, config }.
+// Same resilience convention as buildHtmlPage() above — never throws for a
+// bad/malformed model response, degrades to { ok: false, error, rawText,
+// stopReason } instead, so a caller (the edit endpoint) can surface a clear
+// error without the on-disk file having been touched (the caller only
+// writes htmlSource back to disk on ok:true — see routes/generations.js).
+// A setup problem (missing config/arguments) still throws immediately —
+// that's a caller bug, not a model-response issue.
+export async function editHtmlPage({ existingHtml, editInstruction, plan, projectId, logoUrl, config }) {
+  if (!config?.models?.design) {
+    throw new Error('editHtmlPage: config.models.design is not set');
+  }
+  if (!existingHtml || typeof existingHtml !== 'string') {
+    throw new Error('editHtmlPage: existingHtml is required');
+  }
+  if (!editInstruction || typeof editInstruction !== 'string') {
+    throw new Error('editHtmlPage: editInstruction is required');
+  }
+  if (!projectId || typeof projectId !== 'string') {
+    throw new Error('editHtmlPage: projectId is required (the exact value the contact form must keep POSTing as leads-endpoint projectId)');
+  }
+
+  const system = await buildSystemPrompt();
+
+  const stream = anthropic.messages.stream({
+    model: config.models.design,
+    max_tokens: 64000,
+    system,
+    messages: [{ role: 'user', content: buildEditUserMessage({ existingHtml, editInstruction, plan, projectId, logoUrl }) }],
+  });
+
+  let fullText = '';
+  stream.on('text', (chunk) => {
+    fullText += chunk;
+  });
+  const final = await stream.finalMessage();
+  const stopReason = final.stop_reason;
+
+  const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
+  const htmlBlock = blocks.find((b) => b.lang === 'html') || blocks[0];
+
+  if (!htmlBlock || htmlBlock.lang !== 'html') {
+    const truncated = stopReason === 'max_tokens';
+    const error = truncated
+      ? `response was truncated at the max_tokens limit (64000) before the html block completed${trailingUnclosed ? ` — trailing unclosed \`\`\`${trailingUnclosed.lang || ''}\` block present` : ''}`
+      : `expected one fenced \`\`\`html block, found ${blocks.length} block(s)`;
+    return { ok: false, error, rawText: fullText, stopReason };
+  }
+
+  return { ok: true, htmlSource: htmlBlock.content.trim(), rawText: fullText, stopReason };
+}

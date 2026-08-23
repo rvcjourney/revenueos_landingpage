@@ -1,6 +1,17 @@
 import { supabase } from './supabase.js';
 
 // Every stage in this list is implemented.
+//
+// preview_ready — HTML-gen path only (server/routes/generate.js's
+// runHtmlGenBuild(), behind USE_HTML_GEN). Sits after the generation stages
+// (replit_building/image_manifest/image_generation/image_injection) and
+// before github_sync: once generateSite() finishes, the row is deliberately
+// left here at stage_status 'done' — nothing is pushed to GitHub or deployed
+// yet, that only happens once a separate, user-triggered "Publish" action
+// calls pushHtmlSiteAndContinue() (server/lib/htmlSitePush.js) directly, a
+// later step. The Replit path never sets this stage at all — its own flow
+// goes straight from image_injection-adjacent processing into github_sync
+// via runGithubSync(), completely independent of this stage's existence.
 export const STAGES = [
   'scraping',
   'prompt_compilation',
@@ -8,6 +19,7 @@ export const STAGES = [
   'image_manifest',
   'image_generation',
   'image_injection',
+  'preview_ready',
   'github_sync',
   'validation',
   'image_verification',

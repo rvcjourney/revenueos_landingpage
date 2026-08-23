@@ -22,8 +22,16 @@ import { commitFilesToRepo } from '../pseo/publishPage.js';
 // html-site/assets/ (whatever extension the design/html agent's own
 // manifest chose) is binary. Anything with an extension in neither set is
 // silently skipped rather than guessed at.
-const TEXT_FILE_EXTENSIONS = new Set(['.html']);
-const BINARY_FILE_EXTENSIONS = new Set(['.webp', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.gif', '.woff2', '.woff', '.ttf', '.otf']);
+//
+// Exported for server/lib/siteFiles.js's ensureSiteFilesOnDisk() — the
+// read-side (GitHub -> disk) mirror of collectSiteFiles() below, which
+// needs to apply this EXACT SAME text-vs-binary split in reverse (decode
+// as utf8 vs. write raw bytes) so a rehydrated file is byte-for-byte
+// identical to what was originally pushed, not just structurally similar.
+// A single shared source for "what counts as a site file and how" means
+// the two directions can never quietly drift apart.
+export const TEXT_FILE_EXTENSIONS = new Set(['.html']);
+export const BINARY_FILE_EXTENSIONS = new Set(['.webp', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.gif', '.woff2', '.woff', '.ttf', '.otf']);
 
 // Walks a generateSite() run's html-site/ directory recursively (including
 // assets/), returning [{ path, content, encoding? }] with POSIX-style

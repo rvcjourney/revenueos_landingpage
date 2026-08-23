@@ -8,6 +8,7 @@ import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
 import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
+import previewTokenRouter, { servePreviewFile } from './routes/preview.js';
 import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
@@ -115,6 +116,20 @@ app.use(express.json());
 // registration ORDER is what keeps this one public, not its path.
 app.get('/api/domains/ask', askHandler);
 
+// HTML-gen preview file-serving (server/routes/preview.js, CLAUDE.md's
+// preview-publish decoupling) — same reasoning as the domains "ask"
+// callback above: this URL is loaded by the BROWSER directly (the preview
+// iframe's own src navigation, plus every relative sub-resource request
+// the previewed page itself makes), none of which can attach a bearer
+// token. Auth is instead handled entirely inside servePreviewFile itself,
+// via the opaque per-project token issued by the AUTHENTICATED
+// /api/preview-token router mounted below (behind requireAuth, like every
+// other route past this point) — registration ORDER is what keeps this one
+// public, not its path. Two routes: one for the bare directory ("" ->
+// index.html), one with the wildcard tail for every sub-path.
+app.get('/api/preview/:projectId/:token', servePreviewFile);
+app.get('/api/preview/:projectId/:token/*', servePreviewFile);
+
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.
 app.use('/api', requireAuth);
@@ -126,6 +141,7 @@ app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/pseo', pseoRouter);
 app.use('/api/domains', domainsRouter);
+app.use('/api/preview-token', previewTokenRouter);
 
 // Global error-handling middleware — MUST be registered LAST, after every
 // route/router above, and MUST take exactly 4 args (err, req, res, next)

@@ -9,6 +9,11 @@ export const STAGES = [
   { key: 'image_manifest', label: 'Preparing images' },
   { key: 'image_generation', label: 'Generating images' },
   { key: 'image_injection', label: 'Placing images' },
+  // HTML-gen path only — the generation stops here (stage_status 'done')
+  // until a separate, user-triggered "Publish" action pushes/deploys it (a
+  // later step). The Replit path never sets this stage (see
+  // server/lib/stages.js's own comment on the exact same insertion point).
+  { key: 'preview_ready', label: 'Ready to preview' },
   { key: 'github_sync', label: 'Syncing to GitHub' },
   { key: 'validation', label: 'Validating' },
   { key: 'image_verification', label: 'Verifying images' },
@@ -31,6 +36,14 @@ const FRIENDLY_PHASE_BY_STAGE = {
   image_manifest: 1,
   image_generation: 1,
   image_injection: 1,
+  // Mapped into the same "Almost ready" bucket as the push/deploy stages
+  // for now, purely so the coarse 4-phase view has something reasonable to
+  // show and the poll can stop cleanly — this is a resting/waiting-for-you
+  // state, not really "almost ready" in the automated sense the other
+  // stages in this bucket mean. Worth revisiting once the actual publish UI
+  // (a later step) exists — non-admins may need their own explicit
+  // "waiting for you to publish" messaging rather than sharing this bucket.
+  preview_ready: 2,
   github_sync: 2,
   validation: 2,
   image_verification: 2,
@@ -43,7 +56,16 @@ export function friendlyPhaseIndex(stageKey) {
 }
 
 export function isPipelineFinished(data) {
-  return (data.stage === FINAL_STAGE_KEY && data.stage_status === 'done') || data.stage_status === 'failed';
+  return (
+    (data.stage === FINAL_STAGE_KEY && data.stage_status === 'done') ||
+    // preview_ready/done is a deliberate resting state for the HTML-gen
+    // path (server/lib/stages.js) — the generation is genuinely over for
+    // now, awaiting a separate "Publish" action, not still running. Without
+    // this, the poll below would never stop (the row never reaches `live`
+    // on its own from here) and the elapsed-time ticker would run forever.
+    (data.stage === 'preview_ready' && data.stage_status === 'done') ||
+    data.stage_status === 'failed'
+  );
 }
 
 export function stageDisplayStatus(stageKey, progress) {

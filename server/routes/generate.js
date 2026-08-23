@@ -11,7 +11,6 @@ import { startBuildPoll } from '../lib/buildPoller.js';
 import { getSiteStructure } from '../lib/siteStructure.js';
 import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 import { createRouter } from '../lib/asyncHandler.js';
-import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { generateSite } from '../gen/generateSite.js';
 import genConfig from '../gen/config.js';
 
@@ -422,12 +421,20 @@ function writeSubStage(generationId, text) {
     });
 }
 
-// Runs the whole server/gen pipeline for one fresh build, then hands off to
-// pushHtmlSiteAndContinue() (server/lib/htmlSitePush.js) for the SAME
-// generator-agnostic downstream chain the Replit path already uses from
-// github_sync onward — shared, not re-implemented, specifically so this
-// fresh-build call site and generations.js's resume-from-github_sync call
-// site can never drift apart. Always resolves (never throws past its own
+// Runs the whole server/gen pipeline for one fresh build, then STOPS —
+// deliberately, as of the preview-publish decoupling below. Previously this
+// handed off straight to pushHtmlSiteAndContinue() (server/lib/
+// htmlSitePush.js) for the same generator-agnostic push/validate/deploy
+// chain the Replit path uses from github_sync onward; that automatic
+// hand-off is now removed. pushHtmlSiteAndContinue() itself is UNCHANGED
+// and still exported/callable — it's still used by generations.js's
+// resume-from-github_sync path, and a later step will add a user-triggered
+// "Publish" endpoint that calls it directly, at which point this function's
+// job is done: the site already exists on disk at
+// server/gen/runs/<projectId>/html-site/, deterministically derivable from
+// projectId alone (same path pushHtmlSiteAndContinue()'s callers already
+// compute), so nothing extra needs to be persisted here for a later
+// publish step to find it. Always resolves (never throws past its own
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
@@ -456,10 +463,14 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
     }
     await setStage(generationId, 'replit_building', 'done');
     // Leaving replit_building for good — clear the sub-stage text so it
-    // never lingers stale into github_sync/validation/deployment.
+    // never lingers stale into preview_ready/github_sync/validation/deployment.
     writeSubStage(generationId, null);
 
-    await pushHtmlSiteAndContinue({ generationId, projectId, siteDir: result.siteDir });
+    // Terminal-for-now: the site is generated and sitting on disk, ready to
+    // preview, but deliberately not pushed to GitHub or deployed yet — see
+    // this function's own comment above and stages.js's comment on
+    // preview_ready itself.
+    await setStage(generationId, 'preview_ready', 'done');
   } catch (err) {
     console.error(`[gen:${generationId}] HTML-pipeline build failed:`, err);
     await setStage(generationId, 'replit_building', 'failed', err.message);

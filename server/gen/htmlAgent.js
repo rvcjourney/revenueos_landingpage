@@ -155,7 +155,8 @@ Then, a \`\`\`html block containing the ENTIRE page as one complete, valid, self
 // services.html file without the model ever needing to write the
 // extension into a link.
 function slugToCleanHref(slug) {
-  return slug === '/' ? '/' : '/' + slug.replace(/^\//, '').replace(/\/$/, '');
+  if (slug === '/') return '/';
+  return '/' + slug.replace(/^\//, '').replace(/\//g, '-');
 }
 
 function buildFlatNavLines(pages, currentSlug) {

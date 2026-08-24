@@ -25,6 +25,14 @@ Follow these precedence rules exactly — they are non-negotiable:
 
 4. If COMPANY DATA is thin for a page the INTENT clearly implies is needed (for example, intent is "services-firm" but COMPANY DATA lists only one vague service), still plan that page — but give its sections sparse or empty sourceFacts and record the gap in "notes", rather than inventing services, numbers, or claims to fill it. A thin, honest page beats a fabricated one.
 
+5. Build "nav" as the site's real information architecture, not a flat dump of every page. Group related sub-pages under a parent item as "children" (for example, individual industry, vertical, or product pages nest under their section's parent). A page whose slug is nested under another page's slug (e.g. "/industries/automotive" under "/industries") should almost always be a child of it, not a separate top-level item.
+
+6. Keep top-level "nav" items to at most 7. If there would be more, group the lower-priority ones into a dropdown under a sensible parent, or leave secondary pages (Insights/blog, Case Studies, and similar) out of the top-level nav entirely — they still exist as real pages and can be reached from the footer or in-page links, they just don't need their own top-level nav slot. Never drop Home or Contact from the site itself, even when trimming the nav.
+
+7. Home is typically the logo or first item, not a separate labeled link. Contact is typically the primary call-to-action button, not a plain nav item — reflect that in "primaryCTA", and you may omit Contact from "nav" entirely when it's already the site's CTA button.
+
+8. Every "slug" in "nav" (and every "slug" inside a "children" array) MUST correspond to a real page in "pages" above. Never invent a nav entry for a page you didn't plan.
+
 Page count and page shape are yours to decide from INTENT + COMPANY DATA + the crawl shape signal — never a fixed template; two different businesses with different intents should not default to the same page set. Always include a Home page (slug "/") and a Contact page. When includeBlog is true, always include the blog/insights listing page — it is load-bearing for a downstream SEO pipeline that later appends posts to it, so it must exist even when COMPANY DATA has no blog content of its own (plan it as a listing page; the content stage decides what goes on it).
 
 Output STRICT JSON only — no prose, no markdown code fence, no commentary before or after it — matching exactly this shape:
@@ -42,6 +50,9 @@ Output STRICT JSON only — no prose, no markdown code fence, no commentary befo
       ],
       "imagesLikely": 0
     }
+  ],
+  "nav": [
+    { "label": "", "slug": "", "children": [ { "label": "", "slug": "" } ] }
   ],
   "includeBlog": true,
   "contact": {},
@@ -98,6 +109,68 @@ CRAWL SHAPE SIGNAL (numeric only — page names/headings/copy deliberately exclu
 ${JSON.stringify(crawlShapeSignal, null, 2)}
 
 Plan this site now, following the rules and output shape defined in the system prompt.`;
+}
+
+// Sanitizes a model-provided "nav" — drops any item or child whose slug
+// has no matching real page in `pageSlugs` (prevents a dead nav link to a
+// page the model invented but never actually planned in "pages", the
+// exact failure mode rule 8 above targets). A top-level item that loses
+// ALL of its children to this filter still survives as a plain link (its
+// own slug may still be valid) rather than being dropped outright.
+function sanitizeNav(nav, pageSlugs) {
+  if (!Array.isArray(nav)) return [];
+  return nav
+    .filter((item) => item && typeof item.slug === 'string' && pageSlugs.has(item.slug))
+    .map((item) => {
+      const children = Array.isArray(item.children)
+        ? item.children
+            .filter((c) => c && typeof c.slug === 'string' && pageSlugs.has(c.slug))
+            .map((c) => ({ label: c.label, slug: c.slug }))
+        : [];
+      return children.length ? { label: item.label, slug: item.slug, children } : { label: item.label, slug: item.slug };
+    });
+}
+
+// Deterministic fallback for when the model's own "nav" is missing, not an
+// array, empty, or sanitizes down to nothing — derives a nav tree purely
+// from slug structure, so a plan can never come back with no usable nav at
+// all. One-segment slugs ("/", "/services") become top-level items;
+// two-plus-segment slugs ("/industries/automotive") become children
+// grouped under the page whose slug is their parent path ("/industries")
+// — if that parent page doesn't actually exist in `pages`, the child is
+// promoted to top-level instead of silently vanishing. Home ("/") always
+// sorts first, matching rule 7's own convention.
+function deriveNavFromSlugs(pages) {
+  const bySlug = new Map(pages.map((p) => [p.slug, p]));
+  const navLabel = (p) => p.navLabel || p.title || p.slug;
+
+  const topLevel = [];
+  const childrenByParent = new Map();
+
+  for (const page of pages) {
+    if (page.slug === '/') continue;
+    const segments = page.slug.split('/').filter(Boolean);
+    if (segments.length <= 1) {
+      topLevel.push({ label: navLabel(page), slug: page.slug });
+      continue;
+    }
+    const parentSlug = '/' + segments.slice(0, -1).join('/');
+    if (bySlug.has(parentSlug)) {
+      if (!childrenByParent.has(parentSlug)) childrenByParent.set(parentSlug, []);
+      childrenByParent.get(parentSlug).push({ label: navLabel(page), slug: page.slug });
+    } else {
+      topLevel.push({ label: navLabel(page), slug: page.slug });
+    }
+  }
+
+  const nav = [];
+  const home = bySlug.get('/');
+  if (home) nav.push({ label: navLabel(home), slug: '/' });
+  for (const item of topLevel) {
+    const children = childrenByParent.get(item.slug);
+    nav.push(children?.length ? { ...item, children } : item);
+  }
+  return nav;
 }
 
 // Company data wins, crawl is only a fallback when company data has
@@ -180,6 +253,14 @@ export async function planSite({ companyData, crawl, intent, config }) {
   if (!Array.isArray(parsed.pages)) {
     throw new Error('planSite: Claude response is missing a "pages" array');
   }
+
+  // nav: sanitize whatever the model produced, then fall back to a fully
+  // slug-derived nav whenever nothing valid survives — downstream
+  // (htmlAgent.js) can then always trust plan.nav is present and every
+  // slug in it is real.
+  const pageSlugs = new Set(parsed.pages.map((p) => p.slug));
+  const sanitizedNav = sanitizeNav(parsed.nav, pageSlugs);
+  parsed.nav = sanitizedNav.length ? sanitizedNav : deriveNavFromSlugs(parsed.pages);
 
   // Resolved here, deterministically, from the crawl — never trusted from
   // the model's own contact/brand output, same "don't trust the LLM to

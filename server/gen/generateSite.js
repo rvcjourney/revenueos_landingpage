@@ -50,7 +50,7 @@ function slugToFileName(slug) {
 // '/' -> 'index.html', '/who-we-serve' -> 'who-we-serve.html' — SKILL.md's
 // own native output shape (a flat directory of .html files plus assets/),
 // same as run-html.js's own slugToHtmlFileName().
-function slugToHtmlFileName(slug) {
+export function slugToHtmlFileName(slug) {
   if (slug === '/') return 'index.html';
   return `${slug.replace(/^\//, '').replace(/\//g, '-')}.html`;
 }

@@ -22,6 +22,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { loadSkillText, extractFencedBlocks } from './designAgent.js';
 import { detectThemeFromCrawl, firstSaturatedColor } from './assembleSite.js';
+import { slugToHtmlFileName } from './generateSite.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -135,11 +136,63 @@ Each entry's "prompt" must be derived DIRECTLY from the specific section it belo
 
 Then, a \`\`\`html block containing the ENTIRE page as one complete, valid, self-contained HTML document — \`<!DOCTYPE html>\` through \`</html>\`, nothing before or after it. Every image reference in this document (an \`<img src="...">\`, or a CSS \`background-image\`) must point at \`assets/<filename>\` — a RELATIVE path (no leading slash, no domain), using the EXACT SAME "filename" string as its matching manifest entry above, character for character, both directions: every filename referenced in the HTML has a manifest entry, and every manifest entry is referenced somewhere in the HTML. A relative path is required, not a convention — this page and its assets/ folder must work opened directly from disk (file://) per SKILL.md's own preview flow, which an absolute/root-relative path would break.`;
 
+// Builds the canonical, plan-driven nav spec — walks plan.nav (the IA tree
+// from plannerAgent.js; every slug in it is guaranteed real, since
+// plannerAgent.js sanitizes/derives it before this stage ever sees it). A
+// top-level item without children is a plain link; one WITH children is a
+// dropdown whose own slug is still a real, clickable parent page. Falls
+// back to the old flat plan.pages behavior when plan.nav is absent
+// (defensive only — a run from before this change, or any future caller
+// that doesn't go through plannerAgent.js's own sanitize/fallback step).
+// Reuses slugToHtmlFileName() from generateSite.js — the exact function
+// that decides each page's real on-disk filename — rather than a second
+// copy, so the nav can never point at a filename that doesn't match what
+// actually gets written to html-site/.
+function buildFlatNavLines(pages, currentSlug) {
+  return pages.map((p) => {
+    const label = p.navLabel || p.title || p.slug;
+    const href = slugToHtmlFileName(p.slug);
+    return `- ${label} → ${href}${p.slug === currentSlug ? '  (this is the current page)' : ''}`;
+  });
+}
+
+function buildTreeNavLines(nav, currentSlug) {
+  const lines = [];
+  for (const item of nav) {
+    const marker = item.slug === currentSlug ? '  (this is the current page)' : '';
+    lines.push(`- ${item.label} → ${slugToHtmlFileName(item.slug)}${marker}`);
+    if (Array.isArray(item.children) && item.children.length) {
+      for (const child of item.children) {
+        const childMarker = child.slug === currentSlug ? '  (this is the current page)' : '';
+        lines.push(`  - ${child.label} → ${slugToHtmlFileName(child.slug)}${childMarker}  [dropdown item under "${item.label}"]`);
+      }
+    }
+  }
+  return lines;
+}
+
+function buildNavSpec(plan, currentSlug) {
+  const pages = Array.isArray(plan?.pages) ? plan.pages : [];
+  if (!pages.length) {
+    return 'SITE NAVIGATION: no other pages in this plan — single-page site, so an in-page anchor nav (href="#section") is fine here.';
+  }
+
+  const hasTree = Array.isArray(plan?.nav) && plan.nav.length > 0;
+  const lines = hasTree ? buildTreeNavLines(plan.nav, currentSlug) : buildFlatNavLines(pages, currentSlug);
+
+  return `SITE NAVIGATION (multi-page — use these EXACT links in the header nav on EVERY page, including this one):
+${lines.join('\n')}
+
+The header/nav MUST link to these exact page files using relative hrefs (e.g. href="services.html" — no leading slash, no domain, never an absolute/root path). Do NOT use in-page anchors (href="#section") for cross-page navigation — anchors are only for jumping to a section within the CURRENT page itself (e.g. a hero CTA scrolling to a lower section on this same page), never as a stand-in for a link to a different page. An item listed with an indented sub-item below it is a DROPDOWN: build it as a real, accessible dropdown menu — the parent label is itself a real link to its own page (its own href, from the list above), and the indented items appear in the dropdown beneath it, each linking to its own page. EVERY page listed above must appear in the header nav (nested items appear inside their parent's dropdown, not as separate top-level links), including the current page — it may be marked active/styled differently, but it still renders as a real link, never omitted.`;
+}
+
 function buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl }) {
   const tokens = resolveLockedTokens(plan);
 
   return `PAGE PLAN (this page only, from plan.json):
 ${JSON.stringify(page, null, 2)}
+
+${buildNavSpec(plan, page.slug)}
 
 FINAL WRITTEN CONTENT FOR THIS PAGE (verbatim — see OPERATING MODE above):
 ${JSON.stringify(pageContent, null, 2)}

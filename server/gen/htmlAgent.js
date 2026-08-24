@@ -148,10 +148,20 @@ Then, a \`\`\`html block containing the ENTIRE page as one complete, valid, self
 // that decides each page's real on-disk filename — rather than a second
 // copy, so the nav can never point at a filename that doesn't match what
 // actually gets written to html-site/.
+// Clean root-absolute path for a nav href — distinct from
+// slugToHtmlFileName() (still used unchanged for the actual on-disk
+// filename below): the deployed site's Caddy config serves these via
+// try_files {path} {path}.html, so "/services" resolves to the real
+// services.html file without the model ever needing to write the
+// extension into a link.
+function slugToCleanHref(slug) {
+  return slug === '/' ? '/' : '/' + slug.replace(/^\//, '').replace(/\/$/, '');
+}
+
 function buildFlatNavLines(pages, currentSlug) {
   return pages.map((p) => {
     const label = p.navLabel || p.title || p.slug;
-    const href = slugToHtmlFileName(p.slug);
+    const href = slugToCleanHref(p.slug);
     return `- ${label} → ${href}${p.slug === currentSlug ? '  (this is the current page)' : ''}`;
   });
 }
@@ -160,11 +170,11 @@ function buildTreeNavLines(nav, currentSlug) {
   const lines = [];
   for (const item of nav) {
     const marker = item.slug === currentSlug ? '  (this is the current page)' : '';
-    lines.push(`- ${item.label} → ${slugToHtmlFileName(item.slug)}${marker}`);
+    lines.push(`- ${item.label} → ${slugToCleanHref(item.slug)}${marker}`);
     if (Array.isArray(item.children) && item.children.length) {
       for (const child of item.children) {
         const childMarker = child.slug === currentSlug ? '  (this is the current page)' : '';
-        lines.push(`  - ${child.label} → ${slugToHtmlFileName(child.slug)}${childMarker}  [dropdown item under "${item.label}"]`);
+        lines.push(`  - ${child.label} → ${slugToCleanHref(child.slug)}${childMarker}  [dropdown item under "${item.label}"]`);
       }
     }
   }
@@ -183,7 +193,7 @@ function buildNavSpec(plan, currentSlug) {
   return `SITE NAVIGATION (multi-page — use these EXACT links in the header nav on EVERY page, including this one):
 ${lines.join('\n')}
 
-The header/nav MUST link to these exact page files using relative hrefs (e.g. href="services.html" — no leading slash, no domain, never an absolute/root path). Do NOT use in-page anchors (href="#section") for cross-page navigation — anchors are only for jumping to a section within the CURRENT page itself (e.g. a hero CTA scrolling to a lower section on this same page), never as a stand-in for a link to a different page. An item listed with an indented sub-item below it is a DROPDOWN: build it as a real, accessible dropdown menu — the parent label is itself a real link to its own page (its own href, from the list above), and the indented items appear in the dropdown beneath it, each linking to its own page. EVERY page listed above must appear in the header nav (nested items appear inside their parent's dropdown, not as separate top-level links), including the current page — it may be marked active/styled differently, but it still renders as a real link, never omitted.`;
+The header/nav MUST link using these exact clean root-absolute paths (e.g. href="/services", "/" for home) — never a .html suffix, never a relative filename. Do NOT use in-page anchors (href="#section") for cross-page navigation — anchors remain allowed ONLY for jumping to a section within the CURRENT page itself (e.g. a hero CTA scrolling to a lower section on this same page), never as a stand-in for a link to a different page. An item listed with an indented sub-item below it is a DROPDOWN: build it as a real, accessible dropdown menu — the parent label is itself a real link to its own clean path (from the list above), and the indented items appear in the dropdown beneath it, each linking to its own clean path. EVERY page listed above must appear in the header nav (nested items appear inside their parent's dropdown, not as separate top-level links), including the current page — it may be marked active/styled differently, but it still renders as a real link, never omitted.`;
 }
 
 function buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl }) {

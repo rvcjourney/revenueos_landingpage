@@ -99,7 +99,18 @@ export async function servePreviewFile(req, res) {
     // always-a-directory base is correct for every page uniformly,
     // regardless of which one is currently being served.
     const base = `/api/preview/${encodeURIComponent(projectId)}/${encodeURIComponent(token)}/`;
-    const withBase = html.includes('<head>') ? html.replace('<head>', `<head>\n<base href="${base}">`) : html;
+    // <base> alone only affects RELATIVE url resolution — a clean,
+    // root-absolute nav href (e.g. href="/services", written by
+    // htmlAgent.js's own nav spec for the real deployed site's Caddy
+    // try_files config) ignores <base> entirely and resolves against the
+    // app's own origin, escaping the preview iframe. This click
+    // interceptor catches exactly that case and redirects it back under
+    // the preview's own base before the browser navigates — external
+    // links, mailto:/tel:, in-page #anchors, and target="_blank" all pass
+    // through untouched.
+    const baseWithSlash = base.endsWith('/') ? base : base + '/';
+    const shim = `<base href="${baseWithSlash}">\n<script>(function(){var B=${JSON.stringify(baseWithSlash)};document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a');if(!a)return;var h=a.getAttribute('href');if(!h)return;if(a.target==='_blank')return;if(/^(https?:)?\\/\\//.test(h)||/^(mailto:|tel:|#)/.test(h))return;if(h.charAt(0)==='/'){e.preventDefault();window.location.href=B+h.replace(/^\\/+/,'');}},true);})();</script>`;
+    const withBase = html.includes('<head>') ? html.replace('<head>', `<head>\n${shim}`) : html;
     res.type('html').send(withBase);
     return;
   }

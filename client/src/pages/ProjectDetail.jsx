@@ -327,15 +327,19 @@ export default function ProjectDetail() {
                       <span className="truncate">{showingPreview ? 'Unpublished preview' : liveUrl.replace(/^https?:\/\//, '')}</span>
                     </span>
                   </div>
+                  {/* Understated icon button, right-aligned to mirror the
+                      three dots on the left — same open-in-new-tab handler
+                      as before, only the button's own position/appearance
+                      changed here. */}
                   {showingPreview && previewUrl && (
                     <button
                       type="button"
                       onClick={handleOpenPreviewInNewTab}
-                      title="Open preview in a new tab"
-                      className="shrink-0 flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-accent-600"
+                      title="Open preview in new tab"
+                      aria-label="Open preview in new tab"
+                      className="shrink-0 w-6 h-6 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition-colors"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Open in new tab</span>
+                      <ExternalLink className="w-4 h-4" />
                     </button>
                   )}
                 </div>

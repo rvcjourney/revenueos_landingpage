@@ -224,3 +224,19 @@ alter table lpb_generations add column if not exists site_structure jsonb;
 -- friendly text only, deliberately NOT part of the admin-only redaction
 -- list in routes/generations.js (unlike error/replId/githubRepo/etc.).
 alter table lpb_generations add column if not exists sub_stage text;
+
+-- Whether this HTML-gen project's on-disk/preview files have changed since
+-- the last successful publish — the signal ProjectDetail.jsx uses to decide
+-- whether its preview pane should show the live URL (nothing pending) or
+-- the preview URL (an edit hasn't been pushed live yet). No existing column
+-- could answer this: `stage`/`stage_status` deliberately pass through an
+-- edit unchanged (server/routes/generations.js's POST /:id/edit — see its
+-- own comment on why reusing the ordinal stage system for this would cause
+-- a real regression), so a freshly-edited live project and an unedited one
+-- are otherwise indistinguishable from stage alone. Set true by POST
+-- /:id/edit on success; set false by POST /:id/publish the moment a
+-- publish is triggered (not once it's confirmed live — see that route's
+-- own comment on this tradeoff). Always false/null for the Replit path,
+-- which never touches this column. NULL is treated as false by every
+-- reader (`Boolean(...)`), so no backfill is needed for existing rows.
+alter table lpb_projects add column if not exists has_unpublished_edits boolean;

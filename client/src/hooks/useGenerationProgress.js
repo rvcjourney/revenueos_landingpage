@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchGenerationProgress } from '../api.js';
 
 // Mirrors server/lib/stages.js's STAGES — every stage is implemented.
@@ -83,27 +83,59 @@ export function stageDisplayStatus(stageKey, progress) {
 // stops only once the FINAL stage reaches 'done' or any stage 'failed'
 // (every intermediate stage also passes through 'done' on its way to the
 // next one, so stopping on any 'done' would go silent mid-run).
+//
+// Also exposes `refetch` (one immediate fetch, e.g. right after an action
+// whose result you need NOW rather than on the next tick) and
+// `ensurePolling` (restarts the 5s interval if it isn't already running).
+// Both exist for a real gap found while wiring the preview-refresh fix:
+// once a generation reaches ANY resting state isPipelineFinished()
+// recognizes (preview_ready/done, live/done, failed), the poll stops
+// itself and NOTHING restarts it afterward unless `generationId` itself
+// changes — which it doesn't for either Publish or an edit on an existing
+// project (same generation throughout). Without ensurePolling(), clicking
+// Publish from a resting state would silently never show progress in the
+// UI at all; without refetch(), a just-completed edit's fresh
+// hasUnpublishedEdits flag wouldn't reach the component until the next
+// unrelated poll tick, if the poll was even still running.
 export function useGenerationProgress(generationId) {
   const [progress, setProgress] = useState(null);
   const [now, setNow] = useState(Date.now());
+  const intervalRef = useRef(null);
+
+  const poll = useCallback(async () => {
+    if (!generationId) return null;
+    try {
+      const data = await fetchGenerationProgress(generationId);
+      setProgress(data);
+      if (isPipelineFinished(data) && intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+      return data;
+    } catch {
+      // transient poll/refetch error — try again next tick (or let the
+      // caller decide whether to retry a manual refetch)
+      return null;
+    }
+  }, [generationId]);
+
+  const ensurePolling = useCallback(() => {
+    if (intervalRef.current || !generationId) return;
+    intervalRef.current = setInterval(poll, 5000);
+  }, [generationId, poll]);
 
   useEffect(() => {
-    if (!generationId) return;
+    if (!generationId) return undefined;
     setProgress(null);
-    let intervalId;
-    const poll = async () => {
-      try {
-        const data = await fetchGenerationProgress(generationId);
-        setProgress(data);
-        if (isPipelineFinished(data)) clearInterval(intervalId);
-      } catch {
-        // transient poll error — try again next tick
+    poll();
+    intervalRef.current = setInterval(poll, 5000);
+    return () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
       }
     };
-    poll();
-    intervalId = setInterval(poll, 5000);
-    return () => clearInterval(intervalId);
-  }, [generationId]);
+  }, [generationId, poll]);
 
   // Ticks once a second so elapsed-time displays update live, independent of
   // the 5s poll cadence.
@@ -113,7 +145,7 @@ export function useGenerationProgress(generationId) {
     return () => clearInterval(tickId);
   }, [generationId, progress]);
 
-  return { progress, now };
+  return { progress, now, refetch: poll, ensurePolling };
 }
 
 export function formatElapsed(ms) {

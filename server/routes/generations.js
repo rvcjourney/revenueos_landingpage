@@ -89,6 +89,7 @@ router.get('/:id', async (req, res) => {
   }
   let githubRepo = null;
   let liveUrl = null;
+  let hasUnpublishedEdits = false;
   if (data.project_id) {
     const { data: proj } = await supabase
       .from('lpb_projects')
@@ -97,6 +98,22 @@ router.get('/:id', async (req, res) => {
       .single();
     githubRepo = proj?.github_repo || null;
     liveUrl = proj?.live_url || null;
+
+    // Queried separately from github_repo/live_url above, deliberately —
+    // this is a genuinely new column (supabase/schema.sql) that may not
+    // have been migrated into the real database yet. Supabase fails an
+    // ENTIRE select() if even one requested column doesn't exist — a real,
+    // previously-documented incident in THIS EXACT handler (CLAUDE.md's
+    // "Resolved incident" note on githubRepo/liveUrl once silently
+    // breaking this same way). Splitting the query means a not-yet-run
+    // migration can only degrade this one flag to false; it can never
+    // take github_repo/live_url down with it again.
+    const { data: editFlagRow } = await supabase
+      .from('lpb_projects')
+      .select('has_unpublished_edits')
+      .eq('id', data.project_id)
+      .single();
+    hasUnpublishedEdits = Boolean(editFlagRow?.has_unpublished_edits);
   }
 
   // Non-admins get `stage`/`stage_status`/`liveUrl`/timestamps only — enough
@@ -126,6 +143,13 @@ router.get('/:id', async (req, res) => {
     // only ever shows for a project that actually has a publish step at
     // all (the Replit path deploys automatically and has no such button).
     isHtmlGen: !data.bridge_response,
+    // Same non-sensitive treatment as subStage/isHtmlGen above — drives
+    // ProjectDetail.jsx's preview-vs-live source logic (an already-live
+    // project with a pending, not-yet-published edit must show the
+    // preview, not the stale live site) and the "unpublished changes"
+    // indicator. See supabase/schema.sql's own comment on this column for
+    // why nothing existing could answer this question.
+    hasUnpublishedEdits,
     error: admin ? data.error_message : undefined,
     replId: admin ? getStructuredContent(data.bridge_response)?.replId || null : undefined,
     replUrl: admin ? getStructuredContent(data.bridge_response)?.replUrl || null : undefined,
@@ -275,6 +299,23 @@ router.post('/:id/publish', async (req, res) => {
   } catch {
     return res.status(400).json({ error: `No generated site files found on disk at ${siteDir} — cannot publish.` });
   }
+
+  // Cleared unconditionally the moment publish is TRIGGERED (whether this
+  // is the very first publish or a re-publish — already false/null in the
+  // first case, so that write is just a harmless no-op there), not once
+  // it's confirmed live. If the push/deploy chain that follows happens to
+  // fail partway, the previously-live site is unaffected (still exactly
+  // what it was), so this only costs a rare, cosmetic "unpublished
+  // changes" indicator disappearing slightly before it's strictly earned —
+  // not a functional bug — in exchange for not needing to hook a success
+  // callback into pushHtmlSiteAndContinue()'s own multi-stage chain
+  // (validate.js/deploy.js), which this whole feature has deliberately
+  // left untouched throughout.
+  const { error: clearError } = await supabase
+    .from('lpb_projects')
+    .update({ has_unpublished_edits: false })
+    .eq('id', gen.project_id);
+  if (clearError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', clearError);
 
   // Fire-and-forget — the push/validate/deploy chain can take minutes; the
   // UI already polls GET /api/generations/:id for stage/status, same as
@@ -428,6 +469,17 @@ router.post('/:id/edit', async (req, res) => {
   }
 
   await setEditStatus(generationId, gen.stage, 'done');
+
+  // Marks this project's live site (if any) as out of sync with what's now
+  // on disk — see supabase/schema.sql's own comment on this column. Set
+  // unconditionally: even if this project has never been published yet,
+  // this is a harmless, inert true (nothing reads it as meaningful until
+  // liveUrl also exists — ProjectDetail.jsx's preview-vs-live logic).
+  const { error: flagError } = await supabase
+    .from('lpb_projects')
+    .update({ has_unpublished_edits: true })
+    .eq('id', gen.project_id);
+  if (flagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', flagError);
 
   res.json({ ok: true, page: fileName });
 });

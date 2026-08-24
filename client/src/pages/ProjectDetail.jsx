@@ -50,30 +50,38 @@ export default function ProjectDetail() {
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState('');
 
-  const { progress, now } = useGenerationProgress(activeGenerationId);
+  const { progress, now, refetch, ensurePolling } = useGenerationProgress(activeGenerationId);
 
   const [previewToken, setPreviewToken] = useState(null);
+  const [previewOpenError, setPreviewOpenError] = useState('');
   // Bumped after a successful edit to force the iframe to actually reload —
   // the underlying file changed on disk, but its URL didn't, so the browser
   // has no other reason to re-fetch it. Included in the iframe's own `key`
   // below, which forces a full remount rather than relying on a cache-
-  // busting query string.
+  // busting query string (which alone wouldn't be reliable here either —
+  // see handleMakeChanges's own comment on why both are used together).
   const [previewReloadKey, setPreviewReloadKey] = useState(0);
 
-  // HTML-gen only — once a generation stops at preview_ready (not yet
-  // pushed/deployed, server/lib/stages.js), fetch a short-lived preview
-  // token so the iframe below can load the generated site straight off
-  // disk instead of showing an empty "no preview yet" placeholder. Reads
-  // progress/project directly rather than the `liveUrl` const further down
-  // (computed after this component's early-return guards) — hooks must run
-  // unconditionally in the same order every render, so this has to sit up
-  // here with every other hook. Silently no-ops on failure (falls back to
-  // the existing "no preview yet" empty state, same as before this stage
-  // existed) — nothing new to surface as an error for a background nicety.
+  // HTML-gen only — fetches a short-lived preview token whenever there's
+  // something to preview that ISN'T (yet) reflected by the live URL: either
+  // nothing has ever been published (no liveUrl at all, and the build has
+  // reached preview_ready), or the project IS live but has an edit pending
+  // since the last publish (hasUnpublishedEdits — see the preview-vs-live
+  // source logic further down for why liveUrl truthiness alone used to be
+  // the wrong condition here). Reads progress/project directly rather than
+  // the consts further down (computed after this component's early-return
+  // guards) — hooks must run unconditionally in the same order every
+  // render, so this has to sit up here with every other hook. Only fetches
+  // once per token (guarded by `previewToken` in the dep list/condition) —
+  // the existing token stays valid for its own TTL regardless of how many
+  // times this effect re-runs for unrelated reasons. Silently no-ops on
+  // failure (falls back to the existing "no preview yet" empty state) —
+  // nothing new to surface as an error for a background nicety.
   useEffect(() => {
     const liveUrlNow = progress?.liveUrl || project?.live_url;
-    if (!project?.id || liveUrlNow) return;
-    if (progress?.stage !== 'preview_ready' || progress?.stage_status !== 'done') return;
+    const hasEdits = Boolean(progress?.hasUnpublishedEdits);
+    const needsPreview = !liveUrlNow || hasEdits;
+    if (!project?.id || !needsPreview || previewToken) return;
     let cancelled = false;
     fetchPreviewToken(project.id)
       .then((data) => {
@@ -83,7 +91,7 @@ export default function ProjectDetail() {
     return () => {
       cancelled = true;
     };
-  }, [project?.id, progress?.liveUrl, project?.live_url, progress?.stage, progress?.stage_status]);
+  }, [project?.id, progress?.liveUrl, project?.live_url, progress?.hasUnpublishedEdits, previewToken]);
 
   useEffect(() => {
     fetchProjects()
@@ -116,12 +124,19 @@ export default function ProjectDetail() {
   // picking up the stage change to github_sync — `busy` (derived from
   // `progress` further down) takes over as the real "in progress" signal
   // for the rest of the multi-minute chain, since the row's own `stage`
-  // reflects that automatically.
+  // reflects that automatically. ensurePolling() matters here specifically
+  // because a generation sitting at preview_ready/done or live/done (i.e.
+  // any state Publish can actually be clicked from) already has its poll
+  // STOPPED — isPipelineFinished() said so, and nothing restarts it on its
+  // own since activeGenerationId never changes across a publish. Without
+  // this, clicking Publish would silently show no progress at all until
+  // some unrelated event happened to remount the page.
   async function handlePublish() {
     setPublishing(true);
     setPublishError('');
     try {
       await publishGeneration(activeGenerationId);
+      ensurePolling();
     } catch (err) {
       setPublishError(err.message);
     } finally {
@@ -142,6 +157,19 @@ export default function ProjectDetail() {
     try {
       if (progress?.isHtmlGen) {
         await editGeneration(activeGenerationId, changePage, changePrompt);
+        // The edit is already fully done by the time this resolves (POST
+        // /:id/edit is synchronous — see its own comment), so this needs
+        // ONE fresh read of the row, not just "start polling" — refetch()
+        // pulls the just-written hasUnpublishedEdits: true (and stage_status
+        // back to 'done') immediately, rather than waiting on a 5s poll
+        // tick that might not even be running (see useGenerationProgress's
+        // own comment on why the poll can be stopped at this point). Once
+        // `progress` reflects that, the preview-vs-live source logic below
+        // correctly resolves to the preview URL on its own — bumping
+        // previewReloadKey is what then forces the iframe to actually
+        // reload that URL's content (same URL string as before, new file
+        // on disk — nothing else would make the browser refetch it).
+        await refetch();
         setPreviewReloadKey((k) => k + 1);
       } else {
         const data = await generate({
@@ -190,13 +218,54 @@ export default function ProjectDetail() {
   }
 
   const liveUrl = progress?.liveUrl || project.live_url;
-  // Unpublished preview (HTML-gen only) — only used once there's no live
-  // URL yet and a token has actually loaded; liveUrl always wins once it
-  // exists, so this never fights with the real deployed site.
-  const previewUrl = !liveUrl && previewToken ? `/api/preview/${project.id}/${previewToken}/` : null;
-  const previewSrc = liveUrl || previewUrl;
+  const hasUnpublishedEdits = Boolean(progress?.hasUnpublishedEdits);
+  // Preview-vs-live source logic (HTML-gen only) — this used to be just
+  // `liveUrl || previewUrl`, which meant an already-live project's iframe
+  // ALWAYS showed the live URL, even right after an edit had just changed
+  // the on-disk preview files: the live site is what's actually deployed,
+  // not what the user is currently editing, so an edit could never be seen
+  // until a Re-publish. `showingPreview` is true whenever there's something
+  // to show that live doesn't yet reflect — nothing has ever been
+  // published (no liveUrl), or there is but an edit is pending since the
+  // last publish (hasUnpublishedEdits, server/routes/generations.js's
+  // POST /:id/edit). previewUrl no longer depends on liveUrl's absence —
+  // it's just "do we have a token," independent of which source wins.
+  const previewUrl = previewToken ? `/api/preview/${project.id}/${previewToken}/` : null;
+  const showingPreview = !liveUrl || hasUnpublishedEdits;
+  const previewSrc = showingPreview ? previewUrl : liveUrl;
   const busy = progress && !isPipelineFinished(progress);
   const status = deriveStatus(progress, project);
+
+  // "Open in new tab" (Fix 2) — fetches a FRESH token on click rather than
+  // reusing whatever's currently in state, so the link is always valid
+  // regardless of how stale the component's own previewToken might be
+  // (30-min TTL, in-memory on the server — see previewTokens.js — so it can
+  // genuinely expire, or not survive a server restart, while this tab
+  // stays open). window.open() is called SYNCHRONOUSLY first, before the
+  // async fetch, specifically to stay inside the click's own user-gesture
+  // context — popup blockers in some browsers (Safari in particular) treat
+  // a window.open() called after an `await` as not originating from a
+  // direct user action and silently block it. The blank tab's location is
+  // then redirected once the fresh token arrives.
+  async function handleOpenPreviewInNewTab() {
+    setPreviewOpenError('');
+    const newTab = window.open('about:blank', '_blank');
+    try {
+      const data = await fetchPreviewToken(project.id);
+      const url = `/api/preview/${project.id}/${data.token}/`;
+      if (newTab) {
+        newTab.location.href = url;
+      } else {
+        // window.open() itself was blocked (returned null) — try a direct
+        // navigation anyway so the browser's own "popup blocked" affordance
+        // has something to point at, rather than silently doing nothing.
+        window.open(url, '_blank');
+      }
+    } catch (err) {
+      if (newTab) newTab.close();
+      setPreviewOpenError(err.message);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -241,20 +310,34 @@ export default function ProjectDetail() {
               <div>
                 {/* A minimal fake browser toolbar — frames the iframe as a
                     real preview rather than a bare embed. Amber/"Unpublished
-                    preview" for the not-yet-deployed HTML-gen case, green/
-                    real URL once it's actually live — the one visual cue
-                    that distinguishes the two, so nobody mistakes a preview
-                    for the real deployed site. */}
+                    preview" whenever showingPreview is true — including an
+                    already-live project with a pending edit, not just the
+                    never-published case — green/real URL only once the
+                    iframe is actually showing what's deployed. Keyed off
+                    `showingPreview`, not raw `liveUrl` truthiness, so this
+                    can never claim "live" while actually showing an edited,
+                    unpublished preview. */}
                 <div className="flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 border-b border-slate-200">
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
                   <div className="flex-1 min-w-0 flex items-center justify-center">
                     <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 bg-white border border-slate-200 rounded-md px-2.5 py-1 max-w-full">
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 animate-pulse ${liveUrl ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                      <span className="truncate">{liveUrl ? liveUrl.replace(/^https?:\/\//, '') : 'Unpublished preview'}</span>
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 animate-pulse ${showingPreview ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+                      <span className="truncate">{showingPreview ? 'Unpublished preview' : liveUrl.replace(/^https?:\/\//, '')}</span>
                     </span>
                   </div>
+                  {showingPreview && previewUrl && (
+                    <button
+                      type="button"
+                      onClick={handleOpenPreviewInNewTab}
+                      title="Open preview in a new tab"
+                      className="shrink-0 flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-accent-600"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Open in new tab</span>
+                    </button>
+                  )}
                 </div>
                 <iframe
                   key={previewReloadKey}
@@ -297,7 +380,16 @@ export default function ProjectDetail() {
           )}
           {liveUrl && progress?.isHtmlGen && (
             <div className="flex items-center justify-between gap-3">
-              <p className="text-sm text-slate-500">Made changes? Push the latest version live.</p>
+              <div className="flex items-center gap-2 min-w-0">
+                <p className="text-sm text-slate-500 truncate">
+                  {hasUnpublishedEdits ? "You've made changes since this went live." : 'Made changes? Push the latest version live.'}
+                </p>
+                {hasUnpublishedEdits && (
+                  <Badge tone="running" className="shrink-0">
+                    Unpublished changes
+                  </Badge>
+                )}
+              </div>
               <Button
                 variant="secondary"
                 onClick={handlePublish}
@@ -310,6 +402,7 @@ export default function ProjectDetail() {
             </div>
           )}
           {publishError && <p className="text-sm text-red-600">{publishError}</p>}
+          {previewOpenError && <p className="text-sm text-red-600">{previewOpenError}</p>}
 
           <Card>
             <div className="flex items-center gap-2 mb-1">

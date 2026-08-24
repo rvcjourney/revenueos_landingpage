@@ -219,7 +219,7 @@ export async function planSite({ companyData, crawl, intent, config }) {
 
   const stream = anthropic.messages.stream({
     model: config.models.planner,
-    max_tokens: 8192,
+    max_tokens: 16000,
     system: SYSTEM_PROMPT,
     messages: [{ role: 'user', content: buildUserMessage({ companyData, crawlShapeSignal, intent }) }],
   });

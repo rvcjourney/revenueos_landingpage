@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2 } from 'lucide-react';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2, AlertTriangle } from 'lucide-react';
 import {
   fetchProjects,
   fetchMe,
@@ -360,6 +360,40 @@ export default function ProjectDetail() {
               />
             )}
           </Card>
+
+          {/* HTML-gen only — surfaces a page's content review flagging a
+              claim (a stat, name, credential, etc.) it couldn't confirm
+              against the real company data AND that survived the one
+              automatic rewrite attempt (server/gen/generateSite.js +
+              contentAgent.js's validatePageContent()). Placed directly
+              under the preview and above the publish actions on purpose —
+              this is exactly the "spot-check this before you publish"
+              moment. Never blocks anything; it's informational only, and a
+              flagged item can be a false positive. */}
+          {progress?.contentWarnings?.length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4">
+              <div className="flex items-start gap-3">
+                <span className="w-8 h-8 rounded-lg bg-amber-100 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-600" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-amber-900">Double-check this before publishing</p>
+                  <p className="text-xs text-amber-700 mt-0.5 mb-2">
+                    Our review flagged something on{' '}
+                    {progress.contentWarnings.length === 1 ? 'one page' : `${progress.contentWarnings.length} pages`} that
+                    couldn't be automatically confirmed against your company data.
+                  </p>
+                  <ul className="space-y-1.5">
+                    {progress.contentWarnings.map((w, i) => (
+                      <li key={i} className="text-xs text-amber-800">
+                        <span className="font-medium">{w.page === '/' ? 'Home' : w.page}:</span> {w.detail}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* HTML-gen only — visible in exactly two states: prominent when
               there's a preview ready to go live for the first time, low-key

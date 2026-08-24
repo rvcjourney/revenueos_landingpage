@@ -79,6 +79,25 @@ function buildRevisionNotes(validation) {
   return parts.join('\n');
 }
 
+// For the unresolved-after-rewrite warning below (not the revision-notes
+// prompt text above, which addresses the model) — leads with the actual
+// grounding violations when there are any, since that's the case this
+// warning exists for (a persisting fabricated stat/name/credential); falls
+// back to richness notes only when grounding itself already passed and
+// what's still failing is purely a quality issue, so the message never
+// overclaims "fabrication" for what's really a stock-word/thin-section
+// complaint.
+function buildUnresolvedValidationDetail(validation) {
+  const parts = [];
+  if (validation.grounding?.violations?.length) {
+    parts.push(...validation.grounding.violations);
+  } else if (validation.richness?.weakSections?.length) {
+    parts.push(...validation.richness.weakSections);
+  }
+  if (!parts.length && validation.notes) parts.push(validation.notes);
+  return parts.length ? parts.join('; ') : 'flagged for revision but the validator gave no further detail';
+}
+
 // { preset, freeText } required by compileUserData()/intentSchema.js —
 // generateSite() accepts either that exact shape or a bare preset string
 // (run-generate.js's own --intent=<preset> flag has no separate freeText
@@ -296,6 +315,19 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
           const revisionNotes = buildRevisionNotes(validation);
           pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf, revisionNotes });
           validation = await validatePageContent({ pageContent, companyData, plan, config: conf });
+
+          // The one automatic rewrite above fixes most real violations. If
+          // the SAME page still comes back 'revise' after that, the model
+          // didn't resolve what it was told to fix — previously this
+          // shipped the content anyway with no trace anywhere. Surfaced
+          // now, not hard-blocked: a flagged item can be a false positive,
+          // and one section failing its second review should never take
+          // down an otherwise-good multi-page run.
+          if (validation.verdict === 'revise') {
+            const detail = buildUnresolvedValidationDetail(validation);
+            console.error(`[gen:${runName}:fabrication-warning] ${page.slug}: ${detail}`);
+            errors.push({ page: page.slug, type: 'fabrication_warning', detail });
+          }
         }
 
         const fileSlug = slugToFileName(page.slug);

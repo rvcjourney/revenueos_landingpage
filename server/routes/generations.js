@@ -150,6 +150,19 @@ router.get('/:id', async (req, res) => {
     // indicator. See supabase/schema.sql's own comment on this column for
     // why nothing existing could answer this question.
     hasUnpublishedEdits,
+    // Same non-sensitive treatment again — unresolved content-fabrication/
+    // quality warnings from the HTML-gen content pipeline (server/gen/
+    // generateSite.js + contentAgent.js's validatePageContent(), see
+    // supabase/schema.sql's own comment on this column). This is plain,
+    // actionable, non-technical "spot-check this section" guidance for the
+    // exact person who needs it — the user reviewing their own preview
+    // before publishing — not an internal pipeline detail, so it's never
+    // gated behind admin either. Read via this handler's own `select('*')`
+    // above (not an explicit column list), so a not-yet-migrated column
+    // simply reads back undefined here rather than risking the same
+    // whole-query failure the split hasUnpublishedEdits lookup above exists
+    // to avoid.
+    contentWarnings: data.content_warnings || null,
     error: admin ? data.error_message : undefined,
     replId: admin ? getStructuredContent(data.bridge_response)?.replId || null : undefined,
     replUrl: admin ? getStructuredContent(data.bridge_response)?.replUrl || null : undefined,

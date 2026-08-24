@@ -240,3 +240,20 @@ alter table lpb_generations add column if not exists sub_stage text;
 -- which never touches this column. NULL is treated as false by every
 -- reader (`Boolean(...)`), so no backfill is needed for existing rows.
 alter table lpb_projects add column if not exists has_unpublished_edits boolean;
+
+-- Unresolved content-fabrication/quality warnings from the HTML-gen content
+-- pipeline (server/gen/generateSite.js + contentAgent.js's validatePageContent()
+-- QC pass) — populated only for the rare case where a page's written copy
+-- still failed its grounding/richness review AFTER the one automatic
+-- rewrite-and-recheck cycle, meaning a flagged claim (a stat, name,
+-- credential, etc. not present in the real company data) may have shipped
+-- to disk uncorrected. Array of { page, type: 'fabrication_warning', detail }
+-- entries (generateSite()'s own `errors` array, filtered to this type by
+-- generate.js's runHtmlGenBuild() before this write) — empty/null in the
+-- normal case where every page passed cleanly or was fixed by the one
+-- rewrite. Deliberately NOT gated behind admin in routes/generations.js —
+-- this is exactly the "spot-check this section before publishing" signal a
+-- regular user reviewing their own preview needs to see, not an internal
+-- pipeline detail. Always null for the Replit path, which has no equivalent
+-- content-QC pass.
+alter table lpb_generations add column if not exists content_warnings jsonb;

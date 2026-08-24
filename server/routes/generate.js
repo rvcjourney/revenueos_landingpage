@@ -461,6 +461,25 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
     if (result.errors.length) {
       console.warn(`[gen:${generationId}] completed with ${result.errors.length} page-level error(s):`, result.errors);
     }
+
+    // Persists any unresolved content-fabrication/quality warnings
+    // (generateSite.js's content stage, after the one automatic rewrite
+    // cycle still didn't clear a validatePageContent() flag) so the user
+    // reviewing their own preview can see exactly which page/claim to
+    // spot-check before publishing — see supabase/schema.sql's own comment
+    // on this column for the full reasoning. Filtered out of the mixed
+    // `errors` array (which also holds unrelated hard page-build failures,
+    // already logged above) by type, not written at all when there are
+    // none — the normal case.
+    const fabricationWarnings = result.errors.filter((e) => e.type === 'fabrication_warning');
+    if (fabricationWarnings.length) {
+      const { error: warnError } = await supabase
+        .from('lpb_generations')
+        .update({ content_warnings: fabricationWarnings })
+        .eq('id', generationId);
+      if (warnError) console.error('Supabase update to lpb_generations (content_warnings) failed:', warnError);
+    }
+
     await setStage(generationId, 'replit_building', 'done');
     // Leaving replit_building for good — clear the sub-stage text so it
     // never lingers stale into preview_ready/github_sync/validation/deployment.

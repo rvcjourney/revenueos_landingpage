@@ -438,7 +438,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -450,6 +450,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       themeOverride,
       primaryOverride,
       secondaryOverride,
+      fontOverride,
       config: genConfig,
       onProgress(stage, detail) {
         console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
@@ -548,7 +549,7 @@ ${companyData || 'None provided'}`;
 }
 
 router.post('/', uploadFields, async (req, res) => {
-  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, primaryOverride, secondaryOverride } = req.body;
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, primaryOverride, secondaryOverride, fontOverride } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {
@@ -764,13 +765,24 @@ router.post('/', uploadFields, async (req, res) => {
       intent,
       intentFreeText,
       logoUrl,
-      // Explicit user theme choice (dark/warm/light/default from
-      // ThemeSelector.jsx) — reconnects the existing UI/intake field into
-      // this pipeline's canvas-mode resolution (server/gen/generateSite.js's
-      // normalizeThemeOverride()/assembleSite.js's detectThemeFromCrawl()),
-      // which previously ignored it entirely and relied on auto-detection
-      // alone. 'warm'/'default'/unset all mean "no override" downstream.
+      // Explicit user overrides from the New Project form (theme/primary/
+      // secondary/font — see NewProject.jsx's Brand section) — reconnects
+      // req.body's own fields into this pipeline's resolution
+      // (generateSite.js's normalizeThemeOverride()/normalizeColorOverride()/
+      // normalizeFontOverride(), assembleSite.js's detectThemeFromCrawl(),
+      // htmlAgent.js's resolveLockedTokens()/resolveLockedFont()), all of
+      // which previously ignored these fields entirely and relied on
+      // auto-detection alone. Each normalizes empty/malformed/unset to null
+      // downstream, so leaving any of them blank is identical to today's
+      // behavior. NOTE: primaryOverride/secondaryOverride were already
+      // destructured from req.body and threaded through runHtmlGenBuild's
+      // OWN generateSite() call in a prior pass, but never actually reached
+      // this call site until now — a real gap, found and fixed in this same
+      // pass, not a pre-existing intentional split.
       themeOverride: theme,
+      primaryOverride,
+      secondaryOverride,
+      fontOverride,
     }).catch((err) => {
       console.error(`[gen:${generationId}] HTML-pipeline build failed unexpectedly:`, err);
     });

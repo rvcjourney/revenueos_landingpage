@@ -212,17 +212,22 @@ function wrapFontFamily(name) {
 // (display vs body) to justify picking detected[0]/detected[1] as a pair
 // instead. The richer two-face DEFAULT_FONT_PAIR is reserved for the true
 // no-signal fallback, where there's no real family to anchor to at all.
-// No override yet — plan?.brand?.fontOverride is a later pass's one-line
-// addition ahead of this same detected-font check, mirroring exactly how
-// plan.brand.themeOverride now short-circuits detectThemeFromCrawl().
+// plan?.brand?.fontOverride short-circuits `detected` exactly how
+// plan.brand.themeOverride/primaryOverride already short-circuit their own
+// resolution above — same guarantee shape, resolved before any Claude call.
+// Validated to a non-empty trimmed string here (font NAMES have no fixed
+// format to check the way a hex color does — generateSite.js's own
+// normalizeFontOverride() already rejects a non-string/empty value before
+// this ever runs, so this is a second, defensive check, not the only one).
 // Exported — same "worth unit-testing directly, pure data in/out" reasoning
 // as crawler.js's extractBodyBackgroundColor: this resolves deterministically
 // from plan.brand alone, no network/API call, so it's cheap to test against
 // real and synthetic plan.brand shapes without spending a real generation.
 export function resolveLockedFont(plan) {
+  const override = typeof plan?.brand?.fontOverride === 'string' && plan.brand.fontOverride.trim() ? plan.brand.fontOverride.trim() : null;
   const detected = plan?.brand?.fonts?.detected?.[0];
-  const display = detected || DEFAULT_FONT_PAIR.display;
-  const body = detected || DEFAULT_FONT_PAIR.body;
+  const display = override || detected || DEFAULT_FONT_PAIR.display;
+  const body = override || detected || DEFAULT_FONT_PAIR.body;
 
   const families = [...new Set([display, body])]; // display===body when detected[0] was used — one Google Fonts family, not a duplicate request
   const url = buildGoogleFontsUrl(families);

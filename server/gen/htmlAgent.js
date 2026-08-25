@@ -84,7 +84,7 @@ async function buildSystemPrompt() {
 // target can never resolve the same site's palette differently than the
 // Next.js target does — both read the real scraped site the same way.
 function resolveLockedTokens(plan) {
-  const theme = detectThemeFromCrawl(plan?.brand?.colors);
+  const theme = detectThemeFromCrawl(plan?.brand?.colors, plan?.brand?.bodyBackground, plan?.brand?.themeOverride);
   const accent = firstSaturatedColor(plan?.brand?.colors) || (theme.mode === 'light' ? '#1a4d8f' : '#5b8def');
   return { ...theme, accent };
 }

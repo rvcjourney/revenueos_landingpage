@@ -28,7 +28,7 @@ const STYLESHEET_TIMEOUT_MS = 8000;
 const MAX_STYLESHEETS_FETCHED = 10;
 
 function emptyBrand() {
-  return { colors: [], fonts: [], tokens: {}, logo: null, favicon: null, ogImage: null };
+  return { colors: [], fonts: [], tokens: {}, logo: null, favicon: null, ogImage: null, bodyBackground: null };
 }
 
 function emptyContact() {
@@ -118,6 +118,64 @@ function extractColorsFromText(text, counts) {
     const hex = normalizeColorToHex(match[0]);
     if (hex) counts.set(hex, (counts.get(hex) || 0) + 1);
   }
+}
+
+// ---- body/html/:root background: a property-aware signal, separate from
+// the blind frequency count above. extractColorsFromText() treats every
+// color-looking token in the CSS text identically regardless of which
+// property it came from — a real site's text color (color: #000) is
+// typically declared far more often (every heading/paragraph/link) than its
+// page background (background-color, often declared exactly once on body,
+// sometimes not declared at all since white is the browser default), so
+// raw frequency is structurally the wrong signal for canvas-color
+// detection — it measures ink, not canvas. Confirmed as a real bug: a real
+// light site (white background, black text) had #000000 rank ahead of
+// #ffffff in the frequency-ranked list purely because black text appeared
+// on more selectors, causing detectThemeFromCrawl() (assembleSite.js) to
+// pick dark mode. This captures the actual declared background instead, so
+// the detector can trust a real signal rather than infer one from
+// occurrence count. Last declaration wins within the scanned text, a
+// simple approximation of cascade order — not a real cascade resolver,
+// same honesty as CUSTOM_PROP_RE below. ----
+// `\b` around `:root` doesn't work as intended — `:` is a non-word
+// character, so `\b` never fires at the boundary between it and a preceding
+// space (both non-word, no \w/\W transition) — confirmed as a real bug via
+// the offline unit test below (":root { background-color: #e8e8e8; }"
+// matched nothing). `body`/`html` keep their own `\b`s (real word tokens);
+// `:root` is matched as a plain literal with only a trailing `\b` (safe,
+// since `t` is a word character and CSS always follows `:root` with
+// whitespace or `{`, never another word character).
+const BODY_BG_RULE_RE = /([^{}]*(?:\bbody\b|\bhtml\b|:root\b)[^{}]*)\{([^{}]*)\}/gi;
+const BG_PROP_RE = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i;
+
+// Returns the last-declared body/html/:root background color found in
+// cssText, or null if none. A pure function, like extractColorsFromText's
+// own shape — the CALLER decides cross-page priority (crawlPage() below
+// applies "first page that finds one wins," the same convention already
+// used for favicon/ogImage).
+// Exported — the rest of this file's helpers stay internal-only, but this
+// one is a pure, isolated regex extractor worth unit-testing directly
+// (a realistic CSS string in, a hex or null out) without needing a full
+// crawlSite() run against a real network fetch to exercise it.
+export function extractBodyBackgroundColor(cssText) {
+  let match;
+  let found = null;
+  BODY_BG_RULE_RE.lastIndex = 0;
+  while ((match = BODY_BG_RULE_RE.exec(cssText))) {
+    const declarations = match[2];
+    const bgMatch = BG_PROP_RE.exec(declarations);
+    if (!bgMatch) continue;
+    // The background/background-color VALUE can be a shorthand (e.g.
+    // "#fff url(...) no-repeat") — COLOR_RE.exec() below pulls the first
+    // color-looking token out of it rather than requiring the whole value
+    // to be a bare color, same tolerance normalizeColorToHex()'s callers
+    // already need elsewhere.
+    COLOR_RE.lastIndex = 0;
+    const colorToken = COLOR_RE.exec(bgMatch[1]);
+    const hex = colorToken ? normalizeColorToHex(colorToken[0]) : null;
+    if (hex) found = hex; // last rule wins, approximating cascade order
+  }
+  return found;
 }
 
 // Every `--name: value;` custom property, captured verbatim — homepage
@@ -465,11 +523,25 @@ async function crawlPage(url, config, accumulators) {
     const blob = $(el).html() || '';
     extractColorsFromText(blob, accumulators.colorCounts);
     extractFontFamiliesFromText(blob, accumulators.fonts);
+    // "First page that finds one wins" — same convention favicon/ogImage
+    // already use below. Checked per <style> block so an earlier block on
+    // the SAME page doesn't get shadowed by a later, unrelated one.
+    if (!accumulators.bodyBackground) {
+      accumulators.bodyBackground = extractBodyBackgroundColor(blob);
+    }
   });
   $('[style]').each((_, el) => {
     const blob = $(el).attr('style') || '';
     extractColorsFromText(blob, accumulators.colorCounts);
   });
+  // The most authoritative single signal for THIS page's real canvas color:
+  // an inline style directly on <body> is exactly what's applied, no
+  // cascade ambiguity at all — checked ahead of (and able to override) the
+  // <style>-block scan above, since it's a stronger signal than anything
+  // parsed out of a stylesheet.
+  const bodyInlineStyle = $('body').attr('style') || '';
+  const bodyInlineBg = extractBodyBackgroundColor(`body{${bodyInlineStyle}}`);
+  if (bodyInlineBg) accumulators.bodyBackground = bodyInlineBg;
   extractGoogleFontFamilies($, accumulators.fonts);
   const metaThemeColor = normalizeColorToHex($('meta[name="theme-color"]').attr('content'));
   if (metaThemeColor) accumulators.colorCounts.set(metaThemeColor, (accumulators.colorCounts.get(metaThemeColor) || 0) + 1);
@@ -500,6 +572,16 @@ async function crawlPage(url, config, accumulators) {
           const cssText = await res.text();
           extractColorsFromText(cssText, accumulators.colorCounts);
           extractFontFamiliesFromText(cssText, accumulators.fonts);
+          // Lowest-priority background source — only fills the gap when
+          // neither an inline <body style> nor a same-page <style> block
+          // already answered it (checked above, ahead of this homepage-only
+          // external-stylesheet branch). Same harmless "last one to resolve
+          // among concurrent fetches wins" tolerance the custom-properties
+          // merge below already accepts for a name collision.
+          if (!accumulators.bodyBackground) {
+            const found = extractBodyBackgroundColor(cssText);
+            if (found) accumulators.bodyBackground = found;
+          }
           const rawCustomProps = {};
           extractCustomProperties(cssText, rawCustomProps);
           Object.assign(accumulators.brandTokens, pickBrandTokens(rawCustomProps));
@@ -626,6 +708,7 @@ export async function crawlSite(startUrl, config) {
     logoCandidates: new Set(),
     favicon: null,
     ogImage: null,
+    bodyBackground: null,
     contact: { emails: new Set(), phones: new Set(), addresses: new Set(), social: new Set() },
   };
 
@@ -671,6 +754,13 @@ export async function crawlSite(startUrl, config) {
       logo: logoCandidatesArr[0] || null,
       favicon: accumulators.favicon,
       ogImage: accumulators.ogImage,
+      // A property-aware canvas-color signal (see extractBodyBackgroundColor
+      // above) — null when no explicit body/html/:root background could be
+      // found anywhere in the crawl (a real, common case: many sites rely on
+      // the browser's white default and never declare one), in which case
+      // detectThemeFromCrawl() (assembleSite.js) falls back to its existing
+      // frequency-ranked heuristic, unchanged.
+      bodyBackground: accumulators.bodyBackground,
     },
     contact: {
       emails: [...accumulators.contact.emails],

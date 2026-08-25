@@ -182,7 +182,17 @@ function orderPages(pages) {
 // unchanged. Not a file this pipeline pushes or manages itself — see
 // htmlAgent.js's own handling for why it's rendered as a direct <img src>,
 // never downloaded/treated as a local asset.
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, config: cfg, onProgress, skip, pages: pageFilter }) {
+// 'dark'/'light' -> themselves; anything else ('warm', 'default', unset,
+// update-mode's null) -> null, meaning "no override, auto-detect stays the
+// default" — matching THEME_INSTRUCTIONS' own dark/light/warm/default shape
+// in server/routes/generate.js, but only dark/light are canvas-mode
+// preferences; warm is a palette mood that says nothing about light-vs-dark,
+// so it must NOT silently force a mode.
+function normalizeThemeOverride(theme) {
+  return theme === 'dark' || theme === 'light' ? theme : null;
+}
+
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, config: cfg, onProgress, skip, pages: pageFilter }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -258,6 +268,17 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
       return { ok: false, stage: 'plan', error: err.message, runName };
     }
   }
+
+  // In-memory only, deliberately not re-persisted into plan.json on disk —
+  // applies for the rest of THIS run's own downstream calls (assembleSite.js
+  // and htmlAgent.js both read plan.brand.themeOverride, see
+  // detectThemeFromCrawl()'s own comment for why it wins over every other
+  // signal). Known limitation: a later --skip-plan/resume run that reloads
+  // plan.json fresh from disk won't see this override baked back in — same
+  // "not every edge case is covered on day one" honesty this codebase
+  // already applies elsewhere (e.g. PSEO's resume-regenerates-from-scratch
+  // note); the override is guaranteed for the run it was actually passed to.
+  plan.brand = { ...plan.brand, themeOverride: normalizeThemeOverride(themeOverride) };
 
   let planPages = plan.pages || [];
   if (pageFilter && pageFilter.length) {

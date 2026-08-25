@@ -438,7 +438,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -447,6 +447,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       websiteUrl,
       userData,
       logoUrl,
+      themeOverride,
       config: genConfig,
       onProgress(stage, detail) {
         console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
@@ -734,8 +735,16 @@ router.post('/', uploadFields, async (req, res) => {
       htmlProject || { id: newProjectId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
 
     if (generationId) {
-      const { error: genLinkError } = await supabase.from('lpb_generations').update({ project_id: project.id }).eq('id', generationId);
-      if (genLinkError) console.error('Supabase update to lpb_generations (project_id) failed:', genLinkError);
+      // theme is written here too — previously dropped entirely for this
+      // path (the Replit path's own theme write, further below, sits after
+      // this branch's early return and was never reached). Reuses the
+      // existing lpb_generations.theme column, same convention/value shape
+      // the Replit path already writes — no schema change needed.
+      const { error: genLinkError } = await supabase
+        .from('lpb_generations')
+        .update({ project_id: project.id, theme: theme || null })
+        .eq('id', generationId);
+      if (genLinkError) console.error('Supabase update to lpb_generations (project_id/theme) failed:', genLinkError);
     }
 
     // Fire-and-forget — generateSite() alone can take several minutes
@@ -753,6 +762,13 @@ router.post('/', uploadFields, async (req, res) => {
       intent,
       intentFreeText,
       logoUrl,
+      // Explicit user theme choice (dark/warm/light/default from
+      // ThemeSelector.jsx) — reconnects the existing UI/intake field into
+      // this pipeline's canvas-mode resolution (server/gen/generateSite.js's
+      // normalizeThemeOverride()/assembleSite.js's detectThemeFromCrawl()),
+      // which previously ignored it entirely and relied on auto-detection
+      // alone. 'warm'/'default'/unset all mean "no override" downstream.
+      themeOverride: theme,
     }).catch((err) => {
       console.error(`[gen:${generationId}] HTML-pipeline build failed unexpectedly:`, err);
     });

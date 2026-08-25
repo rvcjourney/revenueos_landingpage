@@ -199,6 +199,11 @@ function resolveBrand(crawl) {
     colors: crawl?.brand?.colors || [],
     fonts: { detected: crawl?.brand?.fonts || [] },
     logo: crawl?.brand?.logo || '',
+    // Passed through verbatim from the crawl's own capture (crawler.js's
+    // extractBodyBackgroundColor) — detectThemeFromCrawl() (assembleSite.js)
+    // trusts this over its frequency-ranked fallback when present. null when
+    // the crawl found no explicit background declaration anywhere.
+    bodyBackground: crawl?.brand?.bodyBackground || null,
   };
 }
 

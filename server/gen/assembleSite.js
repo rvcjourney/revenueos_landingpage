@@ -239,23 +239,78 @@ const DEFAULT_MUTED = { light: '#6b7280', dark: '#9ca3af' };
 // palette is resolved in code, not chosen per-call by Claude) — reusing
 // this function rather than a second copy means both output targets can
 // never resolve the same site's palette differently.
-export function detectThemeFromCrawl(colors) {
+//
+// `bodyBackground` (optional, from crawler.js's extractBodyBackgroundColor
+// via plannerAgent.js's resolveBrand() — see both files' own comments): a
+// property-aware signal — the actual declared body/html/:root background —
+// trusted over the frequency-ranked `colors` list below when present and
+// classifiable, since raw occurrence count is structurally the wrong signal
+// for canvas color (it measures ink — text/border/shadow colors are
+// declared on far more selectors than a page background typically is — not
+// canvas). Confirmed as a real bug on a real run: a genuinely light site
+// (white background, black text) had #000000 rank ahead of #ffffff in the
+// frequency list purely because black text appeared on more selectors, so
+// the FIRST-near-white-or-near-black-wins loop below picked dark. When
+// `bodyBackground` is absent (common — many sites never explicitly declare
+// a background, relying on the browser's white default) or doesn't
+// classify as near-white/near-black/soft-light/soft-dark (e.g. a saturated
+// brand-color canvas), this falls through to the exact same frequency loop
+// as before — fully backward compatible, byte-identical output for every
+// site where no background was captured.
+//
+// `forcedMode` (optional, 'light' | 'dark'): an explicit user override —
+// see server/routes/generate.js's theme field, threaded through
+// generateSite.js onto plan.brand.themeOverride. When set, this bypasses
+// BOTH the bodyBackground trust step and the frequency loop entirely — a
+// deliberate user choice always wins over any detection signal, so a
+// detection miss (or an as-yet-unknown one) can never ship the wrong theme
+// once the user has expressed a real preference.
+export function detectThemeFromCrawl(colors, bodyBackground, forcedMode) {
   const parsed = (colors || []).map(hexToRgb).filter(Boolean);
 
-  let mode = null;
-  for (const rgb of parsed) {
-    if (isNearWhite(rgb)) {
-      mode = 'light';
-      break;
+  let mode = forcedMode === 'light' || forcedMode === 'dark' ? forcedMode : null;
+
+  if (!mode) {
+    const bgRgb = hexToRgb(bodyBackground);
+    if (bgRgb) {
+      if (isNearWhite(bgRgb) || isSoftLight(bgRgb)) mode = 'light';
+      else if (isNearBlack(bgRgb) || isSoftDark(bgRgb)) mode = 'dark';
+      // else: an explicit background exists but isn't classifiable as
+      // near-white/near-black/soft-light/soft-dark (e.g. a saturated brand
+      // color as the canvas) — mode falls through to the frequency loop
+      // below; bgMatch still prefers bgRgb directly, further down.
     }
-    if (isNearBlack(rgb)) {
-      mode = 'dark';
-      break;
+  }
+
+  if (!mode) {
+    for (const rgb of parsed) {
+      if (isNearWhite(rgb)) {
+        mode = 'light';
+        break;
+      }
+      if (isNearBlack(rgb)) {
+        mode = 'dark';
+        break;
+      }
     }
   }
   if (!mode) mode = 'light'; // no conclusive signal — light is the safer default for a business site
 
-  const bgMatch = mode === 'light' ? parsed.find(isSoftLight) || parsed.find(isNearWhite) : parsed.find(isSoftDark) || parsed.find(isNearBlack);
+  // bodyBackground is only trusted as the actual `bg` VALUE when its own
+  // classification agrees with the resolved `mode` — otherwise (most
+  // notably: forcedMode='dark' set by the user while the real crawled
+  // background is white) blindly using it would produce a canvas that
+  // contradicts the mode it's supposedly the background OF, e.g. a "dark
+  // mode" site with a white bg. Disagreement falls through to the normal
+  // per-mode search over `colors`, exactly as when no bodyBackground was
+  // captured at all.
+  const bgRgbForMatch = hexToRgb(bodyBackground);
+  const bgRgbAgreesWithMode =
+    bgRgbForMatch &&
+    (mode === 'light' ? isNearWhite(bgRgbForMatch) || isSoftLight(bgRgbForMatch) : isNearBlack(bgRgbForMatch) || isSoftDark(bgRgbForMatch));
+  const bgMatch =
+    (bgRgbAgreesWithMode ? bgRgbForMatch : null) ||
+    (mode === 'light' ? parsed.find(isSoftLight) || parsed.find(isNearWhite) : parsed.find(isSoftDark) || parsed.find(isNearBlack));
   const fgMatch = mode === 'light' ? parsed.find(isSoftDark) || parsed.find(isNearBlack) : parsed.find(isSoftLight) || parsed.find(isNearWhite);
 
   return {
@@ -328,7 +383,7 @@ function resolveBrandTokens({ sharedDesign, planBrand, placeholders }) {
   // fonts are NOT touched by this override and keep the normal three-tier
   // resolution above — only the four canvas/neutral tokens are
   // crawl-authoritative.
-  const theme = detectThemeFromCrawl(planBrand?.colors);
+  const theme = detectThemeFromCrawl(planBrand?.colors, planBrand?.bodyBackground, planBrand?.themeOverride);
 
   return {
     'brand-bg': { value: theme.bg, source: 'crawl-theme' },

@@ -125,23 +125,47 @@ export async function publishGeneration(id) {
   return data;
 }
 
-// Prompt-based section editing (HTML-gen only) — sends the whole current
-// page as ground truth plus a scoped instruction (server/gen/htmlAgent.js's
-// editHtmlPage()) and gets the whole page back with only the requested
-// change applied, written straight back to the same on-disk file. `page`
-// is free text (e.g. "Home", "Services", or blank for the home page) — the
-// backend normalizes it. Synchronous — resolves once the edit is actually
-// done (one Claude call), not fire-and-forget, so the caller can reload the
-// preview iframe right after. Never pushes/deploys anything itself — see
-// publishGeneration() above for that.
-export async function editGeneration(id, page, instruction) {
+// Prompt-based section editing (HTML-gen only) — open-ended scope: this UI
+// no longer asks which page, it just sends the free-text instruction, and
+// the backend (server/gen/htmlAgent.js's resolveEditScope(), server/routes/
+// generations.js's POST /:id/edit) figures out which page(s) it applies to
+// and edits each one (editHtmlPage()), writing straight back to the same
+// on-disk file(s). `page: ''` is sent explicitly (rather than omitted) to
+// make it obvious this is deliberately triggering the backend's open-scope
+// branch, not an accidentally-missing field — the backend still accepts a
+// real page name too (an escape hatch kept for direct API use), this
+// client just never sends one anymore. Synchronous — resolves once every
+// resolved page has actually been edited (one or more Claude calls, not
+// fire-and-forget), so the caller can reload the preview iframe right
+// after. Never pushes/deploys anything itself — see publishGeneration()
+// above for that. Returns { ok, results: [{ slug, fileName, ok, error? },
+// ...] } — one entry per page actually touched, whether this resolved to
+// one page or several.
+export async function editGeneration(id, instruction) {
   const res = await fetch(`/api/generations/${id}/edit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: JSON.stringify({ page, instruction }),
+    body: JSON.stringify({ page: '', instruction }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to apply edit');
+  return data;
+}
+
+// Cheap companion to editGeneration() above (server/routes/generations.js's
+// POST /:id/edit/scope) — resolves which page(s) a free-text instruction
+// would apply to WITHOUT actually editing anything, so the UI can show a
+// real confirmation before spending the real per-page edit cost on a
+// potentially site-wide change. Returns { pages: [{ slug, title, navLabel
+// }, ...] }.
+export async function previewEditScope(id, instruction) {
+  const res = await fetch(`/api/generations/${id}/edit/scope`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ instruction }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to determine which page(s) this applies to');
   return data;
 }
 

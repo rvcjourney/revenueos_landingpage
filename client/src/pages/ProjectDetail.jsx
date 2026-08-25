@@ -9,6 +9,7 @@ import {
   fetchPreviewToken,
   publishGeneration,
   editGeneration,
+  previewEditScope,
 } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
@@ -33,6 +34,40 @@ function deriveStatus(progress, project) {
   return { tone: 'running', label: 'Building' };
 }
 
+// A page's on-disk fileName is all editGeneration()'s results[] entries
+// carry (see api.js's own comment) — no title/navLabel is sent back, so
+// this derives a readable label from it alone: "index.html" -> "Home",
+// "who-we-serve.html" -> "Who We Serve". Good enough for a summary line;
+// not meant to match plan.json's own navLabel exactly.
+function humanizePageLabel(fileName) {
+  const base = (fileName || '').replace(/\.html$/i, '');
+  if (!base || base === 'index') return 'Home';
+  return base
+    .split('-')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+// Turns editGeneration()'s results[] (server/routes/generations.js's POST
+// /:id/edit — one entry per page actually touched, whether the edit
+// resolved to one page or several) into one human-readable sentence, so the
+// user never has to guess what an open-ended "make changes" submission
+// actually did. Mirrors the route's own aggregation: any success at all is
+// reported as a real outcome, with failures called out by name rather than
+// silently dropped.
+function summarizeEditResults(results) {
+  if (!Array.isArray(results) || !results.length) return 'Change applied.';
+  const succeeded = results.filter((r) => r.ok).map((r) => humanizePageLabel(r.fileName));
+  const failed = results.filter((r) => !r.ok).map((r) => humanizePageLabel(r.fileName));
+
+  if (!failed.length) {
+    return results.length === 1 ? `Updated ${succeeded[0]}.` : `Updated ${results.length} pages: ${succeeded.join(', ')}.`;
+  }
+  const succeededPart = succeeded.length ? `Updated ${succeeded.length} of ${results.length} page(s): ${succeeded.join(', ')}.` : `Updated 0 of ${results.length} page(s).`;
+  return `${succeededPart} Failed: ${failed.join(', ')}.`;
+}
+
 export default function ProjectDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -43,9 +78,24 @@ export default function ProjectDetail() {
 
   const [changePrompt, setChangePrompt] = useState('');
   const [changeCompanyData, setChangeCompanyData] = useState('');
-  const [changePage, setChangePage] = useState(''); // HTML-gen only — which page to edit
   const [submitting, setSubmitting] = useState(false);
+  // Distinguishes the busy label during the cheap scope-preview call from
+  // the real (potentially multi-page, much slower) edit call — both use the
+  // same `submitting` flag to disable the form, but the user should see
+  // which phase is actually running.
+  const [submittingLabel, setSubmittingLabel] = useState('Applying your changes…');
   const [submitError, setSubmitError] = useState('');
+  // HTML-gen only — set from editGeneration()'s results[] after a
+  // successful open-ended edit, so the user sees exactly which page(s) it
+  // actually touched (see summarizeEditResults() above). Cleared at the
+  // start of every new submission, same lifecycle as submitError.
+  const [editSummary, setEditSummary] = useState('');
+  // HTML-gen only — { pages, instruction } once POST /:id/edit/scope has
+  // resolved a MULTI-page scope and is waiting on the user to confirm or
+  // cancel before the real (real cost) edit runs. null the rest of the
+  // time, including for a single-page scope, which skips this confirmation
+  // entirely (see handleMakeChanges()'s own comment on why).
+  const [scopePreview, setScopePreview] = useState(null);
 
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState('');
@@ -144,34 +194,72 @@ export default function ProjectDetail() {
     }
   }
 
+  // The real, potentially-multi-page edit — shared by the "scope resolved
+  // to exactly one page, skip confirmation" path below and the "user
+  // clicked Proceed on a multi-page confirmation" path
+  // (handleConfirmScopedEdit). Only ever called once a page count is
+  // already known to be safe to run without asking first.
+  async function runEdit(instruction) {
+    setSubmitting(true);
+    setSubmittingLabel('Applying your changes…');
+    setSubmitError('');
+    try {
+      // Open-ended scope — no page is named here; the backend
+      // (resolveEditScope(), server/gen/htmlAgent.js) decides which
+      // page(s) `instruction` applies to and edits each one. `data.results`
+      // is one entry per page actually touched — summarizeEditResults()
+      // turns that into a plain-English line so the user isn't left
+      // guessing what a free-text, potentially site-wide instruction
+      // actually did.
+      const data = await editGeneration(activeGenerationId, instruction);
+      setEditSummary(summarizeEditResults(data?.results));
+      // The edit is already fully done by the time this resolves (POST
+      // /:id/edit is synchronous — see its own comment), so this needs
+      // ONE fresh read of the row, not just "start polling" — refetch()
+      // pulls the just-written hasUnpublishedEdits: true (and stage_status
+      // back to 'done') immediately, rather than waiting on a 5s poll tick
+      // that might not even be running (see useGenerationProgress's own
+      // comment on why the poll can be stopped at this point). Once
+      // `progress` reflects that, the preview-vs-live source logic below
+      // correctly resolves to the preview URL on its own — bumping
+      // previewReloadKey is what then forces the iframe to actually reload
+      // that URL's content (same URL string as before, new file on disk —
+      // nothing else would make the browser refetch it).
+      await refetch();
+      setPreviewReloadKey((k) => k + 1);
+      setChangePrompt('');
+      setChangeCompanyData('');
+      setScopePreview(null);
+    } catch (err) {
+      setSubmitError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   // Branches on progress.isHtmlGen — fixes a real, confirmed bug: this used
   // to unconditionally send mode: 'update' to the Replit bridge, which for
   // an HTML-gen project means replId: null (HTML-gen rows never have a
   // Replit repl at all), silently misrouting every "make changes" attempt.
   // HTML-gen projects now call the new prompt-based edit endpoint instead;
   // Replit-path projects keep their exact original behavior, untouched.
+  //
+  // For HTML-gen, this no longer edits directly — it first calls the cheap
+  // scope-preview endpoint (POST /:id/edit/scope), since a genuinely
+  // site-wide instruction costs roughly one full per-page edit call PER
+  // PAGE (confirmed in this feature's own investigation), not something to
+  // run blind. A single-page result skips the confirmation entirely and
+  // edits immediately — there's no cost surprise to guard against when only
+  // one page is affected, so asking would just be an extra click for no
+  // real benefit.
   async function handleMakeChanges(e) {
     e.preventDefault();
-    setSubmitting(true);
     setSubmitError('');
-    try {
-      if (progress?.isHtmlGen) {
-        await editGeneration(activeGenerationId, changePage, changePrompt);
-        // The edit is already fully done by the time this resolves (POST
-        // /:id/edit is synchronous — see its own comment), so this needs
-        // ONE fresh read of the row, not just "start polling" — refetch()
-        // pulls the just-written hasUnpublishedEdits: true (and stage_status
-        // back to 'done') immediately, rather than waiting on a 5s poll
-        // tick that might not even be running (see useGenerationProgress's
-        // own comment on why the poll can be stopped at this point). Once
-        // `progress` reflects that, the preview-vs-live source logic below
-        // correctly resolves to the preview URL on its own — bumping
-        // previewReloadKey is what then forces the iframe to actually
-        // reload that URL's content (same URL string as before, new file
-        // on disk — nothing else would make the browser refetch it).
-        await refetch();
-        setPreviewReloadKey((k) => k + 1);
-      } else {
+    setEditSummary('');
+
+    if (!progress?.isHtmlGen) {
+      setSubmitting(true);
+      try {
         const data = await generate({
           mode: 'update',
           projectId: id,
@@ -179,15 +267,39 @@ export default function ProjectDetail() {
           companyData: changeCompanyData,
         });
         setActiveGenerationId(data.generationId || null);
+        setChangePrompt('');
+        setChangeCompanyData('');
+      } catch (err) {
+        setSubmitError(err.message);
+      } finally {
+        setSubmitting(false);
       }
-      setChangePrompt('');
-      setChangeCompanyData('');
-      setChangePage('');
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmittingLabel('Checking which page(s) this applies to…');
+    try {
+      const { pages } = await previewEditScope(activeGenerationId, changePrompt);
+      setSubmitting(false);
+      if (Array.isArray(pages) && pages.length > 1) {
+        setScopePreview({ pages, instruction: changePrompt });
+        return;
+      }
+      await runEdit(changePrompt);
     } catch (err) {
       setSubmitError(err.message);
-    } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleConfirmScopedEdit() {
+    if (!scopePreview) return;
+    await runEdit(scopePreview.instruction);
+  }
+
+  function handleCancelScopedEdit() {
+    setScopePreview(null);
   }
 
   if (loadError) {
@@ -449,54 +561,80 @@ export default function ProjectDetail() {
             </div>
             <p className="text-sm text-slate-500 mb-4">
               {progress?.isHtmlGen
-                ? "Describe what you'd like different on a page — we'll apply just that change."
+                ? "Describe the change in plain language — we'll work out which page(s) it applies to."
                 : "Describe what you'd like different and we'll rebuild it."}
             </p>
-            <form onSubmit={handleMakeChanges} className="space-y-3">
-              {progress?.isHtmlGen && (
-                <Field
-                  label="Which page?"
-                  placeholder="Home"
-                  value={changePage}
-                  onChange={(e) => setChangePage(e.target.value)}
-                  disabled={busy}
-                  helperText='e.g. "Home", "Services", "Contact" — leave blank for the home page.'
-                />
-              )}
-              <Field
-                as="textarea"
-                label="What should change?"
-                required
-                rows={3}
-                placeholder={
-                  progress?.isHtmlGen
-                    ? 'Make the hero headline punchier and swap the CTA button text…'
-                    : 'Make the hero headline punchier and add a pricing section…'
-                }
-                value={changePrompt}
-                onChange={(e) => setChangePrompt(e.target.value)}
-                disabled={busy}
-              />
-              {!progress?.isHtmlGen && (
+            {scopePreview ? (
+              // Multi-page confirmation — only reached when POST
+              // /:id/edit/scope resolved more than one page (see
+              // handleMakeChanges()'s own comment on why a single-page
+              // result skips straight to editing instead of landing here).
+              <div className="space-y-3">
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+                  <p className="text-sm text-slate-700">
+                    This will update <strong>{scopePreview.pages.length} pages</strong>:{' '}
+                    {scopePreview.pages.map((p) => p.navLabel || p.title || p.slug).join(', ')}.
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">This can take a few minutes — each page is updated one at a time.</p>
+                </div>
+                {submitError && <p className="text-sm text-red-600">{submitError}</p>}
+                {submitting && (
+                  <p className="text-sm text-accent-600 flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> {submittingLabel}
+                  </p>
+                )}
+                <div className="flex gap-2">
+                  <Button onClick={handleConfirmScopedEdit} loading={submitting} disabled={busy}>
+                    Proceed
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={handleCancelScopedEdit} disabled={submitting || busy}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleMakeChanges} className="space-y-3">
                 <Field
                   as="textarea"
-                  label="Additional company data (optional)"
-                  rows={2}
-                  value={changeCompanyData}
-                  onChange={(e) => setChangeCompanyData(e.target.value)}
+                  label="What should change?"
+                  required
+                  rows={3}
+                  placeholder={
+                    progress?.isHtmlGen
+                      ? "Make the hero headline punchier on the services page…"
+                      : 'Make the hero headline punchier and add a pricing section…'
+                  }
+                  helperText={
+                    progress?.isHtmlGen
+                      ? 'Mention a page if it\'s page-specific, or say "across the whole site" — e.g. "make the hero punchier on the services page" or "change the accent colour everywhere."'
+                      : undefined
+                  }
+                  value={changePrompt}
+                  onChange={(e) => setChangePrompt(e.target.value)}
                   disabled={busy}
                 />
-              )}
-              {submitError && <p className="text-sm text-red-600">{submitError}</p>}
-              {submitting && progress?.isHtmlGen && (
-                <p className="text-sm text-accent-600 flex items-center gap-1.5">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Applying your changes…
-                </p>
-              )}
-              <Button type="submit" loading={submitting} disabled={busy}>
-                {busy ? 'A generation is already in progress…' : progress?.isHtmlGen ? 'Apply change' : 'Submit change'}
-              </Button>
-            </form>
+                {!progress?.isHtmlGen && (
+                  <Field
+                    as="textarea"
+                    label="Additional company data (optional)"
+                    rows={2}
+                    value={changeCompanyData}
+                    onChange={(e) => setChangeCompanyData(e.target.value)}
+                    disabled={busy}
+                  />
+                )}
+                {submitError && <p className="text-sm text-red-600">{submitError}</p>}
+                {editSummary && !submitError && <p className="text-sm text-emerald-600">{editSummary}</p>}
+                {submitting && progress?.isHtmlGen && (
+                  <p className="text-sm text-accent-600 flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> {submittingLabel}
+                  </p>
+                )}
+                <Button type="submit" loading={submitting} disabled={busy}>
+                  {busy ? 'A generation is already in progress…' : progress?.isHtmlGen ? 'Apply change' : 'Submit change'}
+                </Button>
+              </form>
+            )}
           </Card>
 
           {/* Content-plan/all-pages links move down here on small screens,

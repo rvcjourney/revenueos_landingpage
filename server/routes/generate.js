@@ -438,7 +438,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride, leadEmail }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -451,6 +451,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       primaryOverride,
       secondaryOverride,
       fontOverride,
+      leadEmail,
       config: genConfig,
       onProgress(stage, detail) {
         console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
@@ -783,6 +784,13 @@ router.post('/', uploadFields, async (req, res) => {
       primaryOverride,
       secondaryOverride,
       fontOverride,
+      // The user's required lead email — already validated above (must be
+      // a real email, line ~561) and already persisted to
+      // lpb_projects.lead_email, but previously never reached this
+      // pipeline at all: generateSite.js uses it as the site's displayed
+      // contact email too, always taking priority over whatever the scrape
+      // found (see generateSite.js's own comment on why).
+      leadEmail,
     }).catch((err) => {
       console.error(`[gen:${generationId}] HTML-pipeline build failed unexpectedly:`, err);
     });

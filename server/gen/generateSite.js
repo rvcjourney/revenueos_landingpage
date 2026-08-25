@@ -215,7 +215,24 @@ function normalizeFontOverride(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride, config: cfg, onProgress, skip, pages: pageFilter }) {
+// Pure — the site's DISPLAYED contact email always prefers a real
+// leadEmail (the New Project form's required "email to receive leads")
+// over whatever plannerAgent.js's resolveContact() already resolved
+// (companyData.contact.email, then the scraped crawl's own email — see
+// that function's own comment) — trimmed/blank/non-string leadEmail falls
+// through to the existing value unchanged, never blanking a real
+// scraped/company-data email. Only `email` is touched; phone/address/
+// social pass through from `planContact` untouched either way.
+// Exported — same "pure, deterministic, worth unit-testing directly"
+// reasoning as htmlAgent.js's resolveLockedFont()/resolveLockedTokens().
+export function resolveContactEmail(planContact, leadEmail) {
+  return {
+    ...planContact,
+    email: (typeof leadEmail === 'string' && leadEmail.trim()) || planContact?.email || '',
+  };
+}
+
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -311,6 +328,21 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     secondaryOverride: normalizeColorOverride(secondaryOverride),
     fontOverride: normalizeFontOverride(fontOverride),
   };
+
+  // The user's required New Project "email to receive leads" (routes/
+  // generate.js's own required-field validation already guarantees it's a
+  // real email whenever it's provided) always wins as the site's DISPLAYED
+  // contact email too — confirmed as a real gap: plannerAgent.js's own
+  // resolveContact() only ever chooses between companyData.contact.email
+  // (from the compiled COMPANY_DATA block, which never includes leadEmail
+  // at all) and the scraped crawl's own email, so a real site's own scraped
+  // address was silently winning over what the user actually typed into a
+  // required field. Merged here, after planning, same "resolved once per
+  // plan, in code" shape as the brand overrides above — deliberately NOT
+  // added inside resolveContact() itself, so that function's own company-
+  // data-vs-crawl precedence stays untouched for whatever it's used for
+  // outside this one field.
+  plan.contact = resolveContactEmail(plan.contact, leadEmail);
 
   let planPages = plan.pages || [];
   if (pageFilter && pageFilter.length) {

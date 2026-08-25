@@ -10,7 +10,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope } from '../gen/htmlAgent.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
@@ -60,6 +60,56 @@ async function setEditStatus(generationId, stage, status, { subStage = null, err
     .update({ stage, stage_status: status, sub_stage: subStage, error_message: errorMessage, updated_at: new Date().toISOString() })
     .eq('id', generationId);
   if (error) console.error(`Supabase setEditStatus(${stage}, ${status}) failed:`, error);
+}
+
+// Used ONLY by the new open-ended (no page named) branch of POST /:id/edit
+// below — the explicit-page branch keeps its own original, separately
+// try/catched read/edit/write sequence untouched (see that branch's own
+// comment for why: its three distinct failure modes carry three distinct,
+// already-relied-upon HTTP status codes — 400 not-found, 502 edit-failed,
+// 500 write-failed — collapsing them into one generic per-item result here
+// would be a real behavior change for existing callers, not just an
+// addition). This helper exists so a MULTI-page loop doesn't need its own
+// copy of that same read/edit/write sequence — never throws, every failure
+// mode (file not found, editHtmlPage() itself throwing, editHtmlPage()
+// returning ok:false, the write-back failing) resolves to
+// { slug, fileName, ok: false, error }, so the loop below never needs its
+// own try/catch around a call to this.
+async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, config }) {
+  const filePath = path.join(siteDir, fileName);
+
+  let existingHtml;
+  try {
+    existingHtml = await fs.readFile(filePath, 'utf8');
+  } catch {
+    const available = await listAvailablePages(siteDir);
+    return {
+      slug,
+      fileName,
+      ok: false,
+      error: `Page not found (looked for ${fileName}).${
+        available.length ? ` Available pages: ${available.join(', ')}.` : ' No generated pages found on disk for this project.'
+      }`,
+    };
+  }
+
+  let result;
+  try {
+    result = await editHtmlPage({ existingHtml, editInstruction: instruction, plan, projectId, logoUrl, config });
+  } catch (err) {
+    return { slug, fileName, ok: false, error: `Edit failed: ${err.message}` };
+  }
+  if (!result.ok) {
+    return { slug, fileName, ok: false, error: `Edit failed: ${result.error}` };
+  }
+
+  try {
+    await fs.writeFile(filePath, result.htmlSource, 'utf8');
+  } catch (err) {
+    return { slug, fileName, ok: false, error: `Edit succeeded but writing the file back failed: ${err.message}` };
+  }
+
+  return { slug, fileName, ok: true };
 }
 
 router.get('/', async (req, res) => {
@@ -403,6 +453,34 @@ router.post('/:id/edit', async (req, res) => {
     return res.status(502).json({ error: `Failed to rehydrate site files from GitHub: ${err.message}` });
   }
 
+  // plan.json is always written by generateSite() (server/gen/generateSite.js)
+  // — the same brand-tokens/contact source the original page build used.
+  // Missing/unreadable degrades to null rather than failing the whole edit:
+  // resolveLockedTokens()/buildLogoBlock() (htmlAgent.js) already tolerate a
+  // null/undefined plan, falling back to their own defaults. Hoisted above
+  // the single-page/multi-page branch below — BOTH need it (the multi-page
+  // branch also needs plan.pages for resolveEditScope()) — moved out of the
+  // single-page branch's own body, where it used to sit inline; nothing
+  // about how it's read or how failures degrade has changed.
+  let plan = null;
+  try {
+    plan = JSON.parse(await fs.readFile(path.join(genConfig.runDir(gen.project_id), 'plan.json'), 'utf8'));
+  } catch (err) {
+    console.error(`Failed to read plan.json for edit on generation ${generationId}:`, err.message);
+  }
+
+  // Open-ended scope (Stage 1, backend only — see resolveEditScope() in
+  // server/gen/htmlAgent.js): a non-empty `page` is the escape hatch, still
+  // honored exactly as before even though the UI will stop sending one —
+  // everything in this branch through its own res.json() below is
+  // UNCHANGED from before this feature, including its three distinct
+  // failure status codes (400 not-found, 502 edit-failed, 500 write-failed)
+  // — only its FINAL success response is now wrapped in the same `results`
+  // shape the new multi-page branch also returns, so a caller only ever has
+  // to handle one response contract regardless of which branch actually ran.
+  const trimmedPage = typeof page === 'string' ? page.trim() : '';
+
+  if (trimmedPage) {
   const fileName = pageInputToFileName(page);
   const filePath = path.join(siteDir, fileName);
 
@@ -416,18 +494,6 @@ router.post('/:id/edit', async (req, res) => {
         available.length ? ` Available pages: ${available.join(', ')}.` : ' No generated pages found on disk for this project — cannot edit.'
       }`,
     });
-  }
-
-  // plan.json is always written by generateSite() (server/gen/generateSite.js)
-  // — the same brand-tokens/contact source the original page build used.
-  // Missing/unreadable degrades to null rather than failing the whole edit:
-  // resolveLockedTokens()/buildLogoBlock() (htmlAgent.js) already tolerate a
-  // null/undefined plan, falling back to their own defaults.
-  let plan = null;
-  try {
-    plan = JSON.parse(await fs.readFile(path.join(genConfig.runDir(gen.project_id), 'plan.json'), 'utf8'));
-  } catch (err) {
-    console.error(`Failed to read plan.json for edit on generation ${generationId}:`, err.message);
   }
 
   // stage/stage_status handling: deliberately NOT "reuse preview_ready" as
@@ -494,7 +560,68 @@ router.post('/:id/edit', async (req, res) => {
     .eq('id', gen.project_id);
   if (flagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', flagError);
 
-  res.json({ ok: true, page: fileName });
+  res.json({ ok: true, results: [{ slug: trimmedPage, fileName, ok: true }] });
+  return;
+  }
+
+  // ---- No page named — resolve scope from the instruction itself, then
+  // edit every resolved page in turn. New territory with no prior contract
+  // to preserve, so failures are aggregated across the whole batch rather
+  // than mirroring the single-page branch's three distinct status codes —
+  // same "one bad item never aborts the batch" convention this codebase's
+  // other multi-item loops already use (e.g. server/pseo/pseoRoutes.js's
+  // POST /publish-batch). ----
+  await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Figuring out which pages to change…' });
+
+  const scopePages = Array.isArray(plan?.pages) && plan.pages.length ? plan.pages : [{ slug: '/', title: 'Home', navLabel: 'Home' }];
+  let scopedSlugs;
+  try {
+    scopedSlugs = await resolveEditScope({ instruction, pages: scopePages }, genConfig);
+  } catch (err) {
+    // Only a setup/argument bug (missing config, no instruction) reaches
+    // here — resolveEditScope() itself never throws for a model-response
+    // problem, see its own comment.
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Could not determine which page(s) to edit: ${err.message}` });
+    return res.status(502).json({ error: `Could not determine which page(s) to edit: ${err.message}` });
+  }
+
+  await setEditStatus(generationId, gen.stage, 'running', { subStage: `Applying your changes to ${scopedSlugs.length} page(s)…` });
+
+  const results = [];
+  for (const slug of scopedSlugs) {
+    const fileName = pageInputToFileName(slug);
+    results.push(
+      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig })
+    );
+  }
+
+  const succeeded = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+
+  if (!succeeded.length) {
+    const summary = failed.map((r) => `${r.slug}: ${r.error}`).join('; ');
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: summary });
+    return res.status(502).json({ error: `Edit failed for all ${failed.length} page(s): ${summary}`, results });
+  }
+
+  // Partial failure still counts as an overall 'done' — most pages got the
+  // change, which is a real, useful outcome, not a failure to hide behind a
+  // 5xx; the specific failures are visible both in error_message (for
+  // StageTracker/SimpleStatus) and in the results[] array itself.
+  await setEditStatus(
+    generationId,
+    gen.stage,
+    'done',
+    failed.length ? { errorMessage: `${failed.length} of ${results.length} page(s) failed: ${failed.map((r) => r.slug).join(', ')}` } : {}
+  );
+
+  const { error: multiFlagError } = await supabase
+    .from('lpb_projects')
+    .update({ has_unpublished_edits: true })
+    .eq('id', gen.project_id);
+  if (multiFlagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', multiFlagError);
+
+  res.json({ ok: true, results });
 });
 
 // Re-triggers the pipeline continuation from whatever stage a generation is

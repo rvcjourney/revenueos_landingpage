@@ -598,3 +598,118 @@ export async function editHtmlPage({ existingHtml, editInstruction, plan, projec
 
   return { ok: true, htmlSource: htmlBlock.content.trim(), rawText: fullText, stopReason };
 }
+
+// ==== edit scope resolution (open-ended "Make changes" — Stage 1, backend
+// only) ====
+//
+// Lets a user describe a change in plain language WITHOUT naming a page —
+// "change the colours across the whole website", "fix the hero on the
+// services page" — and have the system decide which page(s) it applies to,
+// instead of forcing a separate "Which page?" field every time. Mirrors
+// plannerAgent.js's planSite() shape exactly: ONE streaming Claude call
+// (never anthropic.messages.create() — same established, previously-
+// confirmed lesson every other Claude call in this pipeline already
+// follows), strict-JSON-only output, fence-stripped before parsing.
+
+const EDIT_SCOPE_SYSTEM_PROMPT = `You are the scope-resolution stage of a website editing pipeline. A user has described, in plain language, a change to make to their already-generated website. Your only job is to decide which page or pages of the site that change actually applies to — you do not make the change yourself.
+
+You are given the site's real page list (each with its slug, title, and nav label) and the user's free-text instruction. Decide:
+
+- If the instruction clearly targets one specific page — it names a page ("the services page", "the contact page"), or describes something only one page plausibly has (a specific hero, a specific section) — return ONLY that page's slug (or slugs, if it genuinely names more than one specific page).
+- If the instruction describes something that applies site-wide — colors, fonts, the header/nav, the footer, overall tone or style, "everywhere", "the whole site" — return EVERY page's slug from the list you were given.
+- If you are genuinely unsure which of the two applies, prefer the BROADER interpretation. Applying a change to a page the user didn't strictly mean is a much smaller problem than silently skipping a page they did mean.
+
+Output STRICT JSON only — no prose, no markdown code fence, no commentary before or after it — a single JSON array of page slugs, using the EXACT slug strings from the page list you were given, nothing invented, for example:
+["/", "/services"]
+
+Never invent a slug that isn't in the page list you were given. Never return an empty array — if genuinely unsure, return every slug from the list.`;
+
+function buildEditScopeUserMessage({ instruction, pages }) {
+  const pageLines = pages.map((p) => `- ${p.slug} — "${p.title || p.navLabel || p.slug}" (nav label: "${p.navLabel || ''}")`).join('\n');
+  return `EDIT INSTRUCTION (plain language, from the user):
+${instruction}
+
+SITE PAGES (the ONLY valid slugs you may return):
+${pageLines}
+
+Decide which page slug(s) this instruction applies to. Output ONLY the JSON array, nothing else.`;
+}
+
+// { instruction, pages }, config — `pages` is plan.pages (or any array of
+// { slug, title, navLabel } objects) from the run's own plan.json, the same
+// source buildNavSpec() above already reads. Returns a plain array of slug
+// strings (never empty, never a slug outside `pages`).
+//
+// Deliberately MORE resilient than editHtmlPage()/buildHtmlPage() — those
+// return { ok: false, error } and let the caller decide what to do; this
+// function has an obvious, safe fallback available (apply to every page)
+// that neither of those does, so it takes that fallback itself rather than
+// pushing the decision up to routes/generations.js. ANY failure along the
+// way — the Anthropic call itself throwing, a non-JSON response, valid JSON
+// that isn't a non-empty array, or a response containing no slug that
+// actually matches a real page — is caught and logged, then degrades to
+// "every page" rather than either throwing or returning nothing. This is a
+// deliberate choice, not the only reasonable one: returning an error for
+// the ROUTE to surface (blocking the edit rather than silently widening its
+// scope) would also be defensible, and would avoid ever spending N edit
+// calls on a misclassified scope — but "the edit didn't apply to the one
+// page I meant" is a strictly worse, more confusing failure for a user to
+// debug than "the edit ran everywhere, some of it wasn't needed but nothing
+// broke," so the wider-scope fallback was chosen as the safer default.
+// A setup problem (missing config, no instruction, no pages) still throws
+// immediately — that's a caller bug, not a model-response issue, same
+// distinction buildHtmlPage()/editHtmlPage() already draw.
+export async function resolveEditScope({ instruction, pages }, config) {
+  if (!config?.models?.planner) {
+    throw new Error('resolveEditScope: config.models.planner is not set');
+  }
+  if (!instruction || typeof instruction !== 'string' || !instruction.trim()) {
+    throw new Error('resolveEditScope: instruction is required');
+  }
+  if (!Array.isArray(pages) || !pages.length) {
+    throw new Error('resolveEditScope: pages is required and must be a non-empty array');
+  }
+
+  const allSlugs = pages.map((p) => p.slug);
+
+  try {
+    const stream = anthropic.messages.stream({
+      model: config.models.planner,
+      max_tokens: 2000,
+      system: EDIT_SCOPE_SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: buildEditScopeUserMessage({ instruction, pages }) }],
+    });
+
+    let fullText = '';
+    stream.on('text', (chunk) => {
+      fullText += chunk;
+    });
+    await stream.finalMessage();
+
+    const stripped = fullText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+
+    const parsed = JSON.parse(stripped);
+    if (!Array.isArray(parsed) || !parsed.length) {
+      throw new Error('response was not a non-empty JSON array');
+    }
+
+    // Never trust the model's slugs verbatim — same "don't trust the LLM to
+    // round-trip structured input" principle plannerAgent.js's own
+    // resolveContact()/resolveBrand() already apply to plan.contact/brand.
+    const validSlugs = new Set(allSlugs);
+    const resolved = [...new Set(parsed.filter((s) => typeof s === 'string' && validSlugs.has(s)))];
+
+    if (!resolved.length) {
+      throw new Error('response contained no slug matching a real page');
+    }
+
+    return resolved;
+  } catch (err) {
+    console.error(`[resolveEditScope] falling back to ALL ${allSlugs.length} page(s) after failure: ${err.message}`);
+    return allSlugs;
+  }
+}

@@ -112,6 +112,22 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
   return { slug, fileName, ok: true };
 }
 
+// Shared by POST /:id/edit/scope (below) and the multi-page branch of
+// POST /:id/edit (further below) — resolves plan.pages (with the same
+// single-page fallback) into the scope resolver's actual slug list. Kept as
+// one function so the two callers can never diverge in how they build
+// resolveEditScope()'s input — same "one shared function, not two
+// maintained call sites" principle this file's own setEditStatus()/
+// editOnePage() already follow. Never catches resolveEditScope()'s own
+// errors (it doesn't throw for a model-response problem — see its own
+// comment — only for a setup/argument bug), so callers keep their existing
+// try/catch around this exactly as before.
+async function resolveScopeSlugs(plan, instruction) {
+  const scopePages = Array.isArray(plan?.pages) && plan.pages.length ? plan.pages : [{ slug: '/', title: 'Home', navLabel: 'Home' }];
+  const scopedSlugs = await resolveEditScope({ instruction, pages: scopePages }, genConfig);
+  return { scopePages, scopedSlugs };
+}
+
 router.get('/', async (req, res) => {
   const limit = Number(req.query.limit) || 20;
   const { data, error } = await supabase
@@ -390,6 +406,69 @@ router.post('/:id/publish', async (req, res) => {
   res.json({ ok: true, publishedFrom: gen.stage });
 });
 
+// Cheap scope-preview companion to POST /:id/edit below — resolves WHICH
+// page(s) a free-text instruction would apply to WITHOUT editing anything,
+// so the UI can show a real confirmation ("this will update N pages: ...")
+// before spending the real per-page edit cost, which the investigation
+// behind this feature confirmed is roughly one full page (re)generation per
+// resolved page — not something to run blind on a "change the colours
+// everywhere" instruction. Same auth/ownership/isHtmlGen checks as
+// /:id/edit; deliberately does NOT call ensureSiteFilesOnDisk() or touch
+// html-site/ at all — no editHtmlPage() call, no file writes, no I/O beyond
+// reading plan.json (same degrade-to-null-on-failure tolerance /:id/edit's
+// own plan.json read already has, and the same resolveScopeSlugs() helper
+// /:id/edit's own multi-page branch uses, unchanged — both callers can
+// never resolve scope differently for the same inputs).
+router.post('/:id/edit/scope', async (req, res) => {
+  const generationId = req.params.id;
+  const { instruction } = req.body || {};
+  if (!instruction || typeof instruction !== 'string' || !instruction.trim()) {
+    return res.status(400).json({ error: 'instruction is required' });
+  }
+
+  const { data: gen, error } = await supabase
+    .from('lpb_generations')
+    .select('*')
+    .eq('id', generationId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (error || !gen) {
+    return res.status(404).json({ error: 'generation not found' });
+  }
+
+  // Same HTML-vs-Replit signal as /:id/edit itself.
+  const isHtmlGen = !gen.bridge_response;
+  if (!isHtmlGen) {
+    return res.status(400).json({ error: 'Editing only applies to HTML-gen generations.' });
+  }
+  if (!gen.project_id) {
+    return res.status(400).json({ error: 'This generation has no project_id — cannot resolve scope' });
+  }
+
+  let plan = null;
+  try {
+    plan = JSON.parse(await fs.readFile(path.join(genConfig.runDir(gen.project_id), 'plan.json'), 'utf8'));
+  } catch (err) {
+    console.error(`Failed to read plan.json for scope resolution on generation ${generationId}:`, err.message);
+  }
+
+  let scopePages;
+  let scopedSlugs;
+  try {
+    ({ scopePages, scopedSlugs } = await resolveScopeSlugs(plan, instruction));
+  } catch (err) {
+    return res.status(502).json({ error: `Could not determine which page(s) this applies to: ${err.message}` });
+  }
+
+  const bySlug = new Map(scopePages.map((p) => [p.slug, p]));
+  const pages = scopedSlugs.map((slug) => {
+    const match = bySlug.get(slug);
+    return { slug, title: match?.title || slug, navLabel: match?.navLabel || match?.title || slug };
+  });
+
+  res.json({ pages });
+});
+
 // Prompt-based section editing (HTML-gen only) — "Option 3" per the
 // feasibility audit: sends the whole current page as ground truth plus a
 // scoped instruction, gets the whole page back with only the requested
@@ -573,10 +652,9 @@ router.post('/:id/edit', async (req, res) => {
   // POST /publish-batch). ----
   await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Figuring out which pages to change…' });
 
-  const scopePages = Array.isArray(plan?.pages) && plan.pages.length ? plan.pages : [{ slug: '/', title: 'Home', navLabel: 'Home' }];
   let scopedSlugs;
   try {
-    scopedSlugs = await resolveEditScope({ instruction, pages: scopePages }, genConfig);
+    ({ scopedSlugs } = await resolveScopeSlugs(plan, instruction));
   } catch (err) {
     // Only a setup/argument bug (missing config, no instruction) reaches
     // here — resolveEditScope() itself never throws for a model-response

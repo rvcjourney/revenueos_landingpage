@@ -192,7 +192,20 @@ function normalizeThemeOverride(theme) {
   return theme === 'dark' || theme === 'light' ? theme : null;
 }
 
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, config: cfg, onProgress, skip, pages: pageFilter }) {
+// Same validation htmlAgent.js's own isValidHexColor() applies before ever
+// trusting an override — duplicated rather than imported (htmlAgent.js
+// doesn't export it, and this is a one-line regex, well under CLAUDE.md
+// §10's "own file only if shared across multiple files" threshold for
+// pulling it into a shared module). A malformed value (not a plain
+// #rrggbb) normalizes to null here too, so plan.brand.primaryOverride/
+// secondaryOverride are NEVER anything other than a valid hex or null by
+// the time htmlAgent.js reads them — validated at the earliest point it
+// enters this pipeline, not trusted downstream.
+function normalizeColorOverride(value) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim()) ? value.trim().toLowerCase() : null;
+}
+
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, primaryOverride, secondaryOverride, config: cfg, onProgress, skip, pages: pageFilter }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -278,7 +291,15 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
   // "not every edge case is covered on day one" honesty this codebase
   // already applies elsewhere (e.g. PSEO's resume-regenerates-from-scratch
   // note); the override is guaranteed for the run it was actually passed to.
-  plan.brand = { ...plan.brand, themeOverride: normalizeThemeOverride(themeOverride) };
+  // primaryOverride/secondaryOverride merged the same way, same limitation —
+  // htmlAgent.js's resolveLockedTokens() reads both off plan.brand exactly
+  // like themeOverride.
+  plan.brand = {
+    ...plan.brand,
+    themeOverride: normalizeThemeOverride(themeOverride),
+    primaryOverride: normalizeColorOverride(primaryOverride),
+    secondaryOverride: normalizeColorOverride(secondaryOverride),
+  };
 
   let planPages = plan.pages || [];
   if (pageFilter && pageFilter.length) {

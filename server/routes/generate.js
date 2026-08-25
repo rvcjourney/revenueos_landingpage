@@ -438,7 +438,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -448,6 +448,8 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       userData,
       logoUrl,
       themeOverride,
+      primaryOverride,
+      secondaryOverride,
       config: genConfig,
       onProgress(stage, detail) {
         console.log(`[gen:${generationId}:${stage}]`, detail && Object.keys(detail).length ? JSON.stringify(detail) : '');
@@ -546,7 +548,7 @@ ${companyData || 'None provided'}`;
 }
 
 router.post('/', uploadFields, async (req, res) => {
-  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText } = req.body;
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, primaryOverride, secondaryOverride } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {

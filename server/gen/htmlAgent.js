@@ -21,7 +21,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { loadSkillText, extractFencedBlocks } from './designAgent.js';
-import { detectThemeFromCrawl, firstSaturatedColor } from './assembleSite.js';
+import { detectThemeFromCrawl, firstSaturatedColor, isUsableAccentColor } from './assembleSite.js';
 import { slugToHtmlFileName } from './generateSite.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -83,10 +83,98 @@ async function buildSystemPrompt() {
 // way designAgent.js's PALETTE MAPPING GUIDANCE does) means this output
 // target can never resolve the same site's palette differently than the
 // Next.js target does — both read the real scraped site the same way.
-function resolveLockedTokens(plan) {
+// Strict #rrggbb only (case-insensitive) — same shape assembleSite.js's own
+// hexToRgb() already requires everywhere else in this codebase (no 3-digit
+// shorthand support anywhere else either, so not accepted here). A
+// malformed override — "red" (a named color, not hex), "# zzz" (not hex
+// digits), "#12" (wrong length) — must fall back to the scraped default,
+// never get injected into a CSS custom property as-is; validating BEFORE
+// the value ever reaches a template literal is what makes that guarantee
+// actually hold, rather than trusting the caller already checked it.
+function isValidHexColor(value) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim());
+}
+
+// Local, minimal hex->rgb — deriveShadeOf() below is the only caller, so
+// this doesn't warrant importing/duplicating assembleSite.js's own
+// (unexported) hexToRgb(); same regex shape as isValidHexColor() above.
+function parseHex(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec((hex || '').trim());
+  if (!m) return null;
+  return {
+    r: parseInt(m[1].slice(0, 2), 16),
+    g: parseInt(m[1].slice(2, 4), 16),
+    b: parseInt(m[1].slice(4, 6), 16),
+  };
+}
+
+// A darker shade of `hex` (each channel scaled down ~28%) — the
+// deterministic last-resort for accent-2 when the palette has no second
+// usable hue at all: still visibly distinct from the primary, still
+// recognizably related to it (a real "shade," not an arbitrary color),
+// works regardless of canvas mode since darkening a hue keeps it usable in
+// both light and dark contexts as a hover/secondary tone. Returns null only
+// if `hex` itself isn't a valid 6-digit hex — defensive, not reachable in
+// normal operation, since callers below only ever pass resolveLockedTokens'
+// own already-resolved `accent`, which is always a valid hex by construction
+// (override, firstSaturatedColor, or the hardcoded mode-based fallback).
+function deriveShadeOf(hex) {
+  const rgb = parseHex(hex);
+  if (!rgb) return null;
+  const shade = (c) => Math.max(0, Math.round(c * 0.72));
+  return `#${[shade(rgb.r), shade(rgb.g), shade(rgb.b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+// Prefers a second real, usable hue from the crawled palette (skipping the
+// primary itself, case-insensitively) over a derived shade — a genuinely
+// distinct color the site's own scrape already suggests beats a
+// mathematically-darkened variant of the primary, when the palette actually
+// has one to offer. Falls through to deriveShadeOf() when it doesn't
+// (a palette with only one usable hue, or none at all beyond what became
+// the primary).
+function deriveSecondaryAccent(colors, primaryAccent) {
+  const normalizedPrimary = (primaryAccent || '').toLowerCase();
+  const candidate = (colors || []).find((c) => isUsableAccentColor(c) && c.toLowerCase() !== normalizedPrimary);
+  if (candidate) return candidate.toLowerCase();
+  return deriveShadeOf(primaryAccent);
+}
+
+// Exported — same "pure, deterministic, worth unit-testing directly"
+// reasoning as resolveLockedFont() below: no network/API call, cheap to test
+// against real and synthetic plan.brand shapes.
+export function resolveLockedTokens(plan) {
   const theme = detectThemeFromCrawl(plan?.brand?.colors, plan?.brand?.bodyBackground, plan?.brand?.themeOverride);
-  const accent = firstSaturatedColor(plan?.brand?.colors) || (theme.mode === 'light' ? '#1a4d8f' : '#5b8def');
-  return { ...theme, accent };
+
+  // Guarantee shape, identical to themeOverride: validated BEFORE any
+  // fallback is even considered, so a real override always wins outright —
+  // resolved here, before any Claude call, never left as a hint the model
+  // could ignore.
+  const primaryOverride = isValidHexColor(plan?.brand?.primaryOverride) ? plan.brand.primaryOverride.trim().toLowerCase() : null;
+  const accent = primaryOverride || firstSaturatedColor(plan?.brand?.colors) || (theme.mode === 'light' ? '#1a4d8f' : '#5b8def');
+
+  const secondaryOverride = isValidHexColor(plan?.brand?.secondaryOverride) ? plan.brand.secondaryOverride.trim().toLowerCase() : null;
+  // Genuinely nullable — see deriveShadeOf()'s own comment for the one
+  // (practically unreachable) case that would leave this null; callers
+  // (buildUserMessage/buildEditUserMessage) must omit the token entirely
+  // when it is, never inject an empty --brand-accent-2 value.
+  const accent2 = secondaryOverride || deriveSecondaryAccent(plan?.brand?.colors, accent);
+
+  return { ...theme, accent, accent2 };
+}
+
+// resolveLockedTokens()'s accent2 is genuinely nullable (see its own
+// comment) — these two build the LOCKED BRAND TOKENS block's optional
+// --brand-accent-2 line/note ONLY when it resolved to something, so a null
+// value is omitted entirely rather than ever injecting an empty CSS custom
+// property. Kept as clean a CSS-declaration line as --brand-bg/fg/accent
+// (no inline commentary on that line, which would corrupt it as CSS) — the
+// usage guidance is its own separate sentence, appended after Canvas mode.
+function buildAccent2Line(tokens) {
+  return tokens.accent2 ? `  --brand-accent-2: ${tokens.accent2};\n` : '';
+}
+function buildAccent2Note(tokens) {
+  if (!tokens.accent2) return '';
+  return ` Secondary accent (--brand-accent-2): use ONLY for hover/active states, a secondary CTA tier, or small supporting accents — this is NOT a second primary, never let it compete with --brand-accent for attention, per the skill's own "accent in rare doses" restraint.`;
 }
 
 // ==== locked font (site-wide, resolved once per plan) ====
@@ -301,7 +389,7 @@ LOCKED BRAND TOKENS (resolved from the real scraped site — declare as CSS cust
   --brand-bg: ${tokens.bg};
   --brand-fg: ${tokens.fg};
   --brand-accent: ${tokens.accent};
-Canvas mode: ${tokens.mode} — design WITH this mode (light: dark text on the light bg; dark: light text on the dark bg), never against it.
+${buildAccent2Line(tokens)}Canvas mode: ${tokens.mode} — design WITH this mode (light: dark text on the light bg; dark: light text on the dark bg), never against it.${buildAccent2Note(tokens)}
 
 LOCKED FONT (resolved once for the whole site — use this EXACT font family for all typography; never substitute or invent a different one, and never load a different font from anywhere else):
   Display face (headings, hero text): ${font.displayCss}
@@ -436,7 +524,7 @@ LOCKED BRAND TOKENS (already declared in the page above — reuse the exact same
   --brand-bg: ${tokens.bg};
   --brand-fg: ${tokens.fg};
   --brand-accent: ${tokens.accent};
-Canvas mode: ${tokens.mode} — design WITH this mode, never against it.
+${buildAccent2Line(tokens)}Canvas mode: ${tokens.mode} — design WITH this mode, never against it.${buildAccent2Note(tokens)}
 
 LOCKED FONT (already embedded in the page above — reuse the exact same family everywhere, never substitute or invent a different one):
   Display face (headings, hero text): ${font.displayCss}

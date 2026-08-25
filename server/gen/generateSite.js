@@ -27,7 +27,7 @@ import { crawlSite } from './crawler.js';
 import { compileUserData } from './dataAgent.js';
 import { planSite } from './plannerAgent.js';
 import { writePageContent, validatePageContent } from './contentAgent.js';
-import { buildHtmlPage } from './htmlAgent.js';
+import { buildHtmlPage, buildSharedChrome, injectSharedChrome } from './htmlAgent.js';
 import { generateImages } from './imageAgent.js';
 import { verifyHtmlImages } from './run-html.js';
 
@@ -450,6 +450,62 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     await fs.writeFile(combinedPath, JSON.stringify(mergedContent, null, 2) + '\n');
   }
 
+  // ---- stage 4.5: shared chrome (site-wide header + footer, Strategy A2 —
+  // see htmlAgent.js's own buildSharedChrome()/injectSharedChrome() for the
+  // full "why"). Generated ONCE, BEFORE any page — including home — so
+  // every page (home included) is a symmetric consumer of the exact same
+  // fragments; nothing derives the chrome from home's own build.
+  //
+  // Reused from a prior run's shared-chrome.json when one already exists
+  // for this projectId, rather than unconditionally regenerating — this
+  // matters for the CLI's own --skip-plan/--pages partial-rebuild flows
+  // (run-generate.js), where regenerating a DIFFERENT chrome mid-way through
+  // an already-built site would silently break the very consistency
+  // guarantee this feature exists to provide, against the OTHER pages in
+  // that same run directory that this call never touches. It's a no-op
+  // distinction for the live app itself: runHtmlGenBuild() (server/routes/
+  // generate.js) only ever calls generateSite() for a genuinely NEW project
+  // id (update-mode requests never reach this pipeline at all — they go to
+  // the Replit path or the per-page edit endpoint instead), so runDir(name)
+  // never already has a shared-chrome.json there in production; this branch
+  // only ever fires for the CLI testing/resume scenarios it's meant for.
+  //
+  // One retry on a bad/malformed model response (same one-retry convention
+  // as this pipeline's other resilience paths, e.g. the content stage's own
+  // revision retry above) — still failing after that is FATAL for the whole
+  // run, not a per-page degradation: every page below is now instructed
+  // (OPERATING_MODE_BLOCK) to never build its own nav/footer at all, so a
+  // run that can't produce a real chrome would otherwise ship every page
+  // with NO header/footer whatsoever — worse than the pre-fix
+  // inconsistent-but-present nav/footer this feature replaces.
+  const sharedChromePath = path.join(runDir, 'shared-chrome.json');
+  let chrome;
+  if (existsSync(sharedChromePath)) {
+    await reportProgress(onProgress, 'chrome', { skipped: true, reused: true });
+    try {
+      const stored = JSON.parse(await fs.readFile(sharedChromePath, 'utf8'));
+      if (!stored?.navFragment || !stored?.footerFragment) throw new Error('missing navFragment/footerFragment');
+      chrome = { ok: true, navFragment: stored.navFragment, footerFragment: stored.footerFragment };
+    } catch (err) {
+      return { ok: false, stage: 'chrome', error: `Existing shared-chrome.json could not be read: ${err.message}`, runName };
+    }
+  } else {
+    await reportProgress(onProgress, 'chrome', {});
+    try {
+      chrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf });
+      if (!chrome.ok) {
+        console.error(`[gen:${runName}:chrome] first attempt failed: ${chrome.error} — retrying once`);
+        chrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf });
+      }
+    } catch (err) {
+      return { ok: false, stage: 'chrome', error: err.message, runName };
+    }
+    if (!chrome.ok) {
+      return { ok: false, stage: 'chrome', error: `Shared header/footer generation failed after a retry: ${chrome.error}`, runName };
+    }
+    await fs.writeFile(sharedChromePath, JSON.stringify({ navFragment: chrome.navFragment, footerFragment: chrome.footerFragment }, null, 2) + '\n');
+  }
+
   // ---- stage 5: html (per page) ----
   const htmlSiteDir = path.join(runDir, 'html-site');
   await fs.mkdir(htmlSiteDir, { recursive: true });
@@ -480,7 +536,8 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     }
 
     const htmlFileName = slugToHtmlFileName(page.slug);
-    await fs.writeFile(path.join(htmlSiteDir, htmlFileName), result.htmlSource + '\n');
+    const finalHtml = injectSharedChrome(result.htmlSource, chrome);
+    await fs.writeFile(path.join(htmlSiteDir, htmlFileName), finalHtml + '\n');
     pagesBuilt++;
 
     if (page.slug === '/' && !sharedHtmlContext) {

@@ -391,6 +391,7 @@ const SUB_STAGE_LABELS = {
   crawl: 'Scanning your website',
   'company-data': 'Understanding your company',
   plan: 'Planning site structure',
+  chrome: 'Designing the header and footer',
   content: 'Writing page content',
   html: 'Designing the pages',
   images: 'Generating images',

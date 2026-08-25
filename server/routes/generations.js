@@ -10,7 +10,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome } from '../gen/htmlAgent.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
@@ -75,7 +75,7 @@ async function setEditStatus(generationId, stage, status, { subStage = null, err
 // returning ok:false, the write-back failing) resolves to
 // { slug, fileName, ok: false, error }, so the loop below never needs its
 // own try/catch around a call to this.
-async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, config }) {
+async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, config, chrome }) {
   const filePath = path.join(siteDir, fileName);
 
   let existingHtml;
@@ -103,13 +103,46 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
     return { slug, fileName, ok: false, error: `Edit failed: ${result.error}` };
   }
 
+  // Unconditionally re-stamps the canonical header/footer over whatever the
+  // edit produced (chrome is null — see loadSharedChrome() below — only for
+  // an older run that predates this feature, in which case this is a
+  // no-op, same as generateSite.js never having run it either). See
+  // htmlAgent.js's own injectSharedChrome()/stripInjectedChrome() for why
+  // this is safe to call unconditionally: it strips whatever chrome is
+  // currently sitting at the injection points before re-inserting the
+  // canonical one, so this can never stack a duplicate copy on top of
+  // whatever editHtmlPage()'s own EDIT RULES preserved from the original.
+  const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
+
   try {
-    await fs.writeFile(filePath, result.htmlSource, 'utf8');
+    await fs.writeFile(filePath, finalHtml, 'utf8');
   } catch (err) {
     return { slug, fileName, ok: false, error: `Edit succeeded but writing the file back failed: ${err.message}` };
   }
 
   return { slug, fileName, ok: true };
+}
+
+// Loads the exact chrome fragments generateSite.js's own buildSharedChrome()
+// persisted for this project at generation time (server/gen/generateSite.js
+// writes runs/<projectId>/shared-chrome.json — see that file's own comment).
+// Missing/unreadable/incomplete degrades to null rather than failing the
+// edit — an older run that predates this feature (or a run whose chrome
+// generation itself failed, meaning the whole run would have aborted before
+// producing any site to edit in the first place) simply skips re-stamping,
+// same tolerance plan.json's own read already has just above this file's
+// POST /:id/edit handler.
+async function loadSharedChrome(projectId) {
+  try {
+    const raw = await fs.readFile(path.join(genConfig.runDir(projectId), 'shared-chrome.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed?.navFragment && parsed?.footerFragment) {
+      return { navFragment: parsed.navFragment, footerFragment: parsed.footerFragment };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // Shared by POST /:id/edit/scope (below) and the multi-page branch of
@@ -548,6 +581,14 @@ router.post('/:id/edit', async (req, res) => {
     console.error(`Failed to read plan.json for edit on generation ${generationId}:`, err.message);
   }
 
+  // Hoisted above the single-page/multi-page branch below for the same
+  // reason `plan` is — BOTH branches must re-stamp the canonical chrome
+  // after their own editHtmlPage() call(s), and both must use the exact
+  // same loaded fragments to do it (never two separate reads that could
+  // theoretically race a shared-chrome.json write elsewhere, however
+  // unlikely — one read, reused).
+  const chrome = await loadSharedChrome(gen.project_id);
+
   // Open-ended scope (Stage 1, backend only — see resolveEditScope() in
   // server/gen/htmlAgent.js): a non-empty `page` is the escape hatch, still
   // honored exactly as before even though the UI will stop sending one —
@@ -619,8 +660,13 @@ router.post('/:id/edit', async (req, res) => {
     return res.status(502).json({ error: `Edit failed: ${result.error}` });
   }
 
+  // Same unconditional re-stamp as editOnePage()'s own — see that
+  // function's comment for why this is always safe to call, never a
+  // duplicate-chrome risk.
+  const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
+
   try {
-    await fs.writeFile(filePath, result.htmlSource, 'utf8');
+    await fs.writeFile(filePath, finalHtml, 'utf8');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });
@@ -669,7 +715,7 @@ router.post('/:id/edit', async (req, res) => {
   for (const slug of scopedSlugs) {
     const fileName = pageInputToFileName(slug);
     results.push(
-      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig })
+      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, chrome })
     );
   }
 

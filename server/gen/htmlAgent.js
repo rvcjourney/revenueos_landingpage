@@ -57,6 +57,8 @@ Use the provided CONTACT details for the footer/contact section exactly as given
 
 HEADER LOGO — MANDATORY ON EVERY PAGE: the header must always display a real brand mark, never a placeholder or an invented image — either the exact external LOGO URL provided below (rendered directly as an \`<img src="...">\`), or, when none is provided, a text wordmark of the site/company name. See LOGO below for the exact URL and rendering rules when one is given. Never fabricate a logo image, never generate one via the image manifest, never omit the brand mark entirely.
 
+SHARED HEADER & FOOTER — DO NOT BUILD THEM YOURSELF: this site's header (\`<nav>\`) and footer (\`<footer>\`) are generated once, site-wide, and injected automatically into every page immediately after you build it — never include a \`<nav>\` or \`<footer>\` element anywhere in your own output, and never build your own header logo (the HEADER LOGO instruction above governs the SHARED header, not this page — ignore it here). Your page is just its own \`<main>\` content (plus anything else this specific page needs, e.g. its own contact-form section) — write it assuming a shared, fixed/sticky header sits immediately above it and a shared footer sits immediately below it: give your first section enough top spacing to clear a typical fixed header rather than jamming content against the viewport edge, and do not add closing chrome of your own (no repeated nav links, no copyright line, no "back to top" bar) — that is entirely the shared footer's job.
+
 Every site includes a working contact form (fields: Name, Email, Phone, Company, Message) at the end of the home page and on the Contact page — the same form design in both places. Build it as a real HTML \`<form>\` styled with the brand tokens, paired with a clear submit button using the site's primary CTA styling. On submit, prevent the default form submission and use vanilla JS \`fetch\` to POST JSON to \`https://studio.b2botix.ai/api/leads\` with body \`{ projectId, name, email, phone, company, message }\`. The \`projectId\` value is provided to you as PROJECT_ID below — declare it as a literal JS constant in the page's \`<script>\` block (e.g. \`const PROJECT_ID = "...";\`) and use that constant as \`projectId\` in the POST body; it is REQUIRED — the endpoint 400s without it — so it must never be omitted, invented, or a different value. Show a simple inline success message on a 2xx response, and a simple inline error message otherwise (use the response body's \`error\` string when present, a generic fallback otherwise) — this is the real endpoint's actual response contract, do not invent a different one. Place the resolved CONTACT details (email/phone/address/social) near the form, not folded invisibly into it. Note: submissions only succeed when the page is actually served from its real deployed \`*.b2botix.ai\` (or connected custom) domain — the live endpoint's CORS policy only allows those origins. Build the form correctly for that deployed context; do not add any workaround for a local/file:// preview being unable to submit — that limitation is expected, not a bug to route around.
 
 HERO QUALITY FLOOR — guarantees required, composition still yours: whatever layout, alignment, and height you choose for the hero (centered, split, left-aligned, full-bleed, asymmetric — the skill's own Design direction decides), it must clear five bars: (1) the headline contains at least one short phrase set in --brand-accent (a color-fill, underline, or highlight treatment — your choice of word(s) and technique, never the whole headline in accent, per the skill's own "rare doses" rule); (2) any lede/subhead paragraph is capped to a readable measure (roughly 60-70ch, or an equivalent max-width in the unit you're already using) rather than stretching edge-to-edge; (3) the hero has deliberate vertical breathing room above and below its content, not copy jammed against the viewport edge or the section beneath it; (4) if hero text sits over the generated hero image, apply a deliberate contrast treatment behind it — a gradient, scrim, or translucent panel in the brand's own tone, tuned so the text passes the quality floor's real-contrast rule (4.5:1 body, 3:1 large text) against the image's actual content, not assumed; (5) the primary CTA in the hero is visually prominent — sized and styled so it reads as the obvious next action, using the accent per the skill's own restraint rule, not a same-weight link buried among other text. These are floors, not a template: two sites following all five can still look completely different from each other.`;
@@ -401,6 +403,7 @@ LOCKED FONT (resolved once for the whole site — use this EXACT font family for
   Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
 Paste this EXACT snippet into \`<head>\`, verbatim, before any other stylesheet — do not alter the URL, the weights, or the preconnect tags:
 ${font.snippet}
+Also declare \`--font-display: ${font.displayCss};\` and \`--font-body: ${font.bodyCss};\` as CSS custom properties alongside the brand tokens on \`:root\` — the site's shared header/footer (injected automatically into this page, see SHARED HEADER & FOOTER above) reference these two variables for their own typography, so they must exist here.
 
 ${buildLogoBlock(logoUrl, plan)}
 
@@ -486,6 +489,214 @@ export async function buildHtmlPage({ page, pageContent, plan, sharedContext, pr
   };
 }
 
+// ==== shared chrome (site-wide header + footer, injected deterministically
+// — Strategy A2 from the header/footer-consistency investigation) ====
+//
+// buildNavSpec()/resolveLockedTokens()/resolveLockedFont()/buildLogoBlock()
+// already guarantee every PAGE receives the identical nav links/palette/
+// font/logo as literal inputs — but each page is still an INDEPENDENT
+// Claude call free to reinvent the surrounding header/footer markup, CSS,
+// and JS from scratch, so two pages of the same real site were confirmed
+// (real evidence: server/gen/runs/test1/html-site/index.html vs
+// services.html) to diverge in wrapper structure, mobile-menu mechanism,
+// footer column layout, even factual details (a different copyright year,
+// an invented nav item that isn't a real page). However precisely worded,
+// no prompt can make two SEPARATE sampled Claude responses byte-identical —
+// that's exactly the class of bug the font lock (resolveLockedFont() above)
+// already fixed for a single token; this is the same fix for a much larger
+// chunk of markup. The only real guarantee is generating the header/footer
+// ONCE and injecting it verbatim everywhere, in code, never re-asking the
+// model to reproduce it — see injectSharedChrome() below.
+
+const SHARED_CHROME_OUTPUT_SHAPE = `OUTPUT SHAPE — exactly two fenced \`\`\`html blocks, nothing else:
+
+First, a \`\`\`html block containing ONLY the site's header — a single self-contained \`<nav id="nav">...</nav>\` element, including its OWN \`<style>\` and (if needed) \`<script>\` tags placed immediately alongside it (inside or directly after the \`<nav>\` element itself) — do NOT wrap it in \`<html>\`/\`<head>\`/\`<body>\`, do NOT reference any selector outside \`#nav\`'s own scope, and do NOT assume any particular page content surrounds it — it will be injected into many different pages, each with completely different content below it.
+
+Then, a \`\`\`html block containing ONLY the site's footer — a single self-contained \`<footer id="footer">...</footer>\` element, same rules: its own \`<style>\` (and \`<script>\` if needed) placed immediately alongside it, no outer \`<html>\`/\`<head>\`/\`<body>\` wrapper, no selector outside \`#footer\`'s own scope.
+
+This header and footer will be injected VERBATIM, byte-for-byte identical, into every single page of the site — they must work correctly regardless of which page they end up on.`;
+
+function buildSharedChromeUserMessage({ plan, logoUrl }) {
+  const tokens = resolveLockedTokens(plan);
+  const font = resolveLockedFont(plan);
+
+  return `You are building the SHARED HEADER AND FOOTER for a multi-page site — NOT a full page. This header (\`<nav id="nav">\`) and footer (\`<footer id="footer">\`) will be generated ONCE and then injected, byte-for-byte identical, into every page of the site (right after \`<body>\` and right before \`</body>\` respectively) — so they must be entirely self-contained and must not assume anything about what page content surrounds them.
+
+${buildNavSpec(plan, null)}
+
+LOCKED BRAND TOKENS — REFERENCE THEM VIA CSS VARIABLES, NEVER INLINE A LITERAL HEX: every page this chrome gets injected into already declares these as CSS custom properties on \`:root\` (per the LOCKED BRAND TOKENS instruction elsewhere in this system) — your own \`<style>\` block must use \`var(--brand-bg, ...)\`, \`var(--brand-fg, ...)\`, \`var(--brand-accent, ...)\`, and \`var(--brand-accent-2, ...)\` for every color, never a hardcoded hex value written directly into your CSS anywhere. This is what keeps the header/footer on the exact same live tokens as the page body, so a later color edit can never drift them apart. Pass the resolved value below as each \`var()\`'s fallback (its second argument) — purely defensive, in case this fragment is ever rendered standalone outside a page that declares the variable — never used as a literal in place of the variable itself:
+  --brand-bg: ${tokens.bg}
+  --brand-fg: ${tokens.fg}
+  --brand-accent: ${tokens.accent}
+${buildAccent2Line(tokens)}Canvas mode: ${tokens.mode} — design WITH this mode, never against it.${buildAccent2Note(tokens)}
+
+LOCKED FONT — REFERENCE VIA CSS VARIABLES, NEVER INLINE A LITERAL FONT-FAMILY VALUE: every page also declares \`--font-display\`/\`--font-body\` as CSS custom properties on \`:root\`, alongside the brand tokens above (see the LOCKED FONT instruction elsewhere in this system — it declares these two variables specifically so this chrome fragment, and any other shared element, can reference them). Use \`var(--font-display, ${font.displayCss})\` for headings/hero text and \`var(--font-body, ${font.bodyCss})\` for everything else — never the literal family name inlined directly, for the same drift-proofing reason as the colors above:
+  Display face (headings, hero text): var(--font-display, ${font.displayCss})
+  Body face (paragraphs, labels, buttons, everything else): var(--font-body, ${font.bodyCss})
+
+${buildLogoBlock(logoUrl, plan)}
+
+CONTACT (use for the footer only — never invent different contact details):
+${JSON.stringify(plan?.contact || {}, null, 2)}
+
+FOOTER LINKS — REAL PAGES ONLY, NEVER AN INVENTED ONE: every link in the footer (legal, social, or otherwise) must point ONLY at a real page from the SITE NAVIGATION list above (or \`/\`), or at a genuine external URL (e.g. a real social profile link from CONTACT above) — never invent an additional internal page that isn't in that list, such as \`/privacy\` or \`/terms\`, just because it's a common footer convention. If you want a legal-disclosure line (a privacy/terms mention, or the fictional-brand disclosure) and there is no real page for it to link to, write it as plain text — never as a link to a page that doesn't exist.
+
+FOOTER MUST CARRY \`id="footer"\` — the exact same requirement the header already has for \`id="nav"\` — so it can be reliably identified and injected. This is a requirement specific to this shared-chrome build; per-page builds never build their own footer at all, so they are never asked for this.
+
+Since this header appears on EVERY page (not just one), do not statically mark any single nav item as "the current page" in the markup — either leave every item in its neutral state, or (optional, your choice) add a small vanilla-JS snippet to the header's own \`<script>\` that compares \`window.location.pathname\` against each link's \`href\` at runtime and applies an active/current style. Never hardcode one specific page as current.
+
+${SHARED_CHROME_OUTPUT_SHAPE}
+
+Build the shared header and footer now. Output EXACTLY two fenced \`\`\`html blocks and nothing else: first the header, then the footer.`;
+}
+
+// { plan, projectId, logoUrl, config }. Same client/model/resilience shape
+// as buildHtmlPage() above: one streaming call (never anthropic.messages.
+// create()), config.models.design, never throws for a bad/malformed model
+// response — degrades to { ok: false, error, rawText, stopReason } instead,
+// so generateSite.js can retry/abort the run itself rather than this
+// function deciding that. A setup problem (missing config) still throws
+// immediately — a caller bug, not a model-response issue, same distinction
+// buildHtmlPage()/editHtmlPage() already draw.
+//
+// Reuses buildSystemPrompt() UNCHANGED (full skill text + OPERATING_MODE_
+// BLOCK) rather than a separate, lighter prompt — this grounds the chrome in
+// the exact same design authority/brand voice as every page it wraps, and
+// keeps this call a genuine mirror of buildHtmlPage()'s own shape rather
+// than a second prompt-construction path to maintain. The tradeoff (the
+// same large system prompt paid for once more per site) is the real cost
+// this feature has, already called out in the investigation as roughly one
+// extra page's worth of generation cost, once per site — not per page, not
+// per edit.
+//
+// projectId is accepted (mirrors buildHtmlPage()'s signature) but not
+// currently used in the prompt — there is no contact form in the shared
+// chrome (the contact form is a page-level section, confirmed as a sibling
+// of <footer>, never nested inside it — see the investigation's own grep
+// evidence), so PROJECT_ID has nothing to do here. Kept in the signature for
+// shape-parity and in case a future chrome element needs it.
+//
+// Validates the two returned fragments actually carry id="nav"/id="footer"
+// before reporting ok:true — cheap, and the one thing that must never
+// silently slip through, since injectSharedChrome() below (and every page's
+// own CSS-scoping rules) depend on those exact ids existing.
+export async function buildSharedChrome({ plan, projectId, logoUrl, config }) {
+  if (!config?.models?.design) {
+    throw new Error('buildSharedChrome: config.models.design is not set');
+  }
+
+  const system = await buildSystemPrompt();
+
+  const stream = anthropic.messages.stream({
+    model: config.models.design,
+    max_tokens: 16000,
+    system,
+    messages: [{ role: 'user', content: buildSharedChromeUserMessage({ plan, logoUrl }) }],
+  });
+
+  let fullText = '';
+  stream.on('text', (chunk) => {
+    fullText += chunk;
+  });
+  const final = await stream.finalMessage();
+  const stopReason = final.stop_reason;
+
+  const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
+  const navBlock = blocks[0];
+  const footerBlock = blocks[1];
+
+  if (!navBlock || navBlock.lang !== 'html' || !footerBlock || footerBlock.lang !== 'html') {
+    const truncated = stopReason === 'max_tokens';
+    const error = truncated
+      ? `shared chrome response was truncated at the max_tokens limit (16000) before both fenced blocks completed${trailingUnclosed ? ` — trailing unclosed \`\`\`${trailingUnclosed.lang || ''}\` block present` : ''}`
+      : `expected exactly two fenced \`\`\`html blocks (header then footer), found ${blocks.length}`;
+    return { ok: false, error, rawText: fullText, stopReason };
+  }
+
+  const navFragment = navBlock.content.trim();
+  const footerFragment = footerBlock.content.trim();
+
+  if (!/<nav[^>]*\bid=["']nav["']/i.test(navFragment)) {
+    return { ok: false, error: 'shared header fragment is missing id="nav"', rawText: fullText, stopReason };
+  }
+  if (!/<footer[^>]*\bid=["']footer["']/i.test(footerFragment)) {
+    return { ok: false, error: 'shared footer fragment is missing id="footer"', rawText: fullText, stopReason };
+  }
+
+  return { ok: true, navFragment, footerFragment, rawText: fullText, stopReason };
+}
+
+// Strips whatever nav/footer chrome is CURRENTLY sitting at the two fixed
+// injection points (immediately after <body>, immediately before </body>)
+// before re-injecting the canonical fragments. Without this, calling
+// injectSharedChrome() a second time on an already-injected page (e.g.
+// after an edit) would stack a SECOND copy on top of whatever the edit
+// preserved — editHtmlPage()'s own EDIT RULES instruct the model to keep
+// everything else byte-for-byte identical, which means the previously
+// injected chrome is normally still sitting right there in the "current
+// page" ground truth it was given. Position-based, not content-pattern-
+// based: because the chrome ALWAYS lives at these exact two positions (a
+// guarantee injectSharedChrome() itself enforces, every single time it
+// runs), matching "whatever sits between <body> and the first </nav>" /
+// "between the last <footer id="footer"...> and </body>" reliably targets
+// exactly the chrome slot regardless of its current content — no need to
+// parse or understand that content at all. This also makes injectSharedChrome()
+// fully idempotent: calling it twice in a row on the same input yields the
+// same output both times, which is what makes "unconditionally re-stamp
+// after every edit, no special-casing" actually safe.
+//
+// One known, accepted edge case: if the header fragment's OWN markup ever
+// nested a second <nav> inside itself (unusual — a header landmark nesting
+// another <nav> landmark is atypical HTML the skill's own guidance doesn't
+// encourage), the non-greedy match below would stop at that INNER </nav>
+// rather than the outer one, leaving a small stray fragment behind rather
+// than a clean strip. Not a crash or data-loss risk either way — worth
+// flagging, not worth a full HTML parser for.
+function stripInjectedChrome(pageHtml) {
+  let result = pageHtml.replace(/(<body[^>]*>)\s*<nav[^>]*\bid=["']nav["'][^>]*>[\s\S]*?<\/nav>\s*/i, '$1');
+  result = result.replace(/\s*<footer[^>]*\bid=["']footer["'][^>]*>[\s\S]*?<\/footer>\s*(<\/body>)/i, '$1');
+  return result;
+}
+
+// Pure, deterministic — the actual reliability guarantee this whole feature
+// exists to provide. Strips any chrome already sitting at the injection
+// points (stripInjectedChrome() above — a no-op on a page that has none
+// yet), then inserts `chrome.navFragment` immediately after the <body...>
+// opening tag and `chrome.footerFragment` immediately before the closing
+// </body> tag — both GUARANTEED to exist exactly once in any document
+// buildHtmlPage()'s own OUTPUT_SHAPE_REMINDER already requires ("a
+// complete, valid, self-contained HTML document — <!DOCTYPE html> through
+// </html>"), which is why anchoring here is reliable where trying to
+// locate/replace an unpredictable model-generated <nav>/<footer> element
+// would not be.
+//
+// A missing/incomplete `chrome` (null, or missing either fragment — e.g.
+// no shared-chrome.json exists yet for an older run) is a deliberate no-op:
+// returns `pageHtml` completely unchanged, never throws. A `<body>`/
+// `</body>` anchor that's somehow missing from `pageHtml` itself (should
+// never happen given the output-shape contract above, but defended anyway)
+// degrades to prepending/appending the fragment rather than silently
+// dropping it — "still gets the chrome, in a slightly wrong document
+// position" is a far better failure than "silently missing the chrome
+// entirely" for something this deterministic.
+export function injectSharedChrome(pageHtml, chrome) {
+  if (!chrome || !chrome.navFragment || !chrome.footerFragment) return pageHtml;
+
+  let result = stripInjectedChrome(pageHtml);
+
+  const hasBodyOpen = /<body([^>]*)>/i.test(result);
+  result = hasBodyOpen
+    ? result.replace(/<body([^>]*)>/i, (m) => `${m}\n${chrome.navFragment}\n`)
+    : `${chrome.navFragment}\n${result}`;
+
+  const hasBodyClose = /<\/body>/i.test(result);
+  result = hasBodyClose
+    ? result.replace(/<\/body>/i, `${chrome.footerFragment}\n</body>`)
+    : `${result}\n${chrome.footerFragment}`;
+
+  return result;
+}
+
 // ==== edit mode (prompt-based section editing, "Option 3": whole page as
 // ground truth) ====
 //
@@ -534,6 +745,7 @@ ${buildAccent2Line(tokens)}Canvas mode: ${tokens.mode} — design WITH this mode
 LOCKED FONT (already embedded in the page above — reuse the exact same family everywhere, never substitute or invent a different one):
   Display face (headings, hero text): ${font.displayCss}
   Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
+The \`--font-display\`/\`--font-body\` custom properties (declared on \`:root\` alongside the brand tokens) must remain exactly as they already are — the shared header/footer reference them; never remove, rename, or change their values.
 
 ${buildLogoBlock(logoUrl, plan)}
 

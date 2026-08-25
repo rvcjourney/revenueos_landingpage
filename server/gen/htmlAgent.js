@@ -207,29 +207,51 @@ function wrapFontFamily(name) {
 }
 
 // plan.brand.fonts.detected (crawler.js's own extraction — see its own
-// comments) is a real, already-populated array by the time this runs; it's
-// just never been READ here before this fix. detected[0] is used for BOTH
-// display and body when present — a single real, site-matched family is a
-// legitimate "one font set," and the crawl gives no role-tagged signal
-// (display vs body) to justify picking detected[0]/detected[1] as a pair
-// instead. The richer two-face DEFAULT_FONT_PAIR is reserved for the true
-// no-signal fallback, where there's no real family to anchor to at all.
-// plan?.brand?.fontOverride short-circuits `detected` exactly how
-// plan.brand.themeOverride/primaryOverride already short-circuit their own
-// resolution above — same guarantee shape, resolved before any Claude call.
-// Validated to a non-empty trimmed string here (font NAMES have no fixed
-// format to check the way a hex color does — generateSite.js's own
+// comments) is a real, already-populated array by the time this runs.
+// ONLY detected[0] is ever read, for BOTH roles independently — a
+// deliberate choice, not an oversight: crawler.js's own fonts array is
+// built in plain document-encounter order (whichever <style>/<link>/
+// stylesheet font-family declaration was found first across the crawled
+// pages), with no role tag distinguishing "used on headings" from "used on
+// body text" — confirmed by plannerAgent.js's own resolveBrand(), which
+// wraps it as `{ detected: [...] }` specifically because, in its own words,
+// role names aren't assigned at that stage since "this stage has no real
+// basis to assign" them. detected[1], if it exists, could be a second real
+// typeface or could just as easily be scrape noise (a widget's own font, a
+// rarely-used utility class) — there is no confirmed signal either way, so
+// it is never used here. (The sibling Next.js-scaffold pipeline,
+// assembleSite.js, DOES fall back to detected[1] for body — a real,
+// already-shipped precedent for that heuristic elsewhere in this codebase —
+// but this function keeps its own "guarantee, not guess" philosophy: every
+// other value it resolves is either an explicit override or a single
+// confirmed-real signal, never a second, unconfirmed array slot. A user who
+// genuinely wants two different fonts has the correct, explicit tool for
+// that below — headingFontOverride/bodyFontOverride — rather than the
+// system silently inferring it from scrape order.)
+//
+// headingFontOverride/bodyFontOverride short-circuit `detected`
+// INDEPENDENTLY of each other, exactly how plan.brand.themeOverride/
+// primaryOverride already short-circuit their own resolution above — same
+// guarantee shape, resolved before any Claude call. Setting only one still
+// leaves the other correctly falling through to the SAME scraped detected[0]
+// (or DEFAULT_FONT_PAIR) as before this split — never an unset/blank second
+// role. Both validated to a non-empty trimmed string here (font NAMES have
+// no fixed format to check the way a hex color does — generateSite.js's own
 // normalizeFontOverride() already rejects a non-string/empty value before
-// this ever runs, so this is a second, defensive check, not the only one).
+// either ever reaches here, so this is a second, defensive check, not the
+// only one).
 // Exported — same "worth unit-testing directly, pure data in/out" reasoning
 // as crawler.js's extractBodyBackgroundColor: this resolves deterministically
 // from plan.brand alone, no network/API call, so it's cheap to test against
 // real and synthetic plan.brand shapes without spending a real generation.
 export function resolveLockedFont(plan) {
-  const override = typeof plan?.brand?.fontOverride === 'string' && plan.brand.fontOverride.trim() ? plan.brand.fontOverride.trim() : null;
+  const headingOverride =
+    typeof plan?.brand?.headingFontOverride === 'string' && plan.brand.headingFontOverride.trim() ? plan.brand.headingFontOverride.trim() : null;
+  const bodyOverride =
+    typeof plan?.brand?.bodyFontOverride === 'string' && plan.brand.bodyFontOverride.trim() ? plan.brand.bodyFontOverride.trim() : null;
   const detected = plan?.brand?.fonts?.detected?.[0];
-  const display = override || detected || DEFAULT_FONT_PAIR.display;
-  const body = override || detected || DEFAULT_FONT_PAIR.body;
+  const display = headingOverride || detected || DEFAULT_FONT_PAIR.display;
+  const body = bodyOverride || detected || DEFAULT_FONT_PAIR.body;
 
   const families = [...new Set([display, body])]; // display===body when detected[0] was used — one Google Fonts family, not a duplicate request
   const url = buildGoogleFontsUrl(families);
@@ -398,7 +420,7 @@ LOCKED BRAND TOKENS (resolved from the real scraped site — declare as CSS cust
   --brand-accent: ${tokens.accent};
 ${buildAccent2Line(tokens)}Canvas mode: ${tokens.mode} — design WITH this mode (light: dark text on the light bg; dark: light text on the dark bg), never against it.${buildAccent2Note(tokens)}
 
-LOCKED FONT (resolved once for the whole site — use this EXACT font family for all typography; never substitute or invent a different one, and never load a different font from anywhere else):
+LOCKED FONT (resolved once for the whole site — use these locked font faces for all typography; never substitute or invent a different one, and never load a different font from anywhere else):
   Display face (headings, hero text): ${font.displayCss}
   Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
 Paste this EXACT snippet into \`<head>\`, verbatim, before any other stylesheet — do not alter the URL, the weights, or the preconnect tags:

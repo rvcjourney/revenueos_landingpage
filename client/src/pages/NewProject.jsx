@@ -161,11 +161,14 @@ export default function NewProject() {
   const [files, setFiles] = useState([]);
   const [logoFile, setLogoFile] = useState(null);
   const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
-  // All four optional, all '' by default — identical to today's behavior
+  // All five optional, all '' by default — identical to today's behavior
   // when left blank (see generate()'s own comment on how the backend treats
-  // an empty override).
+  // an empty override). headingFontOverride/bodyFontOverride replace the
+  // old single fontOverride field — each independently controls its own
+  // role site-wide (see htmlAgent.js's resolveLockedFont()).
   const [themeChoice, setThemeChoice] = useState('');
-  const [fontOverride, setFontOverride] = useState('');
+  const [headingFontOverride, setHeadingFontOverride] = useState('');
+  const [bodyFontOverride, setBodyFontOverride] = useState('');
   const [primaryOverride, setPrimaryOverride] = useState('');
   const [secondaryOverride, setSecondaryOverride] = useState('');
   const [loading, setLoading] = useState(false);
@@ -237,7 +240,7 @@ export default function NewProject() {
       const data = await generate({
         mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, files, logo: logoFile,
         intent: intentPreset, intentFreeText,
-        theme: themeChoice, fontOverride, primaryOverride, secondaryOverride,
+        theme: themeChoice, headingFontOverride, bodyFontOverride, primaryOverride, secondaryOverride,
       });
       if (data.project?.id) {
         navigate(`/projects/${data.project.id}`);
@@ -565,14 +568,24 @@ export default function NewProject() {
                     />
                   </div>
 
-                  <Field
-                    label="Font"
-                    value={fontOverride}
-                    onChange={(e) => setFontOverride(e.target.value)}
-                    placeholder="e.g. Poppins"
-                    helperText="Leave blank to use the scraped site's own font."
-                    className={FIELD_CLASS}
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Field
+                      label="Heading font"
+                      value={headingFontOverride}
+                      onChange={(e) => setHeadingFontOverride(e.target.value)}
+                      placeholder="e.g. Poppins"
+                      helperText="Leave blank to use the scraped site's own font."
+                      className={FIELD_CLASS}
+                    />
+                    <Field
+                      label="Body font"
+                      value={bodyFontOverride}
+                      onChange={(e) => setBodyFontOverride(e.target.value)}
+                      placeholder="e.g. Inter"
+                      helperText="Leave blank to use the scraped site's own font."
+                      className={FIELD_CLASS}
+                    />
+                  </div>
                 </div>
               </Card>
             </div>

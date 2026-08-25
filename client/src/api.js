@@ -29,15 +29,18 @@ export async function fetchMe() {
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
 // leadEmail? (new-project mode only, required — where the generated site's
 // contact-form/CTA leads get emailed, saved to lpb_projects.lead_email),
-// websiteUrl?, projectId?, files?, logo?, theme?, fontOverride?,
-// primaryOverride?, secondaryOverride? }. No media links — images are fully
-// automated via Gemini now. theme/fontOverride/primaryOverride/
-// secondaryOverride (new-project mode only, all optional) are explicit
-// overrides for the HTML-gen pipeline's scraped-site defaults (see
-// NewProject.jsx's Brand section) — server/gen/generateSite.js's own
-// normalize*Override() functions treat an empty string identically to the
-// field being absent entirely, so leaving any of them blank is byte-for-byte
-// the same request the backend already handled before these fields existed.
+// websiteUrl?, projectId?, files?, logo?, theme?, headingFontOverride?,
+// bodyFontOverride?, primaryOverride?, secondaryOverride? }. No media links
+// — images are fully automated via Gemini now. theme/headingFontOverride/
+// bodyFontOverride/primaryOverride/secondaryOverride (new-project mode only,
+// all optional) are explicit overrides for the HTML-gen pipeline's
+// scraped-site defaults (see NewProject.jsx's Brand section) —
+// server/gen/generateSite.js's own normalize*Override() functions treat an
+// empty string identically to the field being absent entirely, so leaving
+// any of them blank is byte-for-byte the same request the backend already
+// handled before these fields existed. headingFontOverride/bodyFontOverride
+// replace the old single fontOverride field — each independently controls
+// its own role site-wide (see htmlAgent.js's resolveLockedFont()).
 // `files` (optional, new-project mode only) is an array of File objects
 // (PDF/DOCX/TXT) whose extracted text gets folded into COMPANY_DATA
 // server-side (see generate.js). `logo` (optional, new-project mode only)
@@ -57,7 +60,8 @@ export async function generate({
   intent,
   intentFreeText,
   theme,
-  fontOverride,
+  headingFontOverride,
+  bodyFontOverride,
   primaryOverride,
   secondaryOverride,
 }) {
@@ -74,7 +78,8 @@ export async function generate({
     formData.append('intent', intent || 'other');
     formData.append('intentFreeText', intentFreeText || '');
     formData.append('theme', theme || '');
-    formData.append('fontOverride', fontOverride || '');
+    formData.append('headingFontOverride', headingFontOverride || '');
+    formData.append('bodyFontOverride', bodyFontOverride || '');
     formData.append('primaryOverride', primaryOverride || '');
     formData.append('secondaryOverride', secondaryOverride || '');
     (files || []).forEach((file) => formData.append('files', file));

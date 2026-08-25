@@ -209,8 +209,10 @@ function normalizeColorOverride(value) {
 // does — just a non-empty trimmed string, else null. Same validate-at-entry
 // principle as normalizeColorOverride() above: htmlAgent.js's
 // resolveLockedFont() re-checks this too (defensively, not the only guard),
-// but plan.brand.fontOverride is never anything other than a real string or
-// null by the time it leaves this function.
+// but plan.brand.headingFontOverride/bodyFontOverride are never anything
+// other than a real string or null by the time they leave this function.
+// Called twice below (once per role) — the validation is identical for
+// both, so this one function covers both rather than two near-duplicates.
 function normalizeFontOverride(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
@@ -232,7 +234,7 @@ export function resolveContactEmail(planContact, leadEmail) {
   };
 }
 
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter }) {
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -318,15 +320,20 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
   // "not every edge case is covered on day one" honesty this codebase
   // already applies elsewhere (e.g. PSEO's resume-regenerates-from-scratch
   // note); the override is guaranteed for the run it was actually passed to.
-  // primaryOverride/secondaryOverride/fontOverride merged the same way, same
-  // limitation — htmlAgent.js's resolveLockedTokens()/resolveLockedFont()
-  // read all four off plan.brand exactly like themeOverride.
+  // primaryOverride/secondaryOverride/headingFontOverride/bodyFontOverride
+  // merged the same way, same limitation — htmlAgent.js's
+  // resolveLockedTokens()/resolveLockedFont() read all five off plan.brand
+  // exactly like themeOverride. headingFontOverride/bodyFontOverride replace
+  // the old single fontOverride field — resolveLockedFont() now resolves
+  // each role independently (see its own comment for why detected[1] is
+  // deliberately never used as a second scraped signal).
   plan.brand = {
     ...plan.brand,
     themeOverride: normalizeThemeOverride(themeOverride),
     primaryOverride: normalizeColorOverride(primaryOverride),
     secondaryOverride: normalizeColorOverride(secondaryOverride),
-    fontOverride: normalizeFontOverride(fontOverride),
+    headingFontOverride: normalizeFontOverride(headingFontOverride),
+    bodyFontOverride: normalizeFontOverride(bodyFontOverride),
   };
 
   // The user's required New Project "email to receive leads" (routes/

@@ -439,7 +439,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride, fontOverride, leadEmail }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -451,7 +451,8 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       themeOverride,
       primaryOverride,
       secondaryOverride,
-      fontOverride,
+      headingFontOverride,
+      bodyFontOverride,
       leadEmail,
       config: genConfig,
       onProgress(stage, detail) {
@@ -551,7 +552,7 @@ ${companyData || 'None provided'}`;
 }
 
 router.post('/', uploadFields, async (req, res) => {
-  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, primaryOverride, secondaryOverride, fontOverride } = req.body;
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {
@@ -768,11 +769,12 @@ router.post('/', uploadFields, async (req, res) => {
       intentFreeText,
       logoUrl,
       // Explicit user overrides from the New Project form (theme/primary/
-      // secondary/font — see NewProject.jsx's Brand section) — reconnects
-      // req.body's own fields into this pipeline's resolution
-      // (generateSite.js's normalizeThemeOverride()/normalizeColorOverride()/
-      // normalizeFontOverride(), assembleSite.js's detectThemeFromCrawl(),
-      // htmlAgent.js's resolveLockedTokens()/resolveLockedFont()), all of
+      // secondary/heading-font/body-font — see NewProject.jsx's Brand
+      // section) — reconnects req.body's own fields into this pipeline's
+      // resolution (generateSite.js's normalizeThemeOverride()/
+      // normalizeColorOverride()/normalizeFontOverride(), assembleSite.js's
+      // detectThemeFromCrawl(), htmlAgent.js's resolveLockedTokens()/
+      // resolveLockedFont()), all of
       // which previously ignored these fields entirely and relied on
       // auto-detection alone. Each normalizes empty/malformed/unset to null
       // downstream, so leaving any of them blank is identical to today's
@@ -784,7 +786,8 @@ router.post('/', uploadFields, async (req, res) => {
       themeOverride: theme,
       primaryOverride,
       secondaryOverride,
-      fontOverride,
+      headingFontOverride,
+      bodyFontOverride,
       // The user's required lead email — already validated above (must be
       // a real email, line ~561) and already persisted to
       // lpb_projects.lead_email, but previously never reached this

@@ -51,7 +51,7 @@ Build a complete, premium, self-contained static page as SKILL.md specifies: sem
 
 SCOPE ALL STRUCTURAL/POSITIONING CSS TO IDS OR CLASSES — NEVER a bare element selector like \`nav {\`, \`header {\`, \`section {\`, \`footer {\` for a layout/position/fixed rule, because multiple such elements exist on a real page and a bare selector collides across every one of them (confirmed as a real bug: a bare \`nav { position: fixed; ... }\` rule also pinned an unrelated footer \`<nav class="footer-legal">\` to the top of the page, stacking an empty bar over the real header). The site's header \`<nav>\` MUST carry \`id="nav"\`, and every rule that positions or styles it as the header (\`position: fixed\`/\`sticky\`, its \`.scrolled\` state, any descendant rule, etc.) must be scoped to \`#nav\` — e.g. \`#nav\`, \`#nav.scrolled\` — never a bare \`nav\` selector. Any other \`<nav>\` on the page (a footer's legal-links nav, etc.) must never be affected by the header's own rules — it stays in normal document flow unless its own class explicitly says otherwise. The same scoping discipline applies to every other repeated element type on the page, not just nav.
 
-LOCKED — THE PALETTE, NOT THE DESIGN: use ONLY the brand palette resolved from plan.brand (accent / bg / fg), provided below as literal CSS custom-property values — declare them (e.g. on \`:root\`) and use them for every color anywhere on the page; never a different or invented hex value. The canvas mode (light vs dark) is already resolved from the real scraped site, provided below — design WITH that mode, never against it. In every OTHER respect — layout, composition, typography, motion, section count and order — the skill decides.
+LOCKED — THE PALETTE AND THE FONT FAMILY, NOT THE DESIGN: use ONLY the brand palette resolved from plan.brand (accent / bg / fg), provided below as literal CSS custom-property values — declare them (e.g. on \`:root\`) and use them for every color anywhere on the page; never a different or invented hex value. The canvas mode (light vs dark) is already resolved from the real scraped site, provided below — design WITH that mode, never against it. The font family is likewise already resolved (display + body, provided below with its exact embed snippet) — use ONLY that family for every heading, paragraph, label, and button on the page; never substitute a different family or invent your own. In every OTHER respect — layout, composition, sizing/hierarchy/pairing rhythm, motion, section count and order — the skill decides.
 
 Use the provided CONTACT details for the footer/contact section exactly as given — never invent a phone number, email, or address beyond what's provided. Use the provided PAGE CONTENT as this page's copy, verbatim: grounded source material, not a prompt to paraphrase or invent beyond — you arrange, structure, group, and pace it into a real designed page, but every fact/claim on the page must trace back to it.
 
@@ -87,6 +87,92 @@ function resolveLockedTokens(plan) {
   const theme = detectThemeFromCrawl(plan?.brand?.colors, plan?.brand?.bodyBackground, plan?.brand?.themeOverride);
   const accent = firstSaturatedColor(plan?.brand?.colors) || (theme.mode === 'light' ? '#1a4d8f' : '#5b8def');
   return { ...theme, accent };
+}
+
+// ==== locked font (site-wide, resolved once per plan) ====
+//
+// Confirmed as a real bug (separate investigation, not fixed by anything
+// above): buildHtmlPage() is called ONCE PER PAGE, each an independent
+// Claude call with no memory of a prior page's own font choice — nothing
+// in this file locked a font the way bg/fg/accent already were, and
+// SKILL.md's own font guidance ("a display face, a body face... pick faces
+// from the brand's own world") only ever says WHAT KIND of font, never
+// WHICH ONE, so two independent calls interpreting that same vague
+// instruction land on different real answers. This is the fix — same
+// "resolved once per plan, in code, injected as a directive" shape
+// resolveLockedTokens() already uses for color.
+//
+// A safe, real-character default pairing for when nothing was detected on
+// the scraped site at all — SKILL.md's own rule ("Never Inter or Roboto as
+// display") only forbids Inter as the DISPLAY face; it's a fine, ubiquitous
+// BODY face, so it's used here as exactly that, paired with a distinctive
+// display face that isn't a habitual default either.
+const DEFAULT_FONT_PAIR = { display: 'Space Grotesk', body: 'Inter' };
+
+// Standard-practice CSS fallback stack, same convention assembleSite.js's
+// own wrapFontFamily() already uses for the Next.js/designAgent.js path —
+// kept consistent rather than inventing a different fallback shape here.
+function wrapFontFamily(name) {
+  return `'${name}', system-ui, sans-serif`;
+}
+
+// plan.brand.fonts.detected (crawler.js's own extraction — see its own
+// comments) is a real, already-populated array by the time this runs; it's
+// just never been READ here before this fix. detected[0] is used for BOTH
+// display and body when present — a single real, site-matched family is a
+// legitimate "one font set," and the crawl gives no role-tagged signal
+// (display vs body) to justify picking detected[0]/detected[1] as a pair
+// instead. The richer two-face DEFAULT_FONT_PAIR is reserved for the true
+// no-signal fallback, where there's no real family to anchor to at all.
+// No override yet — plan?.brand?.fontOverride is a later pass's one-line
+// addition ahead of this same detected-font check, mirroring exactly how
+// plan.brand.themeOverride now short-circuits detectThemeFromCrawl().
+// Exported — same "worth unit-testing directly, pure data in/out" reasoning
+// as crawler.js's extractBodyBackgroundColor: this resolves deterministically
+// from plan.brand alone, no network/API call, so it's cheap to test against
+// real and synthetic plan.brand shapes without spending a real generation.
+export function resolveLockedFont(plan) {
+  const detected = plan?.brand?.fonts?.detected?.[0];
+  const display = detected || DEFAULT_FONT_PAIR.display;
+  const body = detected || DEFAULT_FONT_PAIR.body;
+
+  const families = [...new Set([display, body])]; // display===body when detected[0] was used — one Google Fonts family, not a duplicate request
+  const url = buildGoogleFontsUrl(families);
+  const snippet = `<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="${url}" rel="stylesheet">`;
+
+  return {
+    display,
+    body,
+    displayCss: wrapFontFamily(display),
+    bodyCss: wrapFontFamily(body),
+    url,
+    snippet,
+  };
+}
+
+// A fixed, deliberately small weight set per family (400/500/600/700) —
+// covers regular/medium/semibold/bold, the range a real site's headings +
+// body + buttons typically need, without loading every weight Google Fonts
+// offers. Matches the skill's own "fonts trimmed to only the weights in
+// use" rule in spirit — it's a sane general default rather than a
+// per-page-tuned exact set, since the model no longer gets to choose the
+// embed itself (see this function's own callers: the embed is now a
+// literal, code-computed value, never guessed by the model).
+const GOOGLE_FONT_WEIGHTS = '400;500;600;700';
+
+// Builds a single Google Fonts CSS2 API URL covering every family in
+// `families` (deduped by the caller) — one HTTP request instead of one per
+// family. Google's CSS2 API requires a space in a family name to be
+// replaced with `+` (e.g. "Space Grotesk" -> "Space+Grotesk"); the rest of
+// the name is passed through as-is, since real Google Fonts family names
+// use only letters/digits/spaces.
+function buildGoogleFontsUrl(families) {
+  const familyParams = families
+    .map((name) => `family=${encodeURIComponent(name).replace(/%20/g, '+')}:wght@${GOOGLE_FONT_WEIGHTS}`)
+    .join('&');
+  return `https://fonts.googleapis.com/css2?${familyParams}&display=swap`;
 }
 
 // `logoUrl` (an uploaded logo, already hosted on Supabase Storage) wins over
@@ -201,6 +287,7 @@ The header/nav MUST link using these exact clean root-absolute paths (e.g. href=
 
 function buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl }) {
   const tokens = resolveLockedTokens(plan);
+  const font = resolveLockedFont(plan);
 
   return `PAGE PLAN (this page only, from plan.json):
 ${JSON.stringify(page, null, 2)}
@@ -215,6 +302,12 @@ LOCKED BRAND TOKENS (resolved from the real scraped site — declare as CSS cust
   --brand-fg: ${tokens.fg};
   --brand-accent: ${tokens.accent};
 Canvas mode: ${tokens.mode} — design WITH this mode (light: dark text on the light bg; dark: light text on the dark bg), never against it.
+
+LOCKED FONT (resolved once for the whole site — use this EXACT font family for all typography; never substitute or invent a different one, and never load a different font from anywhere else):
+  Display face (headings, hero text): ${font.displayCss}
+  Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
+Paste this EXACT snippet into \`<head>\`, verbatim, before any other stylesheet — do not alter the URL, the weights, or the preconnect tags:
+${font.snippet}
 
 ${buildLogoBlock(logoUrl, plan)}
 
@@ -321,6 +414,7 @@ A single \`\`\`html block containing the ENTIRE revised page as one complete, va
 
 function buildEditUserMessage({ existingHtml, editInstruction, plan, projectId, logoUrl }) {
   const tokens = resolveLockedTokens(plan);
+  const font = resolveLockedFont(plan);
 
   return `CURRENT PAGE — this is the exact, complete, currently-live HTML document for this page. It is ground truth, not a draft: your job is to return this SAME document with ONLY the requested change applied.
 \`\`\`html
@@ -335,6 +429,7 @@ EDIT RULES — read carefully, these override nothing else above but constrain H
 - Every existing \`assets/<filename>\` reference (an \`<img src>\`, a CSS \`background-image: url(...)\`) must remain EXACTLY as it is now — same filename, same location, same alt text — UNLESS the requested change is SPECIFICALLY about that image. Never invent a new image reference, never rename or drop an existing one as a side effect of an unrelated change.
 - This edit must NOT introduce a NEW image needing generation — there is no image-generation step attached to an edit. If the requested change genuinely seems to need a new photo/graphic that doesn't already exist in assets/, do not reference a file that doesn't exist; instead make the best copy/layout change you can without it (e.g. adjust text/spacing/an existing image's placement) and leave a brief \`<!-- NOTE: ... -->\` HTML comment near that spot explaining what a follow-up image would add — never a broken or fabricated image reference.
 - Never remove or rename the header logo, the contact form, its \`PROJECT_ID\` constant, or its POST endpoint (\`https://studio.b2botix.ai/api/leads\`) — every buildability rule from the original build (SKILL.md, OPERATING MODE above) still applies in full: scoped CSS selectors (never a bare \`nav\`/\`header\`/\`section\`/\`footer\` rule), the locked brand tokens below, the mandatory header logo, the working contact form.
+- Never remove, alter, or replace the font \`<link>\`/preconnect tags already in \`<head>\`, and never introduce a different font family anywhere, including in any new section the change adds — the page's locked font (below) stays exactly as embedded.
 - Keep the exact same document shape: one self-contained HTML file, all CSS still in the existing single \`<style>\` block, all JS still in the existing single \`<script>\` block — never split into external files.
 
 LOCKED BRAND TOKENS (already declared in the page above — reuse the exact same values, never a different or invented hex):
@@ -342,6 +437,10 @@ LOCKED BRAND TOKENS (already declared in the page above — reuse the exact same
   --brand-fg: ${tokens.fg};
   --brand-accent: ${tokens.accent};
 Canvas mode: ${tokens.mode} — design WITH this mode, never against it.
+
+LOCKED FONT (already embedded in the page above — reuse the exact same family everywhere, never substitute or invent a different one):
+  Display face (headings, hero text): ${font.displayCss}
+  Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
 
 ${buildLogoBlock(logoUrl, plan)}
 

@@ -38,6 +38,22 @@ const SECTION_ORDER = SECTIONS.map((s) => s.key);
 // pass is scoped to NewProject.jsx only).
 const FIELD_CLASS = 'py-2.5';
 
+// '' (Auto) sends no override — matching server/gen/generateSite.js's own
+// normalizeThemeOverride(), which treats an empty string identically to the
+// field being absent (see api.js's generate()).
+const THEME_OPTIONS = [
+  { value: '', label: 'Auto' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+];
+
+// Same #rrggbb-only shape server/gen/generateSite.js's own
+// normalizeColorOverride() validates against — checked here only to show a
+// non-blocking hint, never to prevent submission; the backend already
+// rejects a malformed value safely (falls back to the scraped color), so
+// this is a courtesy, not the real guarantee.
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
 // Generic drag-and-drop zone shared by the company-files and logo uploads.
 // `onFiles` is handed the raw FileList from either a click-to-browse
 // selection or an actual drop — callers decide what to do with it, so the
@@ -90,6 +106,49 @@ function Dropzone({ icon: Icon, title, hint, onFiles, accept, multiple }) {
   );
 }
 
+// A native color-picker swatch paired with Field's own text input — reuses
+// Field itself for the text half (identical label/styling/helperText to
+// every other field on this page, no duplicated CSS), and adds only the raw
+// swatch as a small sibling convenience. The swatch always needs SOME valid
+// #rrggbb to display (the browser requires it), so it shows white as a
+// neutral placeholder whenever the text field isn't itself a valid hex yet —
+// but that placeholder is never written into state; the text field alone is
+// the source of truth, so leaving it blank stays genuinely blank (auto/
+// scraped), not silently defaulted to white.
+function ColorField({ label, value, onChange, placeholder, helperText }) {
+  const trimmed = value.trim();
+  const isValid = HEX_COLOR_RE.test(trimmed);
+  const showWarning = trimmed !== '' && !isValid;
+
+  return (
+    <div className="flex items-end gap-2">
+      <div className="flex-1 min-w-0">
+        <Field
+          label={label}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          helperText={showWarning ? undefined : helperText}
+          className={FIELD_CLASS}
+        />
+        {showWarning && (
+          <span className="block text-xs text-amber-600 mt-1.5">
+            Doesn't look like a hex color (e.g. {placeholder}) — this will be ignored and the scraped color used instead.
+          </span>
+        )}
+      </div>
+      <input
+        type="color"
+        value={isValid ? value : '#ffffff'}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-11 h-[2.6rem] rounded-lg border border-slate-200 shadow-soft cursor-pointer shrink-0 bg-white p-1"
+        aria-label={`Pick ${label.toLowerCase()}`}
+        title="Pick a color"
+      />
+    </div>
+  );
+}
+
 export default function NewProject() {
   const navigate = useNavigate();
   const [companyName, setCompanyName] = useState('');
@@ -102,6 +161,13 @@ export default function NewProject() {
   const [files, setFiles] = useState([]);
   const [logoFile, setLogoFile] = useState(null);
   const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
+  // All four optional, all '' by default — identical to today's behavior
+  // when left blank (see generate()'s own comment on how the backend treats
+  // an empty override).
+  const [themeChoice, setThemeChoice] = useState('');
+  const [fontOverride, setFontOverride] = useState('');
+  const [primaryOverride, setPrimaryOverride] = useState('');
+  const [secondaryOverride, setSecondaryOverride] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -171,6 +237,7 @@ export default function NewProject() {
       const data = await generate({
         mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, files, logo: logoFile,
         intent: intentPreset, intentFreeText,
+        theme: themeChoice, fontOverride, primaryOverride, secondaryOverride,
       });
       if (data.project?.id) {
         navigate(`/projects/${data.project.id}`);
@@ -452,6 +519,60 @@ export default function NewProject() {
                       accept="image/png,image/svg+xml"
                     />
                   )}
+                </div>
+
+                {/* Theme/font/color overrides — all optional. Each mirrors a
+                    scraped default already handled entirely server-side
+                    (server/gen/htmlAgent.js's resolveLockedTokens()/
+                    resolveLockedFont()); leaving every field here blank
+                    reproduces today's behavior exactly. */}
+                <div className="mt-6 pt-6 border-t border-slate-100 space-y-5">
+                  <div>
+                    <span className="block text-sm font-medium text-slate-700 mb-1.5">Theme</span>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50/60 p-1 gap-1">
+                      {THEME_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value || 'auto'}
+                          type="button"
+                          onClick={() => setThemeChoice(opt.value)}
+                          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors duration-150 ${
+                            themeChoice === opt.value ? 'bg-accent-600 text-white shadow-soft' : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="block text-xs text-slate-400 mt-1.5">
+                      Leave on Auto to match the scraped site's own light or dark canvas.
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <ColorField
+                      label="Primary color"
+                      value={primaryOverride}
+                      onChange={setPrimaryOverride}
+                      placeholder="#1a4d8f"
+                      helperText="Leave blank to use the scraped site's own accent color."
+                    />
+                    <ColorField
+                      label="Secondary color"
+                      value={secondaryOverride}
+                      onChange={setSecondaryOverride}
+                      placeholder="#5b8def"
+                      helperText="Leave blank to derive one automatically."
+                    />
+                  </div>
+
+                  <Field
+                    label="Font"
+                    value={fontOverride}
+                    onChange={(e) => setFontOverride(e.target.value)}
+                    placeholder="e.g. Poppins"
+                    helperText="Leave blank to use the scraped site's own font."
+                    className={FIELD_CLASS}
+                  />
                 </div>
               </Card>
             </div>

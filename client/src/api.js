@@ -29,19 +29,38 @@ export async function fetchMe() {
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
 // leadEmail? (new-project mode only, required — where the generated site's
 // contact-form/CTA leads get emailed, saved to lpb_projects.lead_email),
-// websiteUrl?, projectId?, files?, logo? }. No media links — images are
-// fully automated via Gemini now. No `theme` field either — the theme
-// selector was removed from NewProject.jsx (dead in the HTML-gen pipeline,
-// which derives its palette from COMPANY_DATA regardless); the backend's
-// own theme lookup already falls back to that same "derive from company
-// data" behavior when `theme` is simply absent from the request, so
-// omitting it here needs no server-side change. `files` (optional,
-// new-project mode only) is an array of File objects (PDF/DOCX/TXT) whose
-// extracted text gets folded into COMPANY_DATA server-side (see
-// generate.js). `logo` (optional, new-project mode only) is a single File
-// object (PNG/SVG) uploaded to Storage and saved as lpb_projects.logo_url —
-// no logo is a valid, common case (falls back to a text wordmark).
-export async function generate({ mode, prompt, companyData, companyName, leadEmail, websiteUrl, projectId, files, logo, intent, intentFreeText }) {
+// websiteUrl?, projectId?, files?, logo?, theme?, fontOverride?,
+// primaryOverride?, secondaryOverride? }. No media links — images are fully
+// automated via Gemini now. theme/fontOverride/primaryOverride/
+// secondaryOverride (new-project mode only, all optional) are explicit
+// overrides for the HTML-gen pipeline's scraped-site defaults (see
+// NewProject.jsx's Brand section) — server/gen/generateSite.js's own
+// normalize*Override() functions treat an empty string identically to the
+// field being absent entirely, so leaving any of them blank is byte-for-byte
+// the same request the backend already handled before these fields existed.
+// `files` (optional, new-project mode only) is an array of File objects
+// (PDF/DOCX/TXT) whose extracted text gets folded into COMPANY_DATA
+// server-side (see generate.js). `logo` (optional, new-project mode only)
+// is a single File object (PNG/SVG) uploaded to Storage and saved as
+// lpb_projects.logo_url — no logo is a valid, common case (falls back to a
+// text wordmark).
+export async function generate({
+  mode,
+  prompt,
+  companyData,
+  companyName,
+  leadEmail,
+  websiteUrl,
+  projectId,
+  files,
+  logo,
+  intent,
+  intentFreeText,
+  theme,
+  fontOverride,
+  primaryOverride,
+  secondaryOverride,
+}) {
   const formData = new FormData();
   formData.append('prompt', prompt);
   formData.append('companyData', companyData || '');
@@ -54,6 +73,10 @@ export async function generate({ mode, prompt, companyData, companyName, leadEma
     formData.append('websiteUrl', websiteUrl || '');
     formData.append('intent', intent || 'other');
     formData.append('intentFreeText', intentFreeText || '');
+    formData.append('theme', theme || '');
+    formData.append('fontOverride', fontOverride || '');
+    formData.append('primaryOverride', primaryOverride || '');
+    formData.append('secondaryOverride', secondaryOverride || '');
     (files || []).forEach((file) => formData.append('files', file));
     if (logo) formData.append('logo', logo);
   }

@@ -10,7 +10,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix } from '../gen/htmlAgent.js';
 import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -116,9 +116,10 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
   const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
   const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, slug !== '/' ? heroStyle : null);
+  const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
 
   try {
-    await fs.writeFile(filePath, finalHtmlWithHero, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithSplitBand, 'utf8');
   } catch (err) {
     return { slug, fileName, ok: false, error: `Edit succeeded but writing the file back failed: ${err.message}` };
   }
@@ -273,8 +274,9 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     const finalHtml = injectSharedChrome(result.htmlSource, newChrome);
     const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
     const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, page.slug !== '/' ? heroStyle : null);
+    const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
     try {
-      await fs.writeFile(filePath, finalHtmlWithHero, 'utf8');
+      await fs.writeFile(filePath, finalHtmlWithSplitBand, 'utf8');
     } catch (err) {
       results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render succeeded but writing the file back failed: ${err.message}` });
       continue;
@@ -871,9 +873,10 @@ router.post('/:id/edit', async (req, res) => {
   const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
   const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, fileName === 'index.html' ? null : heroStyle);
+  const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
 
   try {
-    await fs.writeFile(filePath, finalHtmlWithHero, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithSplitBand, 'utf8');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });

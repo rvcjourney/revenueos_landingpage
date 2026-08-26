@@ -27,7 +27,7 @@ import { crawlSite } from './crawler.js';
 import { compileUserData } from './dataAgent.js';
 import { planSite } from './plannerAgent.js';
 import { writePageContent, validatePageContent } from './contentAgent.js';
-import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav, extractHeroStyle, hasHeroSkeleton, injectHeroLock, buildHeroStructureRetryNote } from './htmlAgent.js';
+import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav, extractHeroStyle, hasHeroSkeleton, injectHeroLock, buildHeroStructureRetryNote, injectSplitBandFix } from './htmlAgent.js';
 import { generateImages } from './imageAgent.js';
 import { verifyHtmlImages } from './run-html.js';
 
@@ -584,7 +584,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
 
     const htmlFileName = slugToHtmlFileName(page.slug);
     const heroStyleForThisPage = page.slug !== '/' ? sharedHtmlContext?.heroStyle : null;
-    const finalHtml = injectHeroLock(injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome)), heroStyleForThisPage);
+    const finalHtml = injectSplitBandFix(injectHeroLock(injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome)), heroStyleForThisPage));
     await fs.writeFile(path.join(htmlSiteDir, htmlFileName), finalHtml + '\n');
     pagesBuilt++;
 

@@ -66,7 +66,11 @@ Every site includes a working contact form (fields: Name, Email, Phone, Company,
 
 HERO QUALITY FLOOR — guarantees required, composition still yours: whatever layout, alignment, and height you choose for the hero (centered, split, left-aligned, full-bleed, asymmetric — the skill's own Design direction decides), it must clear five bars: (1) the headline contains at least one short phrase set in --brand-accent (a color-fill, underline, or highlight treatment — your choice of word(s) and technique, never the whole headline in accent, per the skill's own "rare doses" rule); (2) any lede/subhead paragraph is capped to a readable measure (roughly 60-70ch, or an equivalent max-width in the unit you're already using) rather than stretching edge-to-edge; (3) the hero has deliberate vertical breathing room above and below its content, not copy jammed against the viewport edge or the section beneath it; (4) if hero text sits over the generated hero image, apply a deliberate contrast treatment behind it — a gradient, scrim, or translucent panel in the brand's own tone, tuned so the text passes the quality floor's real-contrast rule (4.5:1 body, 3:1 large text) against the image's actual content, not assumed; (5) the primary CTA in the hero is visually prominent — sized and styled so it reads as the obvious next action, using the accent per the skill's own restraint rule, not a same-weight link buried among other text. These are floors, not a template: two sites following all five can still look completely different from each other.
 
-HERO SKELETON — MANDATORY STRUCTURE, YOUR OWN CONTENT: every page's hero must be built using this EXACT wrapper structure and class names, nothing renamed or restructured — a \`<section class="page-hero">\` containing, in order: a \`<div class="page-hero-bg">\` (the background image layer, only if this page's hero has one), a \`<div class="page-hero-scrim">\` (the contrast/gradient overlay, only if text sits over that image), a \`<div class="page-hero-content">\` (the positioning wrapper — alignment lives on this element), containing a \`<div class="page-hero-inner">\` (the content box), inside which: your kicker as \`<span class="page-hero-kicker">\` or \`<p class="page-hero-kicker">\`, the \`<h1>\`, any lede/body copy, and a \`<div class="page-hero-actions">\` wrapping the CTA button(s). This is a real, load-bearing contract, not stylistic advice: this site's visual consistency across every page is enforced automatically by targeting these exact class names against whatever you build — using different ones, or a different structure, silently breaks that guarantee for this specific page, leaving its hero looking inconsistent with the rest of the site. Fill every element with THIS page's own real content (headline, kicker text, body copy, image) — never invent or copy another page's copy — but the wrapper structure and class names themselves must match exactly, on every page including Home.`;
+HERO SKELETON — MANDATORY STRUCTURE, YOUR OWN CONTENT: every page's hero must be built using this EXACT wrapper structure and class names, nothing renamed or restructured — a \`<section class="page-hero">\` containing, in order: a \`<div class="page-hero-bg">\` (the background image layer, only if this page's hero has one), a \`<div class="page-hero-scrim">\` (the contrast/gradient overlay, only if text sits over that image), a \`<div class="page-hero-content">\` (the positioning wrapper — alignment lives on this element), containing a \`<div class="page-hero-inner">\` (the content box), inside which: your kicker as \`<span class="page-hero-kicker">\` or \`<p class="page-hero-kicker">\`, the \`<h1>\`, any lede/body copy, and a \`<div class="page-hero-actions">\` wrapping the CTA button(s). This is a real, load-bearing contract, not stylistic advice: this site's visual consistency across every page is enforced automatically by targeting these exact class names against whatever you build — using different ones, or a different structure, silently breaks that guarantee for this specific page, leaving its hero looking inconsistent with the rest of the site. Fill every element with THIS page's own real content (headline, kicker text, body copy, image) — never invent or copy another page's copy — but the wrapper structure and class names themselves must match exactly, on every page including Home.
+
+SPLIT BAND SKELETON — MANDATORY STRUCTURE FOR THIS ONE PATTERN: whenever a section pairs an image with taller sibling content — a list, a set of cards, several paragraphs, anything naturally taller than a single image — in a 2-column layout, build it as a \`<div class="split-band">\` (the grid/flex wrapper) containing exactly two children: a \`<div class="split-image-col">\` (the image side) and a \`<div class="split-content-col">\` (the taller content side) — nothing renamed, nothing restructured. This is a real, load-bearing contract, same as HERO SKELETON above: the image column is automatically stretched to fill the row's full height by targeting these exact class names, closing the dead space a shorter image column would otherwise leave beneath it. This applies ONLY to this specific pattern — an image beside genuinely taller sibling content — never to every 2-column layout, and never to a small decorative or inline image (an avatar, an icon, a logo) that was never meant to stretch to fill anything.
+
+LAYOUT BALANCE: more broadly, whenever any section places two sibling columns or panels side by side, avoid leaving a visibly shorter one looking stranded against a taller partner — either give the shorter side genuine content to fill the space, size it deliberately (a fixed aspect-ratio, a background treatment), or reconsider the layout rather than leaving dead white space.`;
 
 async function buildSystemPrompt() {
   const skillText = await loadSkillText();
@@ -1075,6 +1079,61 @@ export function injectHeroLock(pageHtml, heroStyle) {
   return hasHead
     ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${block}\n`)
     : `${block}\n${stripped}`;
+}
+
+// ==== split-band fix (universal, deterministic — no per-project capture,
+// unlike hero-lock, since the fix values are the same on every site) ====
+//
+// Confirmed real, recurring pattern: a 2-column section pairing an image
+// with taller sibling content (cards/list) leaves dead space below the
+// shorter image column — real evidence in two independent generations
+// (server/gen/runs/test1/html-site/index.html's .diff-layout,
+// server/gen/runs/globalsdo-2/html-site/index.html's .solution-grid),
+// both using align-items:center with no mechanism for the image column
+// to match the taller sibling's height, so the leftover row space just
+// gets repositioned, never closed. Same "resolve once, inject as
+// guarantee" shape as HERO SKELETON above — simpler here since the CSS
+// itself never varies per project.
+
+const SPLIT_BAND_FIX_STYLE_ID = 'split-band-fix';
+const SPLIT_BAND_FIX_CSS = `.split-band{align-items:stretch}.split-image-col img{height:100%;object-fit:cover}`;
+
+// Same id-anchored, content-agnostic strip technique as
+// stripInjectedHeroLock() — used here even though this content happens to
+// be fixed, so a later wording edit to SPLIT_BAND_FIX_CSS can never
+// silently desync from its own strip regex the way a literal-string
+// match (stripInjectedBaseStyleReset()'s approach) would.
+function stripInjectedSplitBandFix(pageHtml) {
+  return pageHtml.replace(
+    new RegExp(`\\s*<style[^>]*\\bid=["']${SPLIT_BAND_FIX_STYLE_ID}["'][^>]*>[\\s\\S]*?<\\/style>\\s*`, 'gi'),
+    ''
+  );
+}
+
+// Pure, deterministic, unconditional — no slug guard, unlike
+// injectHeroLock(): this fix targets a fixed, mandated class-name
+// contract with no "source of truth" page — home can have its own
+// split-band section (both real samples above do) and gets exactly the
+// same fix as any other page.
+//
+// Inserted right before </head> — deliberately the OPPOSITE anchor from
+// injectHeroLock()/injectBaseStyleReset() (which insert right after
+// <head> opens). .split-band/.split-image-col img share the exact same
+// specificity (0,1,0 / 0,1,1) as whatever the model's own generated CSS
+// for those same mandated class names would be — for equal specificity,
+// CSS resolves ties by document order, so anchoring at the END of <head>
+// guarantees this rule is always the LAST declaration for these
+// selectors, winning regardless of what the model wrote, rather than
+// relying on the model never redeclaring them (this doesn't apply to
+// base-reset, whose bare img/svg/video selector this rule beats on
+// specificity alone, order-independent).
+export function injectSplitBandFix(pageHtml) {
+  const stripped = stripInjectedSplitBandFix(pageHtml);
+  const block = `<style id="${SPLIT_BAND_FIX_STYLE_ID}">${SPLIT_BAND_FIX_CSS}</style>`;
+  const hasHeadClose = /<\/head>/i.test(stripped);
+  return hasHeadClose
+    ? stripped.replace(/<\/head>/i, `${block}\n</head>`)
+    : `${stripped}\n${block}`;
 }
 
 // ==== edit mode (prompt-based section editing, "Option 3": whole page as

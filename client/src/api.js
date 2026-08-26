@@ -46,7 +46,11 @@ export async function fetchMe() {
 // server-side (see generate.js). `logo` (optional, new-project mode only)
 // is a single File object (PNG/SVG) uploaded to Storage and saved as
 // lpb_projects.logo_url — no logo is a valid, common case (falls back to a
-// text wordmark).
+// text wordmark). siteType (new-project mode only, optional, 'single' |
+// 'multi') — see NewProject.jsx's Page structure toggle; forces exactly
+// one page as a hard rule when 'single' (server/gen/plannerAgent.js),
+// otherwise leaves page count to the planner exactly as before this field
+// existed.
 export async function generate({
   mode,
   prompt,
@@ -59,6 +63,7 @@ export async function generate({
   logo,
   intent,
   intentFreeText,
+  siteType,
   theme,
   headingFontOverride,
   bodyFontOverride,
@@ -77,6 +82,11 @@ export async function generate({
     formData.append('websiteUrl', websiteUrl || '');
     formData.append('intent', intent || 'other');
     formData.append('intentFreeText', intentFreeText || '');
+    // 'single' | 'multi' | '' — see NewProject.jsx's Page structure toggle.
+    // An empty string here (defensive only — the toggle itself never sends
+    // one) is treated identically to the field being absent, same
+    // normalization convention as theme/font overrides already use.
+    formData.append('siteType', siteType || '');
     formData.append('theme', theme || '');
     formData.append('headingFontOverride', headingFontOverride || '');
     formData.append('bodyFontOverride', bodyFontOverride || '');

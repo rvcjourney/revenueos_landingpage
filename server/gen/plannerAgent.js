@@ -19,7 +19,7 @@ Follow these precedence rules exactly — they are non-negotiable:
 
 1. COMPANY DATA is the ONLY source of truth for what this site is ABOUT — its facts, services, positioning, proof, differentiators. Every page and section you plan must be groundable in COMPANY DATA. Never invent a fact, statistic, client, or proof point that is not present in COMPANY DATA. The one narrow exception: when INTENT's freeText names a concrete audience segment or positioning angle that COMPANY DATA doesn't independently state (e.g. "targeting Gulf-region B2B buyers"), a section's "sourceFacts" may also cite that specific intent phrase as an additional grounding reference — but ONLY for WHO the site is speaking to or HOW it's positioned, never as a substitute for a fact, statistic, client, or proof point; those must still come from COMPANY DATA alone, exactly as this rule already requires.
 
-2. INTENT sets the site's PURPOSE and its primary call-to-action, AND is a hard constraint — not advisory context — for any CONCRETE structural or audience preference it states. The intent's preset (and freeText, if given) determines what kind of site this is (marketing, lead-generation, ecommerce, etc.) and drives primaryCTA — never let the crawl shape signal or your own assumptions override this. When freeText states something CONCRETE — a specific page-count/format preference (e.g. "a single page," "one long-scroll landing page"), a specific audience or niche angle (e.g. "targeting Gulf-region B2B buyers"), or a section/topic the site must include — treat that statement with the SAME weight rule 1 gives a COMPANY DATA fact: it must actually shape the plan (which pages exist, how many, what a section's purpose targets), not just be acknowledged and set aside. A vague or generic freeText (e.g. a one-line restatement of the preset) has nothing concrete to enforce and falls back to your own judgment as before — this rule only binds when intent actually says something specific.
+2. INTENT sets the site's PURPOSE and its primary call-to-action, AND is a hard constraint — not advisory context — for any CONCRETE structural or audience preference it states. The intent's preset (and freeText, if given) determines what kind of site this is (marketing, lead-generation, ecommerce, etc.) and drives primaryCTA — never let the crawl shape signal or your own assumptions override this. When freeText states something CONCRETE — a specific page-count/format preference (e.g. "a single page," "one long-scroll landing page"), a specific audience or niche angle (e.g. "targeting Gulf-region B2B buyers"), or a section/topic the site must include — treat that statement with the SAME weight rule 1 gives a COMPANY DATA fact: it must actually shape the plan (which pages exist, how many, what a section's purpose targets), not just be acknowledged and set aside. A vague or generic freeText (e.g. a one-line restatement of the preset) has nothing concrete to enforce and falls back to your own judgment as before — this rule only binds when intent actually says something specific. Separately: if INTENT includes a "siteType" field set to "single", that is an explicit, unconditional instruction to build exactly one page — not inferred from wording, and binding regardless of what freeText does or doesn't say. It carries the same page-count authority described in the paragraph below.
 
 3. The CRAWL SHAPE SIGNAL you are given is numeric-only structural data (page count, average headings/paragraphs/CTAs per page) — it tells you roughly how many pages a site like this typically has and how densely each page tends to be sectioned. Use it ONLY for that: page count and section rhythm/shape. You have NOT been given the crawled site's actual page names, headings, or copy, and you must NEVER guess at or reconstruct them. The crawled site may belong to a completely different, unrelated company — copying its specific topics, page names, or marketing language would put someone else's business content on this site.
 
@@ -33,7 +33,7 @@ Follow these precedence rules exactly — they are non-negotiable:
 
 8. Every "slug" in "nav" (and every "slug" inside a "children" array) MUST correspond to a real page in "pages" above. Never invent a nav entry for a page you didn't plan.
 
-Page count and page shape are yours to decide from INTENT + COMPANY DATA + the crawl shape signal — never a fixed template; two different businesses with different intents should not default to the same page set. If INTENT clearly requests a single page — words like "single page," "one page," "long-scroll landing page," or an equivalent explicit request in freeText — plan EXACTLY ONE page, regardless of what the crawl shape signal's own page count suggests: fold everything a Home + Contact split would normally cover (the primary pitch, proof, and a real contact/CTA section) into that one page's own section list instead, using in-page anchor sections rather than separate pages. This is the one case where INTENT overrides rule 3's crawl-shape authority over page count. On a single-page site, also treat "includeBlog" as false by default — a second, separate blog listing page would contradict the single-page request itself — unless COMPANY DATA shows real, substantial existing blog content the site clearly needs to keep, in which case plan it as a second page but record that tension in "notes" rather than silently overriding the single-page request. Otherwise (no clear single-page request), always include a Home page (slug "/") and a Contact page. When includeBlog is true, always include the blog/insights listing page — it is load-bearing for a downstream SEO pipeline that later appends posts to it, so it must exist even when COMPANY DATA has no blog content of its own (plan it as a listing page; the content stage decides what goes on it).
+Page count and page shape are yours to decide from INTENT + COMPANY DATA + the crawl shape signal — never a fixed template; two different businesses with different intents should not default to the same page set. If INTENT.siteType is exactly "single", OR INTENT clearly requests a single page in freeText — words like "single page," "one page," "long-scroll landing page," or an equivalent explicit request — plan EXACTLY ONE page, regardless of what the crawl shape signal's own page count suggests: fold everything a Home + Contact split would normally cover (the primary pitch, proof, and a real contact/CTA section) into that one page's own section list instead, using in-page anchor sections rather than separate pages. This is the one case where INTENT overrides rule 3's crawl-shape authority over page count. On a single-page site, also treat "includeBlog" as false by default — a second, separate blog listing page would contradict the single-page request itself — unless COMPANY DATA shows real, substantial existing blog content the site clearly needs to keep, in which case plan it as a second page but record that tension in "notes" rather than silently overriding the single-page request. Otherwise (no clear single-page request), always include a Home page (slug "/") and a Contact page. When includeBlog is true, always include the blog/insights listing page — it is load-bearing for a downstream SEO pipeline that later appends posts to it, so it must exist even when COMPANY DATA has no blog content of its own (plan it as a listing page; the content stage decides what goes on it).
 
 Output STRICT JSON only — no prose, no markdown code fence, no commentary before or after it — matching exactly this shape:
 {
@@ -222,6 +222,52 @@ export async function planSite({ companyData, crawl, intent, config }) {
 
   const crawlShapeSignal = summarizeCrawlShape(crawl);
 
+  let parsed = await runPlannerAttempt({ companyData, crawlShapeSignal, intent, config });
+
+  // Hard, code-level backstop for an explicit siteType==='single' request —
+  // the prompt-level instructions above (rule 2 + the page-count paragraph)
+  // are a strong signal but not a structural guarantee, same "resolved
+  // once in code, injected as a guarantee" philosophy already applied
+  // elsewhere in this pipeline (locked tokens, chrome, base-style reset).
+  // Bounded: at most ONE retry (two total Claude calls), never a loop —
+  // if the model still gets it wrong after a fresh attempt, this throws
+  // rather than silently shipping a plan that violates an explicit,
+  // deliberate user choice (not an inferred freeText phrase).
+  if (intent.siteType === 'single' && parsed.pages.length !== 1) {
+    console.warn(
+      `[plannerAgent] siteType=single but got ${parsed.pages.length} page(s) on the first attempt — retrying once`
+    );
+    parsed = await runPlannerAttempt({ companyData, crawlShapeSignal, intent, config });
+    if (parsed.pages.length !== 1) {
+      throw new Error(
+        `planSite: intent.siteType is "single" but the planner still returned ${parsed.pages.length} page(s) after one retry — refusing to produce a plan that violates an explicit single-page request`
+      );
+    }
+  }
+
+  // nav: sanitize whatever the model produced, then fall back to a fully
+  // slug-derived nav whenever nothing valid survives — downstream
+  // (htmlAgent.js) can then always trust plan.nav is present and every
+  // slug in it is real.
+  const pageSlugs = new Set(parsed.pages.map((p) => p.slug));
+  const sanitizedNav = sanitizeNav(parsed.nav, pageSlugs);
+  parsed.nav = sanitizedNav.length ? sanitizedNav : deriveNavFromSlugs(parsed.pages);
+
+  // Resolved here, deterministically, from the crawl — never trusted from
+  // the model's own contact/brand output, same "don't trust the LLM to
+  // round-trip structured input" principle dataAgent.js already applies to
+  // `intent`.
+  parsed.contact = resolveContact(companyData, crawl);
+  parsed.brand = resolveBrand(crawl);
+
+  return parsed;
+}
+
+// One full planner Claude call: stream -> parse -> validate shape. Split
+// out of planSite() so the siteType==='single' backstop above can call it
+// a second time (bounded to exactly one retry) without duplicating the
+// streaming/parsing logic.
+async function runPlannerAttempt({ companyData, crawlShapeSignal, intent, config }) {
   const stream = anthropic.messages.stream({
     model: config.models.planner,
     max_tokens: 16000,
@@ -258,21 +304,5 @@ export async function planSite({ companyData, crawl, intent, config }) {
   if (!Array.isArray(parsed.pages)) {
     throw new Error('planSite: Claude response is missing a "pages" array');
   }
-
-  // nav: sanitize whatever the model produced, then fall back to a fully
-  // slug-derived nav whenever nothing valid survives — downstream
-  // (htmlAgent.js) can then always trust plan.nav is present and every
-  // slug in it is real.
-  const pageSlugs = new Set(parsed.pages.map((p) => p.slug));
-  const sanitizedNav = sanitizeNav(parsed.nav, pageSlugs);
-  parsed.nav = sanitizedNav.length ? sanitizedNav : deriveNavFromSlugs(parsed.pages);
-
-  // Resolved here, deterministically, from the crawl — never trusted from
-  // the model's own contact/brand output, same "don't trust the LLM to
-  // round-trip structured input" principle dataAgent.js already applies to
-  // `intent`.
-  parsed.contact = resolveContact(companyData, crawl);
-  parsed.brand = resolveBrand(crawl);
-
   return parsed;
 }

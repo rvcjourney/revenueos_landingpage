@@ -439,12 +439,17 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, logoUrl, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
   try {
     const result = await generateSite({
       runName: projectId,
       projectId,
-      intent: { preset: intent || 'other', freeText: intentFreeText || '' },
+      // siteType is passed through raw (undefined if not sent) — never
+      // defaulted here. An absent value must reach normalizeIntent()/
+      // validateIntent() as genuinely absent, not silently defaulted to
+      // 'single', so a caller that predates this field gets exactly
+      // today's behavior. See generateSite.js's normalizeIntent().
+      intent: { preset: intent || 'other', freeText: intentFreeText || '', siteType: siteType || undefined },
       websiteUrl,
       userData,
       logoUrl,
@@ -552,7 +557,7 @@ ${companyData || 'None provided'}`;
 }
 
 router.post('/', uploadFields, async (req, res) => {
-  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride } = req.body;
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme, intent, intentFreeText, siteType, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride } = req.body;
 
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
   if (mode === 'update' && !projectId) {
@@ -767,6 +772,7 @@ router.post('/', uploadFields, async (req, res) => {
       websiteUrl,
       intent,
       intentFreeText,
+      siteType,
       logoUrl,
       // Explicit user overrides from the New Project form (theme/primary/
       // secondary/heading-font/body-font — see NewProject.jsx's Brand

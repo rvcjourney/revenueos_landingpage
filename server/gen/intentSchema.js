@@ -5,9 +5,11 @@
 // agent (not built yet — stage 1 is scaffold + crawler + data only).
 
 // Deliberately a flat preset list, not a nested taxonomy — this only needs
-// to steer prompt behavior later (planner/content/design stages), not drive
-// branching logic in this stage. 'other' + freeText covers anything that
-// doesn't fit cleanly.
+// to steer prompt behavior later (planner/content/design stages). 'other' +
+// freeText covers anything that doesn't fit cleanly. NOTE: siteType (below)
+// is the one field on this object that DOES drive real branching logic
+// downstream — a hard page-count rule in plannerAgent.js's planSite(), not
+// just a prompt hint.
 export const presetIntents = [
   'marketing',
   'lead-generation',
@@ -28,6 +30,12 @@ export const presetIntents = [
 export const shape = {
   preset: 'string — must be one of presetIntents',
   freeText: 'string — optional free-text elaboration, no format constraints',
+  siteType:
+    '"single" | "multi" | undefined — optional explicit page-count instruction. ' +
+    '"single" forces exactly one page as a HARD rule (server/gen/plannerAgent.js\'s ' +
+    'planSite(), with a retry-then-throw backstop) — not inferred from wording. ' +
+    'undefined or "multi" leaves page count entirely to the planner\'s own judgment, ' +
+    'unaffected by this field.',
 };
 
 // Validates an intent value against `shape` above. Never throws — returns
@@ -40,7 +48,7 @@ export function validate(intent) {
     return { ok: false, errors: ['intent must be an object of shape { preset, freeText }'] };
   }
 
-  const { preset, freeText } = intent;
+  const { preset, freeText, siteType } = intent;
 
   if (typeof preset !== 'string' || !preset) {
     errors.push('intent.preset is required and must be a non-empty string');
@@ -50,6 +58,10 @@ export function validate(intent) {
 
   if (freeText !== undefined && freeText !== null && typeof freeText !== 'string') {
     errors.push('intent.freeText must be a string if provided');
+  }
+
+  if (siteType !== undefined && siteType !== null && siteType !== 'single' && siteType !== 'multi') {
+    errors.push(`intent.siteType must be "single" or "multi" if provided (got "${siteType}")`);
   }
 
   return { ok: errors.length === 0, errors };

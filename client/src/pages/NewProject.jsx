@@ -47,6 +47,16 @@ const THEME_OPTIONS = [
   { value: 'dark', label: 'Dark' },
 ];
 
+// Default 'single' — deliberately a UI-level default only; the backend
+// treats an absent siteType exactly as it did before this field existed
+// (see generateSite.js's normalizeIntent()), so only requests actually
+// submitted through this form (or any caller that explicitly opts in) get
+// the new default.
+const SITE_TYPE_OPTIONS = [
+  { value: 'single', label: 'Single page' },
+  { value: 'multi', label: 'Multi-page' },
+];
+
 // Same #rrggbb-only shape server/gen/generateSite.js's own
 // normalizeColorOverride() validates against — checked here only to show a
 // non-blocking hint, never to prevent submission; the backend already
@@ -169,6 +179,10 @@ export default function NewProject() {
   const [themeChoice, setThemeChoice] = useState('');
   const [headingFontOverride, setHeadingFontOverride] = useState('');
   const [bodyFontOverride, setBodyFontOverride] = useState('');
+  // Default 'single' per product decision — see SITE_TYPE_OPTIONS above.
+  // Forces exactly one page as a hard rule server-side (plannerAgent.js);
+  // 'multi' leaves page count to the planner's own judgment, unchanged.
+  const [siteType, setSiteType] = useState('single');
   const [primaryOverride, setPrimaryOverride] = useState('');
   const [secondaryOverride, setSecondaryOverride] = useState('');
   const [loading, setLoading] = useState(false);
@@ -239,7 +253,7 @@ export default function NewProject() {
     try {
       const data = await generate({
         mode: 'new', prompt, companyData, companyName, leadEmail, websiteUrl, files, logo: logoFile,
-        intent: intentPreset, intentFreeText,
+        intent: intentPreset, intentFreeText, siteType,
         theme: themeChoice, headingFontOverride, bodyFontOverride, primaryOverride, secondaryOverride,
       });
       if (data.project?.id) {
@@ -383,6 +397,26 @@ export default function NewProject() {
                       helperText="Optional — sharpens structure and copy beyond the preset above."
                       className={`bg-white ${FIELD_CLASS}`}
                     />
+                    <div>
+                      <span className="block text-sm font-medium text-slate-700 mb-1.5">Page structure</span>
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 gap-1">
+                        {SITE_TYPE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setSiteType(opt.value)}
+                            className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors duration-150 ${
+                              siteType === opt.value ? 'bg-accent-600 text-white shadow-soft' : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="block text-xs text-slate-400 mt-1.5">
+                        Single page builds one long-scroll landing page. Multi-page lets us decide how many pages fit your business.
+                      </span>
+                    </div>
                   </div>
                 </div>
               </Card>

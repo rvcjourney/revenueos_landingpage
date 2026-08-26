@@ -105,7 +105,20 @@ function buildUnresolvedValidationDetail(validation) {
 // downstream stage always sees the real object shape.
 function normalizeIntent(intent) {
   if (typeof intent === 'string') return { preset: intent || 'other', freeText: '' };
-  if (intent && typeof intent === 'object') return { preset: intent.preset || 'other', freeText: intent.freeText || '' };
+  if (intent && typeof intent === 'object') {
+    // siteType is passed through VERBATIM — including a garbage/typo'd
+    // value — rather than defaulted or filtered here. validateIntent()
+    // (intentSchema.js), called right after this by both
+    // compileUserData() and planSite(), is the one place that enforces
+    // 'single'/'multi'/undefined and throws loudly on anything else. An
+    // absent siteType must reach that check as genuinely undefined, not
+    // silently coerced to a default — this is what makes a caller that
+    // never sends this field behave exactly as it did before this field
+    // existed. Previously this line silently dropped any property other
+    // than preset/freeText — the one bug that would have defeated the
+    // whole feature.
+    return { preset: intent.preset || 'other', freeText: intent.freeText || '', siteType: intent.siteType };
+  }
   return { preset: 'other', freeText: '' };
 }
 

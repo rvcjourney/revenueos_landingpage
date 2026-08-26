@@ -27,7 +27,7 @@ import { crawlSite } from './crawler.js';
 import { compileUserData } from './dataAgent.js';
 import { planSite } from './plannerAgent.js';
 import { writePageContent, validatePageContent } from './contentAgent.js';
-import { buildHtmlPage, buildSharedChrome, injectSharedChrome } from './htmlAgent.js';
+import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav } from './htmlAgent.js';
 import { generateImages } from './imageAgent.js';
 import { verifyHtmlImages } from './run-html.js';
 
@@ -543,7 +543,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     }
 
     const htmlFileName = slugToHtmlFileName(page.slug);
-    const finalHtml = injectSharedChrome(result.htmlSource, chrome);
+    const finalHtml = injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome));
     await fs.writeFile(path.join(htmlSiteDir, htmlFileName), finalHtml + '\n');
     pagesBuilt++;
 
@@ -553,6 +553,59 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
 
     for (const img of result.images) {
       manifestEntries.push({ ...img, page: page.slug });
+    }
+  }
+
+  // ---- stage 5.5: single-page anchor nav (Fix B — post-generation,
+  // single-page-only). buildNavSpec()'s own single-page branch is dead
+  // code for any real plan (see its own comment), so a genuinely
+  // single-page site's chrome — built at stage 4.5, BEFORE this page's
+  // real section ids exist anywhere — falls through to the multi-page
+  // framing and produces a useless one-item "Home" nav. This can only be
+  // corrected AFTER the page exists, since the real section ids the
+  // anchor nav needs don't exist until buildHtmlPage() (just above)
+  // writes them. Gated on plan.pages.length === 1 (the TRUE, full site
+  // page count — not the possibly --pages-filtered `pages` array used by
+  // the loop above) so a partial CLI rebuild of one page of a larger
+  // multi-page site is never mistaken for a genuinely single-page one.
+  // Never fails the whole run — a best-effort correction, not a required
+  // step; every failure mode degrades to "keep the original chrome."
+  if (plan.pages.length === 1 && pagesBuilt === 1) {
+    await reportProgress(onProgress, 'single-page-nav', {});
+    try {
+      const onlyPage = pages[0];
+      const htmlFileName = slugToHtmlFileName(onlyPage.slug);
+      const onlyPagePath = path.join(htmlSiteDir, htmlFileName);
+      const writtenHtml = await fs.readFile(onlyPagePath, 'utf8');
+      const sectionIds = extractSectionIds(writtenHtml);
+      const anchorEntries = buildSinglePageAnchorNav(onlyPage.sections, sectionIds);
+
+      if (anchorEntries.length) {
+        let correctedChrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, singlePageAnchorNav: anchorEntries });
+        if (!correctedChrome.ok) {
+          console.error(`[gen:${runName}:single-page-nav] chrome regeneration failed, retrying once: ${correctedChrome.error}`);
+          correctedChrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, singlePageAnchorNav: anchorEntries });
+        }
+        if (correctedChrome.ok) {
+          await fs.writeFile(sharedChromePath, JSON.stringify({ navFragment: correctedChrome.navFragment, footerFragment: correctedChrome.footerFragment }, null, 2) + '\n');
+          // injectSharedChrome() alone can never touch <head> (its own
+          // strip/insert regexes are structurally anchored to <body>/
+          // </body> — confirmed, not assumed), so the reset stage 5
+          // already wrote is safe either way. Re-applying
+          // injectBaseStyleReset() here anyway is a genuine no-op given
+          // its own idempotency, kept purely as free defense-in-depth
+          // against injectSharedChrome() ever being changed later in a
+          // way that weakens that guarantee.
+          const reStamped = injectBaseStyleReset(injectSharedChrome(writtenHtml, correctedChrome));
+          await fs.writeFile(onlyPagePath, reStamped + '\n', 'utf8');
+        } else {
+          console.error(`[gen:${runName}:single-page-nav] chrome regeneration failed after a retry, keeping the original chrome: ${correctedChrome.error}`);
+        }
+      } else {
+        console.error(`[gen:${runName}:single-page-nav] no section ids extracted from the generated page — keeping the original chrome`);
+      }
+    } catch (err) {
+      console.error(`[gen:${runName}:single-page-nav] failed, keeping the original chrome: ${err.message}`);
     }
   }
 

@@ -46,7 +46,7 @@ Output STRICT JSON only — no prose, no markdown code fence, no commentary befo
       "navLabel": "",
       "goal": "",
       "sections": [
-        { "id": "", "type": "", "purpose": "", "sourceFacts": [] }
+        { "id": "", "type": "", "purpose": "", "sourceFacts": [], "navLabel": "", "navSkip": false }
       ],
       "imagesLikely": 0
     }
@@ -60,7 +60,7 @@ Output STRICT JSON only — no prose, no markdown code fence, no commentary befo
   "notes": []
 }
 
-Field notes: "sourceFacts" on each section must list which COMPANY DATA field names (e.g. "services", "differentiators", "proof") that section's content should be written from — an empty array means the content stage will have nothing sourced to draw on there, which is exactly the kind of gap rule 4 asks you to record in "notes" instead of papering over. "imagesLikely" is a rough per-page estimate only — a later design stage makes the final call, so do not spend real effort on this number. The "contact" and "brand" fields in your output will be IGNORED and overwritten by the caller directly from the crawl — fill them with your best guess anyway so the JSON stays well-formed, but do not spend real effort on them either.`;
+Field notes: "sourceFacts" on each section must list which COMPANY DATA field names (e.g. "services", "differentiators", "proof") that section's content should be written from — an empty array means the content stage will have nothing sourced to draw on there, which is exactly the kind of gap rule 4 asks you to record in "notes" instead of papering over. Each section's "navLabel" is a short (1-3 word) nav-friendly label for that section (e.g. "How It Works", "Key Benefits") — used only for a single-page site's in-page anchor nav, so keep it short and distinct from "purpose" (a full sentence for the content stage, not a label). "navSkip" is true for a section that shouldn't get its own nav entry (the hero, a closing CTA band, or similar) — most sections should be false. "imagesLikely" is a rough per-page estimate only — a later design stage makes the final call, so do not spend real effort on this number. The "contact" and "brand" fields in your output will be IGNORED and overwritten by the caller directly from the crawl — fill them with your best guess anyway so the JSON stays well-formed, but do not spend real effort on them either.`;
 
 // Purely numeric — no page names, headings, or body text ever leave
 // crawler.js's raw pages[] and reach this prompt. This is what makes rule 3

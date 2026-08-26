@@ -20,6 +20,7 @@
 // plus a large skill-context prompt is a response of exactly that size.
 
 import Anthropic from '@anthropic-ai/sdk';
+import * as cheerio from 'cheerio';
 import { loadSkillText, extractFencedBlocks } from './designAgent.js';
 import { detectThemeFromCrawl, firstSaturatedColor, isUsableAccentColor } from './assembleSite.js';
 import { slugToHtmlFileName } from './generateSite.js';
@@ -50,6 +51,8 @@ Work autonomously, start to finish — there is no human available to answer a q
 Build a complete, premium, self-contained static page as SKILL.md specifies: semantic HTML, CSS in a single \`<style>\` block, vanilla JavaScript in a single \`<script>\` block. Follow the skill COMPLETELY — its layout, section rhythm, the industries/services marquee, motion/animation, scroll effects, footer design, and quality bar all apply in full, exactly as written; this is the skill's own native format, not an adaptation of it. No frameworks, no build step, no external CSS/JS files, no CDN dependency — this single HTML file must run entirely on its own, opened directly from disk or served as one flat file plus its assets/ folder.
 
 SCOPE ALL STRUCTURAL/POSITIONING CSS TO IDS OR CLASSES — NEVER a bare element selector like \`nav {\`, \`header {\`, \`section {\`, \`footer {\` for a layout/position/fixed rule, because multiple such elements exist on a real page and a bare selector collides across every one of them (confirmed as a real bug: a bare \`nav { position: fixed; ... }\` rule also pinned an unrelated footer \`<nav class="footer-legal">\` to the top of the page, stacking an empty bar over the real header). The site's header \`<nav>\` MUST carry \`id="nav"\`, and every rule that positions or styles it as the header (\`position: fixed\`/\`sticky\`, its \`.scrolled\` state, any descendant rule, etc.) must be scoped to \`#nav\` — e.g. \`#nav\`, \`#nav.scrolled\` — never a bare \`nav\` selector. Any other \`<nav>\` on the page (a footer's legal-links nav, etc.) must never be affected by the header's own rules — it stays in normal document flow unless its own class explicitly says otherwise. The same scoping discipline applies to every other repeated element type on the page, not just nav.
+
+Every image element (\`<img>\`, and any \`<svg>\`/\`<video>\`) must be able to shrink to fit its container — never let a body-section image's own intrinsic size force its container wider than intended. A global \`img, svg, video { max-width: 100%; height: auto }\`-style rule (or equivalent per-element sizing) is expected somewhere in your CSS.
 
 LOCKED — THE PALETTE AND THE FONT FAMILY, NOT THE DESIGN: use ONLY the brand palette resolved from plan.brand (accent / bg / fg), provided below as literal CSS custom-property values — declare them (e.g. on \`:root\`) and use them for every color anywhere on the page; never a different or invented hex value. The canvas mode (light vs dark) is already resolved from the real scraped site, provided below — design WITH that mode, never against it. The font family is likewise already resolved (display + body, provided below with its exact embed snippet) — use ONLY that family for every heading, paragraph, label, and button on the page; never substitute a different family or invent your own. In every OTHER respect — layout, composition, sizing/hierarchy/pairing rhythm, motion, section count and order — the skill decides.
 
@@ -389,6 +392,13 @@ function buildTreeNavLines(nav, currentSlug) {
 
 function buildNavSpec(plan, currentSlug) {
   const pages = Array.isArray(plan?.pages) ? plan.pages : [];
+  // NOTE: this branch is dead for any real plan — plannerAgent.js's own
+  // output contract guarantees pages.length >= 1 (never 0) even for a
+  // genuinely single-page site. The real single-page anchor-nav fix lives
+  // in generateSite.js's post-generation block + buildSinglePageAnchorNav()
+  // above — it can't happen here, since this function runs BEFORE any
+  // page's real section ids exist (see generateSite.js's own stage
+  // ordering). Left in place, unmodified, as a harmless no-op.
   if (!pages.length) {
     return 'SITE NAVIGATION: no other pages in this plan — single-page site, so an in-page anchor nav (href="#section") is fine here.';
   }
@@ -538,13 +548,99 @@ Then, a \`\`\`html block containing ONLY the site's footer — a single self-con
 
 This header and footer will be injected VERBATIM, byte-for-byte identical, into every single page of the site — they must work correctly regardless of which page they end up on.`;
 
-function buildSharedChromeUserMessage({ plan, logoUrl }) {
+// Parallel to buildNavSpec()'s own multi-page-oriented text — NOT a
+// modification of buildNavSpec() itself (left fully untouched, per the
+// "existing multi-page logic must stay untouched" requirement). Used ONLY
+// when a real, extracted single-page anchor list is available (see
+// generateSite.js's post-generation single-page block) — buildNavSpec()'s
+// own multi-page framing text ("clean root-absolute paths", "never a
+// .html suffix") is actively wrong for anchor hrefs, so this is a
+// deliberately separate, small builder.
+function buildSinglePageNavSpecText(anchorEntries) {
+  const lines = anchorEntries.map((e) => `- ${e.label} → #${e.id}`);
+  return `SITE NAVIGATION (single-page site — this page's own real sections, use these EXACT in-page anchor links in the header nav):
+${lines.join('\n')}
+
+The header/nav MUST link using these exact in-page anchors (e.g. href="#${anchorEntries[0]?.id || 'section-id'}") — a real, working smooth-scroll to that section on this same page, never a page-navigation link, since there is only one page. EVERY item listed above must appear in the header nav.`;
+}
+
+// "home-hero" -> "Hero", "how-it-works" -> "How It Works" — last-resort
+// fallback only, when a real section id has no planner-provided navLabel
+// to use instead (guaranteed to fire at least once per real single-page
+// site — the mandatory contact-form section, added by OPERATING_MODE_BLOCK
+// independently of the planner's own sections array, never has a planner
+// match — confirmed against real generated output: test1's plan.json has
+// no "contact" entry in plan.pages[0].sections at all, yet the real HTML
+// has <section id="contact">).
+function humanizeSectionId(id) {
+  return id
+    .replace(/^home-/, '')
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+// Cheerio is already an established dependency (server/gen/crawler.js's own
+// scraper) — reused here rather than a fragile hand-rolled regex. Returns
+// every <section id="..."> in the real generated page, in the exact
+// document order they appear. Never throws — a parse failure degrades to
+// an empty array, same "post-processing helper never crashes the run"
+// convention as every other resilient function in this file.
+export function extractSectionIds(html) {
+  try {
+    const $ = cheerio.load(html);
+    const ids = [];
+    $('section[id]').each((_, el) => {
+      const id = $(el).attr('id');
+      if (id) ids.push(id);
+    });
+    return ids;
+  } catch (err) {
+    console.error(`[extractSectionIds] parse failed: ${err.message}`);
+    return [];
+  }
+}
+
+// Pure, deterministic — matches each REAL section id (from
+// extractSectionIds(), the actually-generated page) against the planner's
+// OWN section plan (plan.pages[0].sections, if present) to build a real
+// anchor-nav entry list, in the order sections actually appear on the
+// page. Confirmed reliable against real generated output: the planner's
+// own section.id values are exactly what the model uses as the real
+// <section id="..."> attribute (verified byte-for-byte against
+// server/gen/runs/test1/plan.json vs. its real HTML).
+//
+// Never throws. Three-tier resolution per real id:
+//  - a planner section with a matching id AND navSkip !== true -> use its
+//    navLabel if present, else humanizeSectionId(id) (an older plan
+//    predating the navLabel/navSkip schema addition still matches by id,
+//    just without a curated label).
+//  - a planner section with a matching id AND navSkip === true -> excluded
+//    entirely.
+//  - no planner match at all (guaranteed for the mandatory contact-form
+//    section, confirmed above) -> humanizeSectionId(id), always included,
+//    never silently dropped just because the planner didn't know about it.
+export function buildSinglePageAnchorNav(sections, sectionIds) {
+  const bySectionId = new Map((Array.isArray(sections) ? sections : []).map((s) => [s.id, s]));
+  const entries = [];
+  for (const id of sectionIds || []) {
+    const planned = bySectionId.get(id);
+    if (planned?.navSkip) continue;
+    const label = planned?.navLabel?.trim() || humanizeSectionId(id);
+    entries.push({ id, label });
+  }
+  return entries;
+}
+
+function buildSharedChromeUserMessage({ plan, logoUrl, singlePageAnchorNav }) {
   const tokens = resolveLockedTokens(plan);
   const font = resolveLockedFont(plan);
+  const navSpecText = singlePageAnchorNav && singlePageAnchorNav.length ? buildSinglePageNavSpecText(singlePageAnchorNav) : buildNavSpec(plan, null);
 
   return `You are building the SHARED HEADER AND FOOTER for a multi-page site — NOT a full page. This header (\`<nav id="nav">\`) and footer (\`<footer id="footer">\`) will be generated ONCE and then injected, byte-for-byte identical, into every page of the site (right after \`<body>\` and right before \`</body>\` respectively) — so they must be entirely self-contained and must not assume anything about what page content surrounds them.
 
-${buildNavSpec(plan, null)}
+${navSpecText}
 
 LOCKED BRAND TOKENS — REFERENCE THEM VIA CSS VARIABLES, NEVER INLINE A LITERAL HEX: every page this chrome gets injected into already declares these as CSS custom properties on \`:root\` (per the LOCKED BRAND TOKENS instruction elsewhere in this system) — your own \`<style>\` block must use \`var(--brand-bg, ...)\`, \`var(--brand-fg, ...)\`, \`var(--brand-accent, ...)\`, and \`var(--brand-accent-2, ...)\` for every color, never a hardcoded hex value written directly into your CSS anywhere. This is what keeps the header/footer on the exact same live tokens as the page body, so a later color edit can never drift them apart. Pass the resolved value below as each \`var()\`'s fallback (its second argument) — purely defensive, in case this fragment is ever rendered standalone outside a page that declares the variable — never used as a literal in place of the variable itself:
   --brand-bg: ${tokens.bg}
@@ -602,7 +698,7 @@ Build the shared header and footer now. Output EXACTLY two fenced \`\`\`html blo
 // before reporting ok:true — cheap, and the one thing that must never
 // silently slip through, since injectSharedChrome() below (and every page's
 // own CSS-scoping rules) depend on those exact ids existing.
-export async function buildSharedChrome({ plan, projectId, logoUrl, config }) {
+export async function buildSharedChrome({ plan, projectId, logoUrl, config, singlePageAnchorNav }) {
   if (!config?.models?.design) {
     throw new Error('buildSharedChrome: config.models.design is not set');
   }
@@ -613,7 +709,7 @@ export async function buildSharedChrome({ plan, projectId, logoUrl, config }) {
     model: config.models.design,
     max_tokens: 16000,
     system,
-    messages: [{ role: 'user', content: buildSharedChromeUserMessage({ plan, logoUrl }) }],
+    messages: [{ role: 'user', content: buildSharedChromeUserMessage({ plan, logoUrl, singlePageAnchorNav }) }],
   });
 
   let fullText = '';
@@ -719,6 +815,53 @@ export function injectSharedChrome(pageHtml, chrome) {
   return result;
 }
 
+// ==== base style reset (Fix A — deterministic, code-injected, never left
+// to per-page model chance) ====
+//
+// Confirmed as a real, empirically observed gap: two real generations were
+// checked directly — one included a bare `img { max-width: 100% }` reset
+// (server/gen/runs/globalsdo-2/html-site/index.html:58), the other relied
+// entirely on per-component wrapper rules that happen to work for that
+// run's own images (server/gen/runs/test1/html-site/services.html:490-496)
+// but aren't a guarantee for every section. Every real generated page's
+// <img> tags carry hardcoded width/height HTML attributes (echoed from the
+// image manifest's own width/height fields, OUTPUT_SHAPE_REMINDER above) —
+// without a max-width override, a failed/broken image still renders at its
+// full raw intrinsic size and can blow out a grid column. Same "resolved
+// once, guaranteed, in code" philosophy as resolveLockedTokens()/
+// resolveLockedFont()/injectSharedChrome() — never trust this to a prompt
+// instruction alone.
+const BASE_STYLE_RESET = `<style>img,svg,video{max-width:100%;height:auto;display:block}</style>`;
+
+// Strips any PREVIOUSLY injected reset block before re-inserting — same
+// idempotency reasoning as stripInjectedChrome() above, but simpler and
+// more reliable: the injected content here is a fixed, known constant, not
+// arbitrary model-generated markup, so an exact literal match (global flag,
+// in case more than one somehow exists) is unambiguous.
+function stripInjectedBaseStyleReset(pageHtml) {
+  return pageHtml.replace(/\s*<style>img,svg,video\{max-width:100%;height:auto;display:block\}<\/style>\s*/gi, '');
+}
+
+// Pure, deterministic. Inserts the fixed reset <style> tag immediately
+// after the opening <head> tag — GUARANTEED to exist exactly once in any
+// document buildHtmlPage()'s own OUTPUT_SHAPE_REMINDER already requires,
+// same anchor-point reliability principle injectSharedChrome() already
+// established for <body>/</body>. A missing <head> (should never happen
+// given that contract, but defended anyway) degrades to prepending the
+// reset at the document's very start rather than silently dropping it.
+//
+// Structurally disjoint from injectSharedChrome() (that only ever touches
+// <body>/</body>, this only ever touches <head>) — the two can be called in
+// either order with identical results; called together at every write site
+// injectSharedChrome() already runs from.
+export function injectBaseStyleReset(pageHtml) {
+  const stripped = stripInjectedBaseStyleReset(pageHtml);
+  const hasHead = /<head[^>]*>/i.test(stripped);
+  return hasHead
+    ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${BASE_STYLE_RESET}\n`)
+    : `${BASE_STYLE_RESET}\n${stripped}`;
+}
+
 // ==== edit mode (prompt-based section editing, "Option 3": whole page as
 // ground truth) ====
 //
@@ -810,6 +953,114 @@ export async function editHtmlPage({ existingHtml, editInstruction, plan, projec
     max_tokens: 64000,
     system,
     messages: [{ role: 'user', content: buildEditUserMessage({ existingHtml, editInstruction, plan, projectId, logoUrl }) }],
+  });
+
+  let fullText = '';
+  stream.on('text', (chunk) => {
+    fullText += chunk;
+  });
+  const final = await stream.finalMessage();
+  const stopReason = final.stop_reason;
+
+  const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
+  const htmlBlock = blocks.find((b) => b.lang === 'html') || blocks[0];
+
+  if (!htmlBlock || htmlBlock.lang !== 'html') {
+    const truncated = stopReason === 'max_tokens';
+    const error = truncated
+      ? `response was truncated at the max_tokens limit (64000) before the html block completed${trailingUnclosed ? ` — trailing unclosed \`\`\`${trailingUnclosed.lang || ''}\` block present` : ''}`
+      : `expected one fenced \`\`\`html block, found ${blocks.length} block(s)`;
+    return { ok: false, error, rawText: fullText, stopReason };
+  }
+
+  return { ok: true, htmlSource: htmlBlock.content.trim(), rawText: fullText, stopReason };
+}
+
+// ==== theme/palette/font re-render (additive — a THIRD sibling alongside
+// buildHtmlPage()/editHtmlPage(), sharing none of editHtmlPage()'s own
+// code) ====
+//
+// Deliberately NOT buildHtmlPage(): that function does a fresh build from
+// pageContent and always invents a NEW image manifest with new filenames
+// on every call (OUTPUT_SHAPE_REMINDER) — a theme edit never re-runs image
+// generation, so reusing it would produce a page referencing assets/
+// filenames that were never actually generated, breaking every image.
+// Deliberately NOT editHtmlPage()/buildEditUserMessage() either: that
+// function's own LOCKED BRAND TOKENS text says "reuse the exact same
+// values ... never a different or invented hex" — exactly backwards for a
+// call whose whole point is CHANGING those values, and rewriting that
+// contract would risk the ordinary content-edit path (see
+// routes/generations.js's theme-edit branch for why the two must never
+// share logic). This function instead reuses editHtmlPage()'s OWN
+// mechanism — the existing HTML as ground truth — so real image
+// references/copy/layout are naturally preserved, but with its own
+// dedicated prompt that REQUIRES the tokens to change, not stay the same.
+
+const THEME_RERENDER_OUTPUT_SHAPE = `OUTPUT SHAPE — exactly one fenced block, nothing else:
+
+A single \`\`\`html block containing the ENTIRE revised page as one complete, valid, self-contained HTML document — \`<!DOCTYPE html>\` through \`</html>\`, nothing before or after it. No JSON block, no image manifest — this re-theme must never introduce a new image that needs generating.`;
+
+function buildThemeReRenderUserMessage({ existingHtml, plan, projectId, logoUrl }) {
+  const tokens = resolveLockedTokens(plan);
+  const font = resolveLockedFont(plan);
+
+  return `CURRENT PAGE — this is the exact, complete, currently-live HTML document for this page.
+\`\`\`html
+${existingHtml}
+\`\`\`
+
+THE SITE'S LOCKED BRAND TOKENS AND/OR FONT HAVE CHANGED. Your job is to update this page so it correctly reflects the NEW values below — this is a deliberate, site-wide re-theme, not an ordinary edit, so you ARE expected to touch color and typography values throughout the page wherever they were derived from the OLD tokens.
+
+RE-THEME RULES — read carefully:
+- Update the \`:root\` CSS custom property declarations (\`--brand-bg\`, \`--brand-fg\`, \`--brand-accent\`, \`--brand-accent-2\` if present, \`--font-display\`, \`--font-body\`) to the NEW values below, and update every place in the page's CSS that used the OLD values (directly or via \`var()\`) so the whole page is visually consistent with the new palette/mode/font — including any color you previously derived FROM the old tokens (a hover shade, a muted text tone, a tinted background) rather than referencing a variable directly. Do not leave any old-mode color behind.
+- Do NOT touch page content, copy, section structure, or layout — only color/typography styling changes. Do not "improve" or reorganize anything.
+- Every existing \`assets/<filename>\` reference (an \`<img src>\`, a CSS \`background-image: url(...)\`) must remain EXACTLY as it is now — same filename, same location, same alt text. This re-theme must NOT introduce a NEW image reference of any kind.
+- Never remove or rename the header logo, the contact form, its \`PROJECT_ID\` constant, or its POST endpoint (\`https://studio.b2botix.ai/api/leads\`).
+- Keep the exact same document shape: one self-contained HTML file, all CSS still in the existing single \`<style>\` block, all JS still in the existing single \`<script>\` block.
+
+NEW LOCKED BRAND TOKENS (use these — they are DIFFERENT from what's currently in the page above; that is expected and correct):
+  --brand-bg: ${tokens.bg};
+  --brand-fg: ${tokens.fg};
+  --brand-accent: ${tokens.accent};
+${buildAccent2Line(tokens)}Canvas mode: ${tokens.mode} — design WITH this mode (light: dark text on the light bg; dark: light text on the dark bg).${buildAccent2Note(tokens)}
+
+NEW LOCKED FONT (use these — they are DIFFERENT from what's currently embedded; replace the \`<link>\`/preconnect snippet in \`<head>\` with this exact one):
+  Display face (headings, hero text): ${font.displayCss}
+  Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
+Paste this EXACT snippet into \`<head>\`, verbatim, replacing whatever font \`<link>\`/preconnect tags are currently there:
+${font.snippet}
+
+${buildLogoBlock(logoUrl, plan)}
+
+PROJECT_ID (must still appear as the exact JS constant in the page's contact-form script, unchanged): ${projectId}
+
+${THEME_RERENDER_OUTPUT_SHAPE}
+
+Apply the new theme now. Output EXACTLY one fenced block: \`\`\`html with the complete revised page document.`;
+}
+
+// { existingHtml, plan, projectId, logoUrl, config }. Same resilience
+// convention as editHtmlPage()/buildHtmlPage() — never throws for a bad/
+// malformed model response, degrades to { ok: false, error, rawText,
+// stopReason } instead. A setup problem still throws immediately.
+export async function applyThemeToPage({ existingHtml, plan, projectId, logoUrl, config }) {
+  if (!config?.models?.design) {
+    throw new Error('applyThemeToPage: config.models.design is not set');
+  }
+  if (!existingHtml || typeof existingHtml !== 'string') {
+    throw new Error('applyThemeToPage: existingHtml is required');
+  }
+  if (!projectId || typeof projectId !== 'string') {
+    throw new Error('applyThemeToPage: projectId is required');
+  }
+
+  const system = await buildSystemPrompt();
+
+  const stream = anthropic.messages.stream({
+    model: config.models.design,
+    max_tokens: 64000,
+    system,
+    messages: [{ role: 'user', content: buildThemeReRenderUserMessage({ existingHtml, plan, projectId, logoUrl }) }],
   });
 
   let fullText = '';
@@ -945,5 +1196,112 @@ export async function resolveEditScope({ instruction, pages }, config) {
   } catch (err) {
     console.error(`[resolveEditScope] falling back to ALL ${allSlugs.length} page(s) after failure: ${err.message}`);
     return allSlugs;
+  }
+}
+
+// ==== theme/palette/font edit detection (additive — a SIBLING of
+// resolveEditScope() above, never modifying it) ====
+//
+// Lets a user describe a site-wide theme/palette/font change in plain
+// language ("make the whole site light", "use a blue accent") and have it
+// applied deterministically in code instead of being handed to the
+// per-page edit model, which currently has to fight its own "reuse the
+// exact same [locked] values" instruction to comply — wasted cost and an
+// unreliable outcome. Mirrors resolveEditScope()'s shape exactly: one
+// streaming call (never anthropic.messages.create()), config.models.planner,
+// strict JSON output, fence-stripped before parsing.
+
+const THEME_EDIT_SYSTEM_PROMPT = `You are the theme/palette/font-detection stage of a website editing pipeline. A user has described, in plain language, a change to make to their already-generated website. Your only job is to decide whether this instruction is a SITE-WIDE THEME, COLOR PALETTE, or FONT change — as opposed to an ordinary content/layout/copy edit — and if it is, extract the specific target values it implies. You do not make the change yourself.
+
+A THEME/PALETTE/FONT edit is one that asks to change the site's overall light/dark mode, its brand colors, or its typography — e.g. "make the whole site light", "switch to dark mode", "change the accent color to green", "use a different font everywhere". It is NOT a theme edit if it's about page content, copy, layout, a specific section, an image, or anything scoped to one part of the site rather than the site's locked visual tokens.
+
+Given the instruction, decide:
+- "isThemeEdit": true only if the instruction is clearly asking for a site-wide theme/palette/font change. If genuinely ambiguous or clearly about something else, false.
+- "mode": "light" or "dark" if the instruction asks for a specific canvas mode (e.g. "make it light", "dark mode", "make the background white/black"), else null. Never guess a mode from a color name alone unless the instruction is explicitly about the canvas/background.
+- "accent": a "#rrggbb" hex value ONLY if the instruction names a specific color for the primary accent. If it names a color by word only ("blue", "green"), pick a reasonable, real, saturated hex for that color name. null if no accent change was requested.
+- "accent2": same rules as "accent", for a SECONDARY/hover accent, only if the instruction specifically asks for a second color. null otherwise — never fabricate one just because a primary color was given.
+- "headingFont"/"bodyFont": a real Google Font family name ONLY if the instruction names a specific font — headingFont for a heading/display-face request, bodyFont for a body-copy request, both if the instruction asks generically without specifying a role. null for whichever role wasn't mentioned.
+
+Output STRICT JSON only — no prose, no markdown code fence, no commentary before or after it — a single JSON object matching exactly this shape:
+{ "isThemeEdit": false, "mode": null, "accent": null, "accent2": null, "headingFont": null, "bodyFont": null }
+
+If isThemeEdit is false, every other field must be null. Never return isThemeEdit: true with every other field also null — if you can't identify ANY concrete target value, this isn't actionable as a theme edit; return isThemeEdit: false instead so it falls through to the normal content-edit path.`;
+
+function buildThemeEditUserMessage(instruction) {
+  return `EDIT INSTRUCTION (plain language, from the user):
+${instruction}
+
+Decide whether this is a theme/palette/font edit and extract any target values. Output ONLY the JSON object, nothing else.`;
+}
+
+// resolveThemeEdit(instruction, config) — deliberately the OPPOSITE default
+// bias from resolveEditScope(): that function defaults to "apply to every
+// page" on failure/ambiguity, since over-applying an edit to an extra page
+// is a small, recoverable cost. Here, failure/ambiguity defaults to
+// { isThemeEdit: false, ... } — misclassifying an ordinary content edit as
+// a theme edit would divert it onto a much more expensive, more
+// consequential branch (a full site-wide re-render) instead of the
+// existing, always-worked content-edit path, so the safe default is to
+// fall through to that path rather than trigger the new one.
+//
+// A setup problem (missing config) still throws immediately — a caller
+// bug, not a model-response issue, same distinction every other resolver
+// in this file draws. (routes/generations.js additionally wraps its own
+// call site in try/catch, so even a setup bug degrades to isThemeEdit:false
+// there rather than 500ing the request — see that file's own comment.)
+export async function resolveThemeEdit(instruction, config) {
+  if (!config?.models?.planner) {
+    throw new Error('resolveThemeEdit: config.models.planner is not set');
+  }
+  if (!instruction || typeof instruction !== 'string' || !instruction.trim()) {
+    throw new Error('resolveThemeEdit: instruction is required');
+  }
+
+  const fallback = { isThemeEdit: false, mode: null, accent: null, accent2: null, headingFont: null, bodyFont: null };
+
+  try {
+    const stream = anthropic.messages.stream({
+      model: config.models.planner,
+      max_tokens: 500,
+      system: THEME_EDIT_SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: buildThemeEditUserMessage(instruction) }],
+    });
+
+    let fullText = '';
+    stream.on('text', (chunk) => {
+      fullText += chunk;
+    });
+    await stream.finalMessage();
+
+    const stripped = fullText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+
+    const parsed = JSON.parse(stripped);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('response was not a JSON object');
+    }
+    if (!parsed.isThemeEdit) return fallback;
+
+    const mode = parsed.mode === 'light' || parsed.mode === 'dark' ? parsed.mode : null;
+    const accent = isValidHexColor(parsed.accent) ? parsed.accent.trim().toLowerCase() : null;
+    const accent2 = isValidHexColor(parsed.accent2) ? parsed.accent2.trim().toLowerCase() : null;
+    const headingFont = typeof parsed.headingFont === 'string' && parsed.headingFont.trim() ? parsed.headingFont.trim() : null;
+    const bodyFont = typeof parsed.bodyFont === 'string' && parsed.bodyFont.trim() ? parsed.bodyFont.trim() : null;
+
+    // Defensive, same "don't trust the model's structured output blindly"
+    // principle as resolveEditScope()'s own slug-validation: isThemeEdit:
+    // true with nothing to actually apply is a degenerate response, not a
+    // real theme edit.
+    if (!mode && !accent && !accent2 && !headingFont && !bodyFont) {
+      return fallback;
+    }
+
+    return { isThemeEdit: true, mode, accent, accent2, headingFont, bodyFont };
+  } catch (err) {
+    console.error(`[resolveThemeEdit] falling back to isThemeEdit:false after failure: ${err.message}`);
+    return fallback;
   }
 }

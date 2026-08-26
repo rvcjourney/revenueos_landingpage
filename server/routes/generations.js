@@ -10,7 +10,8 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope, injectSharedChrome } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset } from '../gen/htmlAgent.js';
+import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
@@ -113,9 +114,10 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
   // canonical one, so this can never stack a duplicate copy on top of
   // whatever editHtmlPage()'s own EDIT RULES preserved from the original.
   const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
+  const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
 
   try {
-    await fs.writeFile(filePath, finalHtml, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithReset, 'utf8');
   } catch (err) {
     return { slug, fileName, ok: false, error: `Edit succeeded but writing the file back failed: ${err.message}` };
   }
@@ -143,6 +145,148 @@ async function loadSharedChrome(projectId) {
   } catch {
     return null;
   }
+}
+
+// Cheap, code-only, zero-API-cost first pass for the theme-edit branch
+// below — a pure NEGATIVE filter: if none of these words appear anywhere
+// in the instruction, it's confidently NOT a theme/palette/font edit, and
+// resolveThemeEdit() (a real Claude call, htmlAgent.js) is skipped
+// entirely. This is the actual cost saving — the overwhelming majority of
+// edit instructions ("fix the services hero", "add a testimonials
+// section") never mention any of these words, so most edits never pay for
+// even the small classifier call. A keyword MATCH does not by itself
+// confirm a theme edit (e.g. "the light gray button" matches "light" but
+// isn't site-wide) — it only means "worth asking the real classifier."
+const THEME_KEYWORD_RE = /\b(light|dark|white|black|theme|colou?r|font|typeface|accent|palette)\b/i;
+function mightBeThemeEdit(instruction) {
+  return THEME_KEYWORD_RE.test(instruction || '');
+}
+
+// Handles a detected theme/palette/font edit end to end — a SEPARATE
+// branch from the content-edit logic in POST /:id/edit below, sharing none
+// of its mutating code. Mutates plan.brand with only the fields themeEdit
+// actually resolved, persists plan.json (the only other write site is
+// generateSite.js:308, at initial generation — never overlapping in time,
+// since a project's generation always finishes before any edit against it
+// is reachable), regenerates shared-chrome.json via a standalone
+// buildSharedChrome() call, then re-renders every page via
+// applyThemeToPage() (htmlAgent.js) and re-stamps the new chrome onto each.
+async function applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit }) {
+  // (a) mutate plan.brand — only the fields the classifier resolved; every
+  // other existing field (colors, fonts.detected, logo, any override not
+  // mentioned by this instruction) passes through untouched via the spread.
+  plan.brand = {
+    ...plan.brand,
+    ...(themeEdit.mode ? { themeOverride: themeEdit.mode } : {}),
+    ...(themeEdit.accent ? { primaryOverride: themeEdit.accent } : {}),
+    ...(themeEdit.accent2 ? { secondaryOverride: themeEdit.accent2 } : {}),
+    ...(themeEdit.headingFont ? { headingFontOverride: themeEdit.headingFont } : {}),
+    ...(themeEdit.bodyFont ? { bodyFontOverride: themeEdit.bodyFont } : {}),
+  };
+
+  await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Applying the new theme…' });
+
+  // (b) persist plan.json
+  const planPath = path.join(genConfig.runDir(gen.project_id), 'plan.json');
+  try {
+    await fs.writeFile(planPath, JSON.stringify(plan, null, 2) + '\n');
+  } catch (err) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Could not save the updated theme: ${err.message}` });
+    return { status: 500, body: { error: `Could not save the updated theme: ${err.message}` } };
+  }
+
+  // (c) regenerate shared-chrome.json — buildSharedChrome() is standalone-
+  // callable, same one-retry convention generateSite.js itself uses.
+  await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Redesigning the header and footer for the new theme…' });
+  let newChrome;
+  try {
+    newChrome = await buildSharedChrome({ plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig });
+    if (!newChrome.ok) {
+      console.error(`[theme-edit] chrome regeneration failed for generation ${generationId}, retrying once: ${newChrome.error}`);
+      newChrome = await buildSharedChrome({ plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig });
+    }
+  } catch (err) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while regenerating the header/footer: ${err.message}` });
+    return { status: 502, body: { error: `Theme change failed while regenerating the header/footer: ${err.message}` } };
+  }
+  if (!newChrome.ok) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while regenerating the header/footer: ${newChrome.error}` });
+    return { status: 502, body: { error: `Theme change failed while regenerating the header/footer: ${newChrome.error}` } };
+  }
+  const sharedChromePath = path.join(genConfig.runDir(gen.project_id), 'shared-chrome.json');
+  try {
+    await fs.writeFile(sharedChromePath, JSON.stringify({ navFragment: newChrome.navFragment, footerFragment: newChrome.footerFragment }, null, 2) + '\n');
+  } catch (err) {
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while saving the new header/footer: ${err.message}` });
+    return { status: 500, body: { error: `Theme change failed while saving the new header/footer: ${err.message}` } };
+  }
+
+  // (d) re-render every page with the new tokens, re-stamping the new
+  // chrome onto each — see applyThemeToPage()'s own comment for why it's a
+  // dedicated function, not buildHtmlPage() or editHtmlPage().
+  const pages = Array.isArray(plan?.pages) && plan.pages.length ? plan.pages : [{ slug: '/', title: 'Home', navLabel: 'Home' }];
+  await setEditStatus(generationId, gen.stage, 'running', { subStage: `Applying the new theme to ${pages.length} page(s)…` });
+
+  const results = [];
+  for (const page of pages) {
+    const htmlFileName = slugToHtmlFileName(page.slug);
+    const filePath = path.join(siteDir, htmlFileName);
+
+    let existingHtml;
+    try {
+      existingHtml = await fs.readFile(filePath, 'utf8');
+    } catch (err) {
+      results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Page not found on disk: ${err.message}` });
+      continue;
+    }
+
+    let result;
+    try {
+      result = await applyThemeToPage({ existingHtml, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig });
+    } catch (err) {
+      results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render failed: ${err.message}` });
+      continue;
+    }
+    if (!result.ok) {
+      results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render failed: ${result.error}` });
+      continue;
+    }
+
+    const finalHtml = injectSharedChrome(result.htmlSource, newChrome);
+    const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
+    try {
+      await fs.writeFile(filePath, finalHtmlWithReset, 'utf8');
+    } catch (err) {
+      results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render succeeded but writing the file back failed: ${err.message}` });
+      continue;
+    }
+
+    results.push({ slug: page.slug, fileName: htmlFileName, ok: true });
+  }
+
+  const succeeded = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+
+  if (!succeeded.length) {
+    const summary = failed.map((r) => `${r.slug}: ${r.error}`).join('; ');
+    await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: summary });
+    return { status: 502, body: { error: `Theme change failed for all ${failed.length} page(s): ${summary}`, results } };
+  }
+
+  await setEditStatus(
+    generationId,
+    gen.stage,
+    'done',
+    failed.length ? { errorMessage: `${failed.length} of ${results.length} page(s) failed to re-theme: ${failed.map((r) => r.slug).join(', ')}` } : {}
+  );
+
+  const { error: themeFlagError } = await supabase
+    .from('lpb_projects')
+    .update({ has_unpublished_edits: true })
+    .eq('id', gen.project_id);
+  if (themeFlagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', themeFlagError);
+
+  return { status: 200, body: { ok: true, results, themeEdit: true } };
 }
 
 // Shared by POST /:id/edit/scope (below) and the multi-page branch of
@@ -485,6 +629,27 @@ router.post('/:id/edit/scope', async (req, res) => {
     console.error(`Failed to read plan.json for scope resolution on generation ${generationId}:`, err.message);
   }
 
+  // Theme/palette/font edits are unconditionally site-wide — every real
+  // page gets touched, never a subset — so when the same hybrid detection
+  // POST /:id/edit itself uses says this instruction is a theme edit, skip
+  // resolveScopeSlugs()/resolveEditScope() (a content-specific concept)
+  // entirely and report every real page directly. Same { slug, title,
+  // navLabel } response shape the existing frontend confirmation UI
+  // already expects, so it needs no changes to correctly show "This will
+  // update N pages…" for a theme edit too.
+  if (mightBeThemeEdit(instruction)) {
+    let themeEdit = { isThemeEdit: false };
+    try {
+      themeEdit = await resolveThemeEdit(instruction, genConfig);
+    } catch (err) {
+      console.error(`[theme-edit] scope-preview classification failed for generation ${generationId}: ${err.message}`);
+    }
+    if (themeEdit.isThemeEdit) {
+      const allPages = Array.isArray(plan?.pages) && plan.pages.length ? plan.pages : [{ slug: '/', title: 'Home', navLabel: 'Home' }];
+      return res.json({ pages: allPages.map((p) => ({ slug: p.slug, title: p.title || p.slug, navLabel: p.navLabel || p.title || p.slug })) });
+    }
+  }
+
   let scopePages;
   let scopedSlugs;
   try {
@@ -589,6 +754,26 @@ router.post('/:id/edit', async (req, res) => {
   // unlikely — one read, reused).
   const chrome = await loadSharedChrome(gen.project_id);
 
+  // ---- Theme/palette/font edit detection (additive). A cheap keyword
+  // pre-check first — most edit instructions never mention any of these
+  // words, so most edits never pay for the classifier call at all.
+  // Deliberately biased toward isThemeEdit:false on any doubt — see
+  // htmlAgent.js's resolveThemeEdit() and this file's applyThemeEdit() for
+  // the full reasoning. ----
+  let themeEdit = { isThemeEdit: false, mode: null, accent: null, accent2: null, headingFont: null, bodyFont: null };
+  if (mightBeThemeEdit(instruction)) {
+    try {
+      themeEdit = await resolveThemeEdit(instruction, genConfig);
+    } catch (err) {
+      console.error(`[theme-edit] classification failed for generation ${generationId}, falling through to content edit: ${err.message}`);
+    }
+  }
+
+  if (themeEdit.isThemeEdit) {
+    const { status, body } = await applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit });
+    return res.status(status).json(body);
+  }
+
   // Open-ended scope (Stage 1, backend only — see resolveEditScope() in
   // server/gen/htmlAgent.js): a non-empty `page` is the escape hatch, still
   // honored exactly as before even though the UI will stop sending one —
@@ -664,9 +849,10 @@ router.post('/:id/edit', async (req, res) => {
   // function's comment for why this is always safe to call, never a
   // duplicate-chrome risk.
   const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
+  const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
 
   try {
-    await fs.writeFile(filePath, finalHtml, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithReset, 'utf8');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });

@@ -10,7 +10,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock } from '../gen/htmlAgent.js';
 import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -76,7 +76,7 @@ async function setEditStatus(generationId, stage, status, { subStage = null, err
 // returning ok:false, the write-back failing) resolves to
 // { slug, fileName, ok: false, error }, so the loop below never needs its
 // own try/catch around a call to this.
-async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, config, chrome }) {
+async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, config, chrome, heroStyle }) {
   const filePath = path.join(siteDir, fileName);
 
   let existingHtml;
@@ -115,9 +115,10 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
   // whatever editHtmlPage()'s own EDIT RULES preserved from the original.
   const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
+  const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, slug !== '/' ? heroStyle : null);
 
   try {
-    await fs.writeFile(filePath, finalHtmlWithReset, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithHero, 'utf8');
   } catch (err) {
     return { slug, fileName, ok: false, error: `Edit succeeded but writing the file back failed: ${err.message}` };
   }
@@ -147,6 +148,23 @@ async function loadSharedChrome(projectId) {
   }
 }
 
+// Loads home's captured hero style (server/gen/generateSite.js writes
+// runs/<projectId>/hero-style.json once, right after home's HTML first
+// succeeds — see that file's own comment). Same tolerance as
+// loadSharedChrome() above: missing/unreadable/incomplete degrades to
+// null rather than failing the edit — an older run predating this
+// feature, or one whose extractHeroStyle() found nothing to capture,
+// simply skips the hero lock, same as it always has.
+async function loadHeroStyle(projectId) {
+  try {
+    const raw = await fs.readFile(path.join(genConfig.runDir(projectId), 'hero-style.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed?.css ? { markup: parsed.markup || '', css: parsed.css } : null;
+  } catch {
+    return null;
+  }
+}
+
 // Cheap, code-only, zero-API-cost first pass for the theme-edit branch
 // below — a pure NEGATIVE filter: if none of these words appear anywhere
 // in the instruction, it's confidently NOT a theme/palette/font edit, and
@@ -171,7 +189,7 @@ function mightBeThemeEdit(instruction) {
 // is reachable), regenerates shared-chrome.json via a standalone
 // buildSharedChrome() call, then re-renders every page via
 // applyThemeToPage() (htmlAgent.js) and re-stamps the new chrome onto each.
-async function applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit }) {
+async function applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit, heroStyle }) {
   // (a) mutate plan.brand — only the fields the classifier resolved; every
   // other existing field (colors, fonts.detected, logo, any override not
   // mentioned by this instruction) passes through untouched via the spread.
@@ -254,8 +272,9 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
 
     const finalHtml = injectSharedChrome(result.htmlSource, newChrome);
     const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
+    const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, page.slug !== '/' ? heroStyle : null);
     try {
-      await fs.writeFile(filePath, finalHtmlWithReset, 'utf8');
+      await fs.writeFile(filePath, finalHtmlWithHero, 'utf8');
     } catch (err) {
       results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render succeeded but writing the file back failed: ${err.message}` });
       continue;
@@ -753,6 +772,7 @@ router.post('/:id/edit', async (req, res) => {
   // theoretically race a shared-chrome.json write elsewhere, however
   // unlikely — one read, reused).
   const chrome = await loadSharedChrome(gen.project_id);
+  const heroStyle = await loadHeroStyle(gen.project_id);
 
   // ---- Theme/palette/font edit detection (additive). A cheap keyword
   // pre-check first — most edit instructions never mention any of these
@@ -770,7 +790,7 @@ router.post('/:id/edit', async (req, res) => {
   }
 
   if (themeEdit.isThemeEdit) {
-    const { status, body } = await applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit });
+    const { status, body } = await applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit, heroStyle });
     return res.status(status).json(body);
   }
 
@@ -850,9 +870,10 @@ router.post('/:id/edit', async (req, res) => {
   // duplicate-chrome risk.
   const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
+  const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, fileName === 'index.html' ? null : heroStyle);
 
   try {
-    await fs.writeFile(filePath, finalHtmlWithReset, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithHero, 'utf8');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });
@@ -901,7 +922,7 @@ router.post('/:id/edit', async (req, res) => {
   for (const slug of scopedSlugs) {
     const fileName = pageInputToFileName(slug);
     results.push(
-      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, chrome })
+      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, chrome, heroStyle })
     );
   }
 

@@ -64,7 +64,9 @@ SHARED HEADER & FOOTER — DO NOT BUILD THEM YOURSELF: this site's header (\`<na
 
 Every site includes a working contact form (fields: Name, Email, Phone, Company, Message) at the end of the home page and on the Contact page — the same form design in both places. Build it as a real HTML \`<form>\` styled with the brand tokens, paired with a clear submit button using the site's primary CTA styling. On submit, prevent the default form submission and use vanilla JS \`fetch\` to POST JSON to \`https://studio.b2botix.ai/api/leads\` with body \`{ projectId, name, email, phone, company, message }\`. The \`projectId\` value is provided to you as PROJECT_ID below — declare it as a literal JS constant in the page's \`<script>\` block (e.g. \`const PROJECT_ID = "...";\`) and use that constant as \`projectId\` in the POST body; it is REQUIRED — the endpoint 400s without it — so it must never be omitted, invented, or a different value. Show a simple inline success message on a 2xx response, and a simple inline error message otherwise (use the response body's \`error\` string when present, a generic fallback otherwise) — this is the real endpoint's actual response contract, do not invent a different one. Place the resolved CONTACT details (email/phone/address/social) near the form, not folded invisibly into it. Note: submissions only succeed when the page is actually served from its real deployed \`*.b2botix.ai\` (or connected custom) domain — the live endpoint's CORS policy only allows those origins. Build the form correctly for that deployed context; do not add any workaround for a local/file:// preview being unable to submit — that limitation is expected, not a bug to route around.
 
-HERO QUALITY FLOOR — guarantees required, composition still yours: whatever layout, alignment, and height you choose for the hero (centered, split, left-aligned, full-bleed, asymmetric — the skill's own Design direction decides), it must clear five bars: (1) the headline contains at least one short phrase set in --brand-accent (a color-fill, underline, or highlight treatment — your choice of word(s) and technique, never the whole headline in accent, per the skill's own "rare doses" rule); (2) any lede/subhead paragraph is capped to a readable measure (roughly 60-70ch, or an equivalent max-width in the unit you're already using) rather than stretching edge-to-edge; (3) the hero has deliberate vertical breathing room above and below its content, not copy jammed against the viewport edge or the section beneath it; (4) if hero text sits over the generated hero image, apply a deliberate contrast treatment behind it — a gradient, scrim, or translucent panel in the brand's own tone, tuned so the text passes the quality floor's real-contrast rule (4.5:1 body, 3:1 large text) against the image's actual content, not assumed; (5) the primary CTA in the hero is visually prominent — sized and styled so it reads as the obvious next action, using the accent per the skill's own restraint rule, not a same-weight link buried among other text. These are floors, not a template: two sites following all five can still look completely different from each other.`;
+HERO QUALITY FLOOR — guarantees required, composition still yours: whatever layout, alignment, and height you choose for the hero (centered, split, left-aligned, full-bleed, asymmetric — the skill's own Design direction decides), it must clear five bars: (1) the headline contains at least one short phrase set in --brand-accent (a color-fill, underline, or highlight treatment — your choice of word(s) and technique, never the whole headline in accent, per the skill's own "rare doses" rule); (2) any lede/subhead paragraph is capped to a readable measure (roughly 60-70ch, or an equivalent max-width in the unit you're already using) rather than stretching edge-to-edge; (3) the hero has deliberate vertical breathing room above and below its content, not copy jammed against the viewport edge or the section beneath it; (4) if hero text sits over the generated hero image, apply a deliberate contrast treatment behind it — a gradient, scrim, or translucent panel in the brand's own tone, tuned so the text passes the quality floor's real-contrast rule (4.5:1 body, 3:1 large text) against the image's actual content, not assumed; (5) the primary CTA in the hero is visually prominent — sized and styled so it reads as the obvious next action, using the accent per the skill's own restraint rule, not a same-weight link buried among other text. These are floors, not a template: two sites following all five can still look completely different from each other.
+
+HERO SKELETON — MANDATORY STRUCTURE, YOUR OWN CONTENT: every page's hero must be built using this EXACT wrapper structure and class names, nothing renamed or restructured — a \`<section class="page-hero">\` containing, in order: a \`<div class="page-hero-bg">\` (the background image layer, only if this page's hero has one), a \`<div class="page-hero-scrim">\` (the contrast/gradient overlay, only if text sits over that image), a \`<div class="page-hero-content">\` (the positioning wrapper — alignment lives on this element), containing a \`<div class="page-hero-inner">\` (the content box), inside which: your kicker as \`<span class="page-hero-kicker">\` or \`<p class="page-hero-kicker">\`, the \`<h1>\`, any lede/body copy, and a \`<div class="page-hero-actions">\` wrapping the CTA button(s). This is a real, load-bearing contract, not stylistic advice: this site's visual consistency across every page is enforced automatically by targeting these exact class names against whatever you build — using different ones, or a different structure, silently breaks that guarantee for this specific page, leaving its hero looking inconsistent with the rest of the site. Fill every element with THIS page's own real content (headline, kicker text, body copy, image) — never invent or copy another page's copy — but the wrapper structure and class names themselves must match exactly, on every page including Home.`;
 
 async function buildSystemPrompt() {
   const skillText = await loadSkillText();
@@ -326,10 +328,33 @@ Render it inside a fixed-height container (e.g. a fixed-height box sized to the 
 
 function buildSharedContextBlock(sharedContext) {
   if (sharedContext) {
+    // heroStyle.css is never shown here — it's injected deterministically
+    // after generation (injectHeroLock() below), so showing it in the
+    // prompt would be redundant at best. heroStyle.markup IS shown — a
+    // concrete real example to reproduce is a materially stronger signal
+    // than an abstract rule (see HERO SKELETON above), and matching the
+    // structure is what actually determines whether the CSS-injection
+    // guarantee has anything real to apply to (see injectHeroLock()'s own
+    // comment).
+    const { heroStyle, ...contentOnly } = sharedContext;
+    const heroReference = heroStyle
+      ? `\n\nHOME'S HERO — REPRODUCE THIS EXACT STRUCTURE (see HERO SKELETON above): this is the home page's own hero markup, captured verbatim. Use the SAME class names in the SAME structure shown here, filled with THIS page's own content (headline, kicker text, body copy, image) — never home's copy, never a different skeleton. The visual look (alignment, kicker treatment, scrim, hero animation) will be forced to match this automatically regardless of what you write inside these elements, so getting the structure right is what actually matters here — do not invent a different one.\n\`\`\`html\n${heroStyle.markup}\n\`\`\``
+      : '';
     return `SHARED CONTEXT (already established by the home page — reuse this site name, tagline register, and established language; this page must read as belonging to the same site):
-${JSON.stringify(sharedContext, null, 2)}`;
+${JSON.stringify(contentOnly, null, 2)}${heroReference}`;
   }
   return `SHARED CONTEXT: none yet — this is the first page being built (normally Home). The site name/tagline register/language you establish here becomes the standard every later page inherits, so write deliberately.`;
+}
+
+// Rebuild note for the bounded structural retry (generateSite.js) — a
+// subpage whose first attempt didn't use the mandated hero skeleton gets
+// this appended to its SECOND attempt's user message, escalating from
+// "here's an example" to "you must reproduce this."
+export function buildHeroStructureRetryNote(heroStyle) {
+  return `HERO STRUCTURE CORRECTION — MANDATORY, not a suggestion: your previous attempt for this page did not use the required hero skeleton (see HERO SKELETON above and HOME'S HERO below). Rebuild this page's hero wrapped in the EXACT structure and class names shown here, filling in only THIS page's own headline/kicker text/body copy/image — never home's copy:
+\`\`\`html
+${heroStyle.markup}
+\`\`\``;
 }
 
 const OUTPUT_SHAPE_REMINDER = `OUTPUT SHAPE — exactly two fenced blocks, nothing else:
@@ -412,7 +437,7 @@ ${lines.join('\n')}
 The header/nav MUST link using these exact clean root-absolute paths (e.g. href="/services", "/" for home) — never a .html suffix, never a relative filename. Do NOT use in-page anchors (href="#section") for cross-page navigation — anchors remain allowed ONLY for jumping to a section within the CURRENT page itself (e.g. a hero CTA scrolling to a lower section on this same page), never as a stand-in for a link to a different page. An item listed with an indented sub-item below it is a DROPDOWN: build it as a real, accessible dropdown menu — the parent label is itself a real link to its own clean path (from the list above), and the indented items appear in the dropdown beneath it, each linking to its own clean path. EVERY page listed above must appear in the header nav (nested items appear inside their parent's dropdown, not as separate top-level links), including the current page — it may be marked active/styled differently, but it still renders as a real link, never omitted.`;
 }
 
-function buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl }) {
+function buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl, heroStructureNote }) {
   const tokens = resolveLockedTokens(plan);
   const font = resolveLockedFont(plan);
 
@@ -446,7 +471,7 @@ PROJECT_ID (see OPERATING MODE above — declare this EXACT string as a JS const
 
 ${buildSharedContextBlock(sharedContext)}
 
-${OUTPUT_SHAPE_REMINDER}
+${heroStructureNote ? `${heroStructureNote}\n\n` : ''}${OUTPUT_SHAPE_REMINDER}
 
 Build this page now, following SKILL.md/references above and OPERATING MODE. Output EXACTLY two fenced blocks and nothing else: first \`\`\`json with the image manifest, then \`\`\`html with the complete page document.`;
 }
@@ -459,7 +484,7 @@ Build this page now, following SKILL.md/references above and OPERATING MODE. Out
 // can report one page's failure and continue with the rest. A setup
 // problem (missing config/arguments) still throws immediately — that is a
 // caller bug, not a model-response issue.
-export async function buildHtmlPage({ page, pageContent, plan, sharedContext, projectId, logoUrl, config }) {
+export async function buildHtmlPage({ page, pageContent, plan, sharedContext, projectId, logoUrl, config, heroStructureNote }) {
   if (!config?.models?.design) {
     throw new Error('buildHtmlPage: config.models.design is not set');
   }
@@ -479,7 +504,7 @@ export async function buildHtmlPage({ page, pageContent, plan, sharedContext, pr
     model: config.models.design,
     max_tokens: 64000,
     system,
-    messages: [{ role: 'user', content: buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl }) }],
+    messages: [{ role: 'user', content: buildUserMessage({ page, pageContent, plan, sharedContext, projectId, logoUrl, heroStructureNote }) }],
   });
 
   let fullText = '';
@@ -860,6 +885,196 @@ export function injectBaseStyleReset(pageHtml) {
   return hasHead
     ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${BASE_STYLE_RESET}\n`)
     : `${BASE_STYLE_RESET}\n${stripped}`;
+}
+
+// ==== hero lock (home-decides, subpages-inherit — deterministic, code-
+// injected, never left to per-page model chance) ====
+//
+// Same root cause as chrome/base-reset: real evidence (server/gen/runs/
+// test1/html-site/index.html vs services.html) confirmed hero alignment,
+// kicker treatment, and scrim darkness genuinely diverge across pages of
+// the same site — each page is an independent Claude call with no visual
+// carryover. Unlike chrome, the hero has genuinely per-page CONTENT (a
+// different headline on every page), so this can't be a byte-identical
+// stamp — only the VISUAL CSS is locked; the model still writes its own
+// content into the mandated skeleton (HERO SKELETON, above).
+
+const HERO_LOCK_CLASSES = [
+  'page-hero',
+  'page-hero-bg',
+  'page-hero-scrim',
+  'page-hero-content',
+  'page-hero-inner',
+  'page-hero-kicker',
+  'page-hero-actions',
+];
+
+// Same brace-depth-counting technique as server/pseo/readSite.js's
+// extractBalancedBlock() — not a real CSS parser, best-effort structural
+// extraction, same accepted convention already used in this codebase for
+// this exact class of problem (pull one known block out of unstructured
+// text without a full parser dependency).
+function extractBalancedCss(text, startIndex, maxLength = 4000) {
+  const openIdx = text.indexOf('{', startIndex);
+  if (openIdx === -1) return null;
+  let depth = 0;
+  for (let i = openIdx; i < text.length && i < openIdx + maxLength; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}') {
+      depth--;
+      if (depth === 0) return text.slice(startIndex, i + 1);
+    }
+  }
+  return null;
+}
+
+// Finds every top-level rule in `text` whose selector references a
+// mandated hero class — used both directly (top-level scan) and against
+// just the INSIDE of an @media block (see extractHeroStyle() below), so a
+// responsive override is re-synthesized with ONLY the matched hero rules,
+// never an unrelated neighbor rule that happens to share the breakpoint.
+function collectClassRules(text) {
+  const found = [];
+  const spans = [];
+  const overlaps = (start) => spans.some(([s, e]) => start >= s && start < e);
+  for (const cls of HERO_LOCK_CLASSES) {
+    const classRe = new RegExp(`[^{}]*\\.${cls}(?![\\w-])[^{]*\\{`, 'g');
+    let cm;
+    while ((cm = classRe.exec(text))) {
+      if (overlaps(cm.index)) continue;
+      const rule = extractBalancedCss(text, cm.index);
+      if (rule) {
+        found.push(rule);
+        spans.push([cm.index, cm.index + rule.length]);
+      }
+    }
+  }
+  return found;
+}
+
+// Best-effort extraction of home's captured hero markup + CSS. Never
+// throws — every failure mode (no .page-hero, no <style> block, .page-hero
+// present but none of the mandated classes actually used, malformed HTML)
+// returns null so the caller degrades to "no lock, today's behavior,"
+// never breaks.
+export function extractHeroStyle(htmlSource) {
+  try {
+    const $ = cheerio.load(htmlSource);
+    const heroEl = $('.page-hero').first();
+    if (!heroEl.length) return null;
+    const markup = $.html(heroEl).trim();
+    if (!markup) return null;
+
+    const styleText = $('style').map((_, el) => $(el).html() || '').get().join('\n');
+    if (!styleText) return null;
+
+    const rules = [];
+
+    // Pass 1: @media blocks — re-synthesized with ONLY the matched hero
+    // rules inside (never the whole block verbatim), so a responsive
+    // override never leaks an unrelated rule sharing the same breakpoint.
+    const mediaRe = /@media[^{]*\{/g;
+    const mediaSpans = [];
+    let m;
+    while ((m = mediaRe.exec(styleText))) {
+      const block = extractBalancedCss(styleText, m.index);
+      if (!block) continue;
+      mediaSpans.push([m.index, m.index + block.length]);
+      const conditionMatch = /@media[^{]*/.exec(block);
+      const condition = conditionMatch ? conditionMatch[0].trim() : '@media';
+      const inner = block.slice(block.indexOf('{') + 1, block.lastIndexOf('}'));
+      const innerHeroRules = collectClassRules(inner);
+      if (innerHeroRules.length) rules.push(`${condition} {\n${innerHeroRules.join('\n')}\n}`);
+    }
+
+    // Pass 2: top-level rules referencing a mandated class, skipping
+    // anything already handled as part of an @media block above.
+    const isInsideMedia = (idx) => mediaSpans.some(([s, e]) => idx >= s && idx < e);
+    for (const cls of HERO_LOCK_CLASSES) {
+      const classRe = new RegExp(`[^{}]*\\.${cls}(?![\\w-])[^{]*\\{`, 'g');
+      let cm;
+      while ((cm = classRe.exec(styleText))) {
+        if (isInsideMedia(cm.index)) continue;
+        const rule = extractBalancedCss(styleText, cm.index);
+        if (rule && !rules.includes(rule)) rules.push(rule);
+      }
+    }
+
+    if (!rules.length) return null;
+
+    // Pass 3: any animation referenced inside a captured rule also needs
+    // its @keyframes definition pulled in, or a subpage's copy of the
+    // hero silently loses the motion (confirmed real: test1's own
+    // `.hero-bg { animation: hero-slow-zoom ... }` + a separately
+    // declared `@keyframes hero-slow-zoom {...}` elsewhere in the sheet).
+    const animNames = new Set();
+    for (const rule of rules) {
+      const animRe = /animation(?:-name)?\s*:\s*([a-zA-Z0-9_-]+)/g;
+      let am;
+      while ((am = animRe.exec(rule))) {
+        if (am[1] && am[1] !== 'none') animNames.add(am[1]);
+      }
+    }
+    for (const name of animNames) {
+      const kfRe = new RegExp(`@keyframes\\s+${name}\\s*\\{`);
+      const km = kfRe.exec(styleText);
+      if (km) {
+        const kfBlock = extractBalancedCss(styleText, km.index);
+        if (kfBlock && !rules.includes(kfBlock)) rules.push(kfBlock);
+      }
+    }
+
+    return { markup, css: rules.join('\n\n') };
+  } catch (err) {
+    console.error(`[extractHeroStyle] failed, degrading to no lock: ${err.message}`);
+    return null;
+  }
+}
+
+// Cheap boolean check — does this page actually use the mandated hero
+// wrapper at all? Used by generateSite.js's bounded structural retry;
+// deliberately separate from extractHeroStyle() (which does the full CSS
+// extraction) since the retry check only needs a yes/no answer.
+export function hasHeroSkeleton(htmlSource) {
+  try {
+    return cheerio.load(htmlSource)('.page-hero').length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const HERO_LOCK_STYLE_ID = 'hero-lock';
+
+// Content-agnostic strip: locates the injected block by its fixed `id`
+// attribute, not by matching its (per-project-varying) CSS content — same
+// technique stripInjectedChrome() already uses for chrome's own dynamic
+// content (an id-anchored, non-greedy match), since the fixed-literal-
+// string technique stripInjectedBaseStyleReset() uses only works because
+// THAT injected content never varies.
+function stripInjectedHeroLock(pageHtml) {
+  return pageHtml.replace(
+    new RegExp(`\\s*<style[^>]*\\bid=["']${HERO_LOCK_STYLE_ID}["'][^>]*>[\\s\\S]*?<\\/style>\\s*`, 'gi'),
+    ''
+  );
+}
+
+// Pure, deterministic. heroStyle: { markup, css } from extractHeroStyle()
+// (or null/missing — a deliberate no-op, same convention as
+// injectSharedChrome()'s own missing-chrome guard). Only `.css` is ever
+// injected — `.markup` exists solely for the prompt-level reference
+// (buildSharedContextBlock() above); it is NEVER stamped onto the page
+// itself, since that would overwrite the page's own real content, which
+// this feature must never do. Callers MUST guard `slug !== '/'` before
+// calling this — home is never a target.
+export function injectHeroLock(pageHtml, heroStyle) {
+  if (!heroStyle || !heroStyle.css) return pageHtml;
+
+  const stripped = stripInjectedHeroLock(pageHtml);
+  const block = `<style id="${HERO_LOCK_STYLE_ID}">\n${heroStyle.css}\n</style>`;
+  const hasHead = /<head[^>]*>/i.test(stripped);
+  return hasHead
+    ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${block}\n`)
+    : `${block}\n${stripped}`;
 }
 
 // ==== edit mode (prompt-based section editing, "Option 3": whole page as

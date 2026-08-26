@@ -27,7 +27,7 @@ import { crawlSite } from './crawler.js';
 import { compileUserData } from './dataAgent.js';
 import { planSite } from './plannerAgent.js';
 import { writePageContent, validatePageContent } from './contentAgent.js';
-import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav } from './htmlAgent.js';
+import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav, extractHeroStyle, hasHeroSkeleton, injectHeroLock, buildHeroStructureRetryNote } from './htmlAgent.js';
 import { generateImages } from './imageAgent.js';
 import { verifyHtmlImages } from './run-html.js';
 
@@ -529,6 +529,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
   // ---- stage 5: html (per page) ----
   const htmlSiteDir = path.join(runDir, 'html-site');
   await fs.mkdir(htmlSiteDir, { recursive: true });
+  const heroStylePath = path.join(runDir, 'hero-style.json');
 
   let sharedHtmlContext;
   const manifestEntries = [];
@@ -555,13 +556,51 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
       continue;
     }
 
+    // Hero-structure bounded retry (subpages only, only when home actually
+    // captured a lock to enforce) — one retry, never a loop; a missing
+    // structure after the retry is flagged, not fatal. See htmlAgent.js's
+    // hasHeroSkeleton()/extractHeroStyle() for the underlying checks.
+    if (page.slug !== '/' && sharedHtmlContext?.heroStyle && !hasHeroSkeleton(result.htmlSource)) {
+      await reportProgress(onProgress, 'hero-structure-retry', { slug: page.slug });
+      let retryResult;
+      try {
+        retryResult = await buildHtmlPage({
+          page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, logoUrl, config: conf,
+          heroStructureNote: buildHeroStructureRetryNote(sharedHtmlContext.heroStyle),
+        });
+      } catch (err) {
+        retryResult = null;
+      }
+      if (retryResult?.ok) result = retryResult;
+      if (!hasHeroSkeleton(result.htmlSource)) {
+        console.error(`[gen:${runName}:hero-structure] ${page.slug}: still missing the mandated hero skeleton after one retry — shipping as-is, flagged.`);
+        errors.push({
+          page: page.slug,
+          type: 'hero_structure_warning',
+          detail: 'This page did not use the mandated hero skeleton, even after one retry — its hero may not match the rest of the site.',
+        });
+      }
+    }
+
     const htmlFileName = slugToHtmlFileName(page.slug);
-    const finalHtml = injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome));
+    const heroStyleForThisPage = page.slug !== '/' ? sharedHtmlContext?.heroStyle : null;
+    const finalHtml = injectHeroLock(injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome)), heroStyleForThisPage);
     await fs.writeFile(path.join(htmlSiteDir, htmlFileName), finalHtml + '\n');
     pagesBuilt++;
 
     if (page.slug === '/' && !sharedHtmlContext) {
       sharedHtmlContext = buildSharedContext(plan, pageContent);
+      const heroStyle = extractHeroStyle(result.htmlSource);
+      if (heroStyle) {
+        sharedHtmlContext.heroStyle = heroStyle;
+        try {
+          await fs.writeFile(heroStylePath, JSON.stringify(heroStyle, null, 2) + '\n');
+        } catch (err) {
+          console.error(`[gen:${runName}:hero-lock] failed to persist hero-style.json: ${err.message} — subpages this run still get the lock (in-memory), but a later edit/theme-change won't be able to reuse it.`);
+        }
+      } else {
+        console.warn(`[gen:${runName}:hero-lock] could not extract a hero style from home's page — proceeding without a hero lock for this run (today's behavior).`);
+      }
     }
 
     for (const img of result.images) {

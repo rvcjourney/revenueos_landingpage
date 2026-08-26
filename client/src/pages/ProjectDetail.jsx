@@ -12,7 +12,7 @@ import {
   editGeneration,
   previewEditScope,
 } from '../api.js';
-import { useGenerationProgress, isPipelineFinished, isResumable, formatElapsed } from '../hooks/useGenerationProgress.js';
+import { useGenerationProgress, isPipelineFinished, isResumable, normalizeStageKey, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -694,7 +694,7 @@ export default function ProjectDetail() {
                       {progress.error}
                     </p>
                   )}
-                  {progress.stage === 'replit_building' && progress.stage_status === 'running' && (
+                  {normalizeStageKey(progress.stage) === 'site_building' && progress.stage_status === 'running' && (
                     <button
                       type="button"
                       onClick={handleMarkComplete}

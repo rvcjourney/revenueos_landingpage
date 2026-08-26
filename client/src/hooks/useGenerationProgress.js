@@ -5,7 +5,7 @@ import { fetchGenerationProgress } from '../api.js';
 export const STAGES = [
   { key: 'scraping', label: 'Scraping website' },
   { key: 'prompt_compilation', label: 'Compiling prompt' },
-  { key: 'replit_building', label: 'Building your site' },
+  { key: 'site_building', label: 'Building your site' },
   { key: 'image_manifest', label: 'Preparing images' },
   { key: 'image_generation', label: 'Generating images' },
   { key: 'image_injection', label: 'Placing images' },
@@ -32,7 +32,7 @@ export const FRIENDLY_PHASES = ['Setting up your site', 'Building', 'Almost read
 const FRIENDLY_PHASE_BY_STAGE = {
   scraping: 0,
   prompt_compilation: 0,
-  replit_building: 1,
+  site_building: 1,
   image_manifest: 1,
   image_generation: 1,
   image_injection: 1,
@@ -51,8 +51,18 @@ const FRIENDLY_PHASE_BY_STAGE = {
   live: 3,
 };
 
+// A generation written before this rename can still hold the old stage
+// name until the one-time DB migration runs (see CLAUDE.md's own note on
+// this rename) — every place below that compares progress.stage's
+// IDENTITY against STAGES/the friendly-phase map routes through this
+// first, so neither the admin StageTracker nor the non-admin SimpleStatus
+// regresses to "all pending"/phase-0 for an unmigrated row.
+export function normalizeStageKey(stage) {
+  return stage === 'replit_building' ? 'site_building' : stage;
+}
+
 export function friendlyPhaseIndex(stageKey) {
-  return FRIENDLY_PHASE_BY_STAGE[stageKey] ?? 0;
+  return FRIENDLY_PHASE_BY_STAGE[normalizeStageKey(stageKey)] ?? 0;
 }
 
 export function isPipelineFinished(data) {
@@ -75,16 +85,17 @@ export function isPipelineFinished(data) {
 // duplicating its internals.
 export function isResumable(progress) {
   if (!progress?.stage) return false;
-  const { stage, stage_status } = progress;
+  const stage = normalizeStageKey(progress.stage);
+  const { stage_status } = progress;
 
   if (stage === 'scraping' || stage === 'prompt_compilation') return false;
 
-  // The free-recovery trap: a generation stuck at replit_building/done
+  // The free-recovery trap: a generation stuck at site_building/done
   // never shows up as stage_status==='failed' (isPipelineFinished() above
   // doesn't even stop polling for it) — this stage gets its OWN condition,
   // checked before the general failed-only rule below, or the button would
   // never appear for exactly the case this endpoint was built to fix.
-  if (stage === 'replit_building') return stage_status === 'done';
+  if (stage === 'site_building') return stage_status === 'done';
 
   if (stage_status !== 'failed') return false;
 
@@ -113,7 +124,7 @@ export function isResumable(progress) {
 
 export function stageDisplayStatus(stageKey, progress) {
   if (!progress?.stage) return 'pending';
-  const currentIdx = STAGES.findIndex((s) => s.key === progress.stage);
+  const currentIdx = STAGES.findIndex((s) => s.key === normalizeStageKey(progress.stage));
   const idx = STAGES.findIndex((s) => s.key === stageKey);
   if (idx < currentIdx) return 'done';
   if (idx > currentIdx) return 'pending';

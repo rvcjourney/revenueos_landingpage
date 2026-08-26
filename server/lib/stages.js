@@ -4,7 +4,7 @@ import { supabase } from './supabase.js';
 //
 // preview_ready — HTML-gen path only (server/routes/generate.js's
 // runHtmlGenBuild(), behind USE_HTML_GEN). Sits after the generation stages
-// (replit_building/image_manifest/image_generation/image_injection) and
+// (site_building/image_manifest/image_generation/image_injection) and
 // before github_sync: once generateSite() finishes, the row is deliberately
 // left here at stage_status 'done' — nothing is pushed to GitHub or deployed
 // yet, that only happens once a separate, user-triggered "Publish" action
@@ -15,7 +15,7 @@ import { supabase } from './supabase.js';
 export const STAGES = [
   'scraping',
   'prompt_compilation',
-  'replit_building',
+  'site_building',
   'image_manifest',
   'image_generation',
   'image_injection',

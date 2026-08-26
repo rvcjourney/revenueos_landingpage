@@ -383,7 +383,7 @@ async function uploadLogo(file, projectId, warnings) {
 // onProgress() callback, server/gen/generateSite.js) — persisted to
 // lpb_generations.sub_stage (supabase/schema.sql) so the UI can show real
 // movement while the DB `stage` column itself sits frozen at
-// 'replit_building'/'running' for the whole multi-minute crawl-through-verify
+// 'site_building'/'running' for the whole multi-minute crawl-through-verify
 // run. Per-page sub-stages (content/html) get the page slug appended when
 // available, since those are the two stages a run spends the most real
 // wall-clock time in (one Claude call per page, sequentially).
@@ -467,7 +467,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
     });
 
     if (!result.ok) {
-      await setStage(generationId, 'replit_building', 'failed', `[${result.stage}] ${result.error}`);
+      await setStage(generationId, 'site_building', 'failed', `[${result.stage}] ${result.error}`);
       return;
     }
     if (result.errors.length) {
@@ -492,8 +492,8 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       if (warnError) console.error('Supabase update to lpb_generations (content_warnings) failed:', warnError);
     }
 
-    await setStage(generationId, 'replit_building', 'done');
-    // Leaving replit_building for good — clear the sub-stage text so it
+    await setStage(generationId, 'site_building', 'done');
+    // Leaving site_building for good — clear the sub-stage text so it
     // never lingers stale into preview_ready/github_sync/validation/deployment.
     writeSubStage(generationId, null);
 
@@ -504,7 +504,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
     await setStage(generationId, 'preview_ready', 'done');
   } catch (err) {
     console.error(`[gen:${generationId}] HTML-pipeline build failed:`, err);
-    await setStage(generationId, 'replit_building', 'failed', err.message);
+    await setStage(generationId, 'site_building', 'failed', err.message);
   }
 }
 
@@ -702,7 +702,7 @@ router.post('/', uploadFields, async (req, res) => {
       ? { replId: existingProject.repl_id, changeDescription: instruction }
       : { appDescription: instruction, app_stack: 'react_website', userSpecifiedAppName: companyName || 'Untitled' };
 
-  await setStage(generationId, 'replit_building', 'running');
+  await setStage(generationId, 'site_building', 'running');
 
   // HTML-pipeline port (server/gen), behind USE_HTML_GEN. Gated to
   // non-update mode: the new pipeline only ever does a fresh full-site
@@ -866,13 +866,13 @@ router.post('/', uploadFields, async (req, res) => {
     }
   }
 
-  // The build itself is async on Replit's side — `replit_building` is left
+  // The build itself is async on Replit's side — `site_building` is left
   // running and only flips to done/failed via the background poller (or the
   // "Mark as complete" manual fallback), never synchronously here.
   if (bridgeResult.ok && generationId && replId) {
     startBuildPoll(generationId, replId, undefined, mode === 'update');
   } else if (!bridgeResult.ok) {
-    await setStage(generationId, 'replit_building', 'failed', bridgeResult.data?.error || 'Bridge call failed');
+    await setStage(generationId, 'site_building', 'failed', bridgeResult.data?.error || 'Bridge call failed');
   }
 
   res.json({

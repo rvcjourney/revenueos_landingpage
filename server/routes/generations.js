@@ -397,7 +397,7 @@ router.get('/:id', async (req, res) => {
     // lets a regular user's SimpleStatus view show real movement instead of
     // one frozen "Building" phase. Always null for a Replit-path row (that
     // path never writes this column) and null once the HTML-gen pipeline
-    // itself moves past replit_building (see generate.js's runHtmlGenBuild()).
+    // itself moves past site_building (see generate.js's runHtmlGenBuild()).
     subStage: data.sub_stage || null,
     // Same non-sensitive treatment as subStage above, and the same signal
     // /resume and /publish both use server-side (an HTML-gen row never
@@ -465,7 +465,7 @@ router.post('/:id/complete', async (req, res) => {
     // indication why, which read as a stall identical to a stuck poll.
     await setStage(
       generationId,
-      'replit_building',
+      'site_building',
       'failed',
       'Could not determine replId for this generation — cannot continue the pipeline'
     );
@@ -1004,7 +1004,7 @@ router.post('/:id/resume', async (req, res) => {
   // responding). By the time a generation can reach this route at all, every
   // Replit-path row has therefore already had bridge_response written, so
   // "no bridge_response" reliably means "this is an HTML-gen row" for any
-  // generation whose stage is replit_building or later — earlier stages
+  // generation whose stage is site_building or later — earlier stages
   // (scraping/prompt_compilation) are already rejected above. repl_id being
   // null is NOT used as the primary signal on its own: a rare historical
   // edge case (CLAUDE.md §5/§11's ".result-wrapper" incident) could in
@@ -1040,7 +1040,8 @@ router.post('/:id/resume', async (req, res) => {
     // step to check for; omitting this flag is exactly the bug this resume
     // path is fixing (see CLAUDE.md's own audit note on this).
     switch (stage) {
-      case 'replit_building': {
+      case 'replit_building':
+      case 'site_building': {
         if (gen.stage_status === 'done') {
           // generateSite() already returned ok:true and wrote every page
           // (see generateSite.js's own pagesBuilt gate — the only way this
@@ -1055,7 +1056,7 @@ router.post('/:id/resume', async (req, res) => {
             await fs.access(path.join(genConfig.runDir(gen.project_id), 'html-site', 'index.html'));
           } catch {
             return res.status(400).json({
-              error: 'Cannot resume "replit_building" — the site finished generating but its files are no longer on disk. Submit a new generation instead.',
+              error: 'Cannot resume "site_building" — the site finished generating but its files are no longer on disk. Submit a new generation instead.',
             });
           }
           await setStage(generationId, 'preview_ready', 'done');
@@ -1074,7 +1075,7 @@ router.post('/:id/resume', async (req, res) => {
         // scraping/prompt_compilation rejection above.
         return res.status(400).json({
           error:
-            'Cannot resume "replit_building" for an HTML-gen generation — the site was never finished generating, and resuming would require regenerating it from scratch (real Claude/Gemini cost). Submit a new generation instead.',
+            'Cannot resume "site_building" for an HTML-gen generation — the site was never finished generating, and resuming would require regenerating it from scratch (real Claude/Gemini cost). Submit a new generation instead.',
         });
       }
       case 'image_manifest':
@@ -1150,6 +1151,7 @@ router.post('/:id/resume', async (req, res) => {
     // Replit path — UNCHANGED from before this fix.
     switch (stage) {
       case 'replit_building':
+      case 'site_building':
         // Same skipImages consistency as POST /:id/complete above — an
         // update-mode generation resumed from here shouldn't regenerate images.
         resumeFn = () => completeBuildAndContinue(generationId, replId, gen.mode === 'update');

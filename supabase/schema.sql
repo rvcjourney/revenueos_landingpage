@@ -214,12 +214,12 @@ alter table lpb_projects add column if not exists logo_url text;
 alter table lpb_generations add column if not exists site_structure jsonb;
 
 -- Live sub-stage progress text for the HTML-gen pipeline (server/gen,
--- USE_HTML_GEN) while the row's `stage` sits at 'replit_building' — that DB
+-- USE_HTML_GEN) while the row's `stage` sits at 'site_building' — that DB
 -- stage otherwise stays 'running' for the whole multi-minute
 -- crawl->plan->content->html->images->verify run with no visible movement.
 -- Written by generate.js's runHtmlGenBuild() (fire-and-forget, non-blocking)
 -- from generateSite()'s own onProgress() callback; cleared back to null once
--- the pipeline leaves replit_building so stale text never lingers into
+-- the pipeline leaves site_building so stale text never lingers into
 -- later stages. Always null for the Replit path, which never writes it —
 -- friendly text only, deliberately NOT part of the admin-only redaction
 -- list in routes/generations.js (unlike error/replId/githubRepo/etc.).

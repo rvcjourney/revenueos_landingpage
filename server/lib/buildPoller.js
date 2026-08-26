@@ -59,7 +59,7 @@ async function fetchManifestFromGithub(generationId) {
   return { ok: false, error: 'image-manifest.json not found (or not manifest-shaped) in the repo' };
 }
 
-// Called right after replit_building reaches 'done'. One retry after 30s if
+// Called right after site_building reaches 'done'. One retry after 30s if
 // the first attempt fails — the Agent may still be writing
 // image-manifest.json right after it reports the build DONE.
 export async function storeImageManifest(generationId, replId) {
@@ -98,7 +98,7 @@ export async function storeImageManifest(generationId, replId) {
   await generateAndInjectImages(generationId, replId, result.manifest);
 }
 
-// The single place replit_building flips to done and the downstream chain
+// The single place site_building flips to done and the downstream chain
 // (image_manifest -> image_generation -> ... -> live) starts. Called from
 // tick()'s DONE detection below, and from routes/generations.js's "Mark as
 // complete" and "resume" endpoints — sharing this one function is what
@@ -111,7 +111,7 @@ export async function storeImageManifest(generationId, replId) {
 // of spending a full Gemini regeneration + re-injection cycle on every
 // trivial update.
 export async function completeBuildAndContinue(generationId, replId, skipImages = false) {
-  await setStage(generationId, 'replit_building', 'done');
+  await setStage(generationId, 'site_building', 'done');
   if (skipImages) {
     await runGithubSync(generationId, replId);
     return;
@@ -143,7 +143,7 @@ export function startBuildPoll(generationId, replId, deadline = Date.now() + POL
       const minutes = Math.round(POLL_TIMEOUT_MS / 60000);
       await setStage(
         generationId,
-        'replit_building',
+        'site_building',
         'failed',
         `Timed out waiting for build completion after ${minutes} minutes — use "Mark as complete" if the app is actually running.`
       );
@@ -212,7 +212,7 @@ export async function resumeInterruptedPolls() {
   const { data, error } = await supabase
     .from('lpb_generations')
     .select('id, updated_at, bridge_response, mode')
-    .eq('stage', 'replit_building')
+    .in('stage', ['replit_building', 'site_building'])
     .eq('stage_status', 'running');
   if (error) {
     console.error('Failed to query interrupted builds on boot:', error);
@@ -222,7 +222,7 @@ export async function resumeInterruptedPolls() {
     const replId = getStructuredContent(row.bridge_response)?.replId;
     const deadline = new Date(row.updated_at).getTime() + POLL_TIMEOUT_MS;
     if (!replId || Date.now() > deadline) {
-      await setStage(row.id, 'replit_building', 'failed', 'poll lost on restart');
+      await setStage(row.id, 'site_building', 'failed', 'poll lost on restart');
       continue;
     }
     // Reads the persisted `mode` column (added alongside this fix) rather

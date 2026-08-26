@@ -109,7 +109,7 @@ Lists generations, newest first — for a future debug/history view (see `CLAUDE
 
 **Response `200`**
 ```json
-[{ "id": "b3e1...-uuid", "project_id": "acme-corp-x7f2", "stage": "replit_building", "stage_status": "running", "created_at": "2026-01-01T00:00:00Z" }]
+[{ "id": "b3e1...-uuid", "project_id": "acme-corp-x7f2", "stage": "site_building", "stage_status": "running", "created_at": "2026-01-01T00:00:00Z" }]
 ```
 
 **Response `500`** — the Supabase select failed (`supabaseError` included).
@@ -166,9 +166,9 @@ The single-row progress snapshot the UI polls every 5s after a `POST /api/genera
 **Response `404`** — no generation with that id.
 
 ## `POST /api/generations/:id/complete`
-Manual fallback for when the background build-completion poller can't reliably detect completion itself (see `CLAUDE.md` §7) — the UI's "Mark as complete" button. Cancels any in-progress poll for this generation, then calls `completeBuildAndContinue()` — the same function the poller's own `DONE` detection calls — which marks `replit_building` `done` and kicks off the same chain the automatic path would have: image-manifest retrieval, then Gemini image generation, Supabase Storage upload + injection, GitHub sync, validation, and deployment (fire-and-forget; this response doesn't wait on any of it, since the full chain can take anywhere from 30s to several minutes).
+Manual fallback for when the background build-completion poller can't reliably detect completion itself (see `CLAUDE.md` §7) — the UI's "Mark as complete" button. Cancels any in-progress poll for this generation, then calls `completeBuildAndContinue()` — the same function the poller's own `DONE` detection calls — which marks `site_building` `done` and kicks off the same chain the automatic path would have: image-manifest retrieval, then Gemini image generation, Supabase Storage upload + injection, GitHub sync, validation, and deployment (fire-and-forget; this response doesn't wait on any of it, since the full chain can take anywhere from 30s to several minutes).
 
-**If a `replId` can't be found for this row**, the row is marked `replit_building`/`failed` with a clear message instead of the route silently doing nothing — a past version of this route did nothing in that case, which read as an indefinite stall with no indication why.
+**If a `replId` can't be found for this row**, the row is marked `site_building`/`failed` with a clear message instead of the route silently doing nothing — a past version of this route did nothing in that case, which read as an indefinite stall with no indication why.
 
 **Response `200`**: `{ "ok": true }`. Always succeeds, even if the id doesn't correspond to a real row (the underlying update just silently affects zero rows).
 

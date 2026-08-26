@@ -1016,21 +1016,43 @@ router.post('/:id/resume', async (req, res) => {
     // step to check for; omitting this flag is exactly the bug this resume
     // path is fixing (see CLAUDE.md's own audit note on this).
     switch (stage) {
-      case 'replit_building':
-        // HTML-gen has no async external build to poll — generateSite() and
-        // the downstream push already run synchronously inside one
-        // fire-and-forget call (runHtmlGenBuild()). A generation stuck
-        // 'running' here means the server died mid-generateSite() call —
-        // the only way to resume is to run generateSite() again from
-        // scratch, which necessarily re-spends real Claude/Gemini credits
-        // (the compiled COMPANY_DATA text isn't persisted anywhere for this
-        // path — see CLAUDE.md's own trace). Deliberately NOT done
-        // automatically; same "never silently regenerate" principle as the
+      case 'replit_building': {
+        if (gen.stage_status === 'done') {
+          // generateSite() already returned ok:true and wrote every page
+          // (see generateSite.js's own pagesBuilt gate — the only way this
+          // stage_status could ever be 'done') — the process died one
+          // setStage() call short of preview_ready (between generate.js:490
+          // and :499). Free, correct recovery: confirm the files are still
+          // really on disk, then just advance the stage — no regeneration.
+          if (!gen.project_id) {
+            return res.status(400).json({ error: 'This generation has no project_id — cannot resume' });
+          }
+          try {
+            await fs.access(path.join(genConfig.runDir(gen.project_id), 'html-site', 'index.html'));
+          } catch {
+            return res.status(400).json({
+              error: 'Cannot resume "replit_building" — the site finished generating but its files are no longer on disk. Submit a new generation instead.',
+            });
+          }
+          await setStage(generationId, 'preview_ready', 'done');
+          return res.json({ ok: true, resumedFrom: stage, htmlGen: true, advancedTo: 'preview_ready' });
+        }
+        // stage_status === 'running' (or anything else) — HTML-gen has no
+        // async external build to poll — generateSite() and the downstream
+        // push already run synchronously inside one fire-and-forget call
+        // (runHtmlGenBuild()). A generation genuinely stuck 'running' here
+        // means the server died mid-generateSite() call — the only way to
+        // resume is to run generateSite() again from scratch, which
+        // necessarily re-spends real Claude/Gemini credits (the compiled
+        // COMPANY_DATA text isn't persisted anywhere for this path — see
+        // CLAUDE.md's own trace). Deliberately NOT done automatically; same
+        // "never silently regenerate" principle as the
         // scraping/prompt_compilation rejection above.
         return res.status(400).json({
           error:
             'Cannot resume "replit_building" for an HTML-gen generation — the site was never finished generating, and resuming would require regenerating it from scratch (real Claude/Gemini cost). Submit a new generation instead.',
         });
+      }
       case 'image_manifest':
       case 'image_generation':
       case 'image_injection':

@@ -6,12 +6,13 @@ import {
   fetchMe,
   generate,
   markGenerationComplete,
+  resumeGeneration,
   fetchPreviewToken,
   publishGeneration,
   editGeneration,
   previewEditScope,
 } from '../api.js';
-import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
+import { useGenerationProgress, isPipelineFinished, isResumable, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -100,6 +101,10 @@ export default function ProjectDetail() {
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState('');
 
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState('');
+  const [resumeSuccess, setResumeSuccess] = useState('');
+
   const { progress, now, refetch, ensurePolling } = useGenerationProgress(activeGenerationId);
 
   const [previewToken, setPreviewToken] = useState(null);
@@ -165,6 +170,26 @@ export default function ProjectDetail() {
 
   async function handleMarkComplete() {
     await markGenerationComplete(activeGenerationId);
+  }
+
+  // ensurePolling() is the critical step here (same reasoning as
+  // handlePublish() below): every state the Resume button can actually be
+  // clicked from is one where isPipelineFinished() already stopped the 5s
+  // poll — without restarting it, a successful resume would silently show
+  // no progress at all until something unrelated remounted the page.
+  async function handleResume() {
+    setResuming(true);
+    setResumeError('');
+    setResumeSuccess('');
+    try {
+      const data = await resumeGeneration(activeGenerationId);
+      ensurePolling();
+      setResumeSuccess(data.advancedTo ? `Resumed — advanced to ${data.advancedTo}.` : `Resumed from ${data.resumedFrom}.`);
+    } catch (err) {
+      setResumeError(err.message);
+    } finally {
+      setResuming(false);
+    }
   }
 
   // HTML-gen only — pushes + deploys whatever is currently sitting in
@@ -677,6 +702,20 @@ export default function ProjectDetail() {
                     >
                       Mark as complete
                     </button>
+                  )}
+                  {isResumable(progress) && (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={handleResume}
+                        disabled={resuming}
+                        className="text-sm text-accent-600 font-medium hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {resuming ? 'Resuming…' : 'Resume'}
+                      </button>
+                      {resumeError && <p className="text-sm text-red-600 mt-1">{resumeError}</p>}
+                      {resumeSuccess && !resumeError && <p className="text-sm text-emerald-600 mt-1">{resumeSuccess}</p>}
+                    </div>
                   )}
                   {progress.githubRepo && (
                     <a

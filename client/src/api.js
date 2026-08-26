@@ -127,6 +127,20 @@ export async function markGenerationComplete(id) {
   await fetch(`/api/generations/${id}/complete`, { method: 'POST', headers: await authHeaders() });
 }
 
+// Resumes a generation from whatever stage it's currently stuck on
+// (server/routes/generations.js's POST /:id/resume — already built and
+// tested; this is a thin caller only). No body — same request shape as
+// markGenerationComplete() above, but (unlike that function) this DOES
+// parse and throw on failure, since the caller needs the server's real
+// error message to show the user. Returns { ok, resumedFrom, htmlGen,
+// advancedTo? } on success.
+export async function resumeGeneration(id) {
+  const res = await fetch(`/api/generations/${id}/resume`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to resume');
+  return data;
+}
+
 // Publish (HTML-gen only, the preview-publish decoupling — see
 // CLAUDE.md/server/lib/stages.js's preview_ready stage) — triggers the
 // actual push + deploy for a generation currently sitting at preview_ready

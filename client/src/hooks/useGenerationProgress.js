@@ -68,6 +68,49 @@ export function isPipelineFinished(data) {
   );
 }
 
+// Pre-filter only — the server (POST /:id/resume) is the real source of
+// truth and will reject a bad guess with a clear 4xx; this just decides
+// whether to show the button at all, mirroring the investigation's
+// resumability map (server/routes/generations.js's /resume switch) without
+// duplicating its internals.
+export function isResumable(progress) {
+  if (!progress?.stage) return false;
+  const { stage, stage_status } = progress;
+
+  if (stage === 'scraping' || stage === 'prompt_compilation') return false;
+
+  // The free-recovery trap: a generation stuck at replit_building/done
+  // never shows up as stage_status==='failed' (isPipelineFinished() above
+  // doesn't even stop polling for it) — this stage gets its OWN condition,
+  // checked before the general failed-only rule below, or the button would
+  // never appear for exactly the case this endpoint was built to fix.
+  if (stage === 'replit_building') return stage_status === 'done';
+
+  if (stage_status !== 'failed') return false;
+
+  // Replit-legacy-only stage names — an HTML-gen row's bridgeResponse is
+  // always falsy (never set for that path), so this structurally never
+  // fires for a modern generation.
+  if (stage === 'image_manifest' || stage === 'image_generation' || stage === 'image_injection') {
+    return !!progress.bridgeResponse;
+  }
+
+  // github_sync / validation / image_verification / deployment / live —
+  // each one's prerequisite (github_repo, etc.) is guaranteed already set
+  // once the stage was ever reached at all, per the investigation. An
+  // explicit allowlist, not a bare fallback — a stage name not in this
+  // list (an unrecognized one, or e.g. preview_ready/failed, which the
+  // real pipeline never sets but the backend's /resume switch also has no
+  // case for) must read as not resumable, not silently fall through to
+  // true. Found by the offline predicate test suite: the original
+  // unconditional `return true;` here incorrectly returned true for any
+  // failed stage not explicitly excluded above, not just these five.
+  if (stage === 'github_sync' || stage === 'validation' || stage === 'image_verification' || stage === 'deployment' || stage === 'live') {
+    return true;
+  }
+  return false;
+}
+
 export function stageDisplayStatus(stageKey, progress) {
   if (!progress?.stage) return 'pending';
   const currentIdx = STAGES.findIndex((s) => s.key === progress.stage);

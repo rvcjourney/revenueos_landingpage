@@ -7,7 +7,7 @@ export async function reloadCaddy(caddyAdminUrl, caddyMainConfigPath) {
   const mainConfig = await fs.readFile(caddyMainConfigPath, 'utf8');
   const res = await fetch(`${caddyAdminUrl}/load`, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/caddyfile' },
+    headers: { 'Content-Type': 'text/caddyfile', 'Origin': caddyAdminUrl },
     body: mainConfig,
   });
   if (!res.ok) {

@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Sparkles, Upload, X, FileText, Layers, FileStack, Palette, Image as ImageIcon, Rocket } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Sparkles, Paperclip, Upload, X, FileText, Layers, FileStack, Palette, Image as ImageIcon, Rocket } from 'lucide-react';
 import { generate } from '../api.js';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
 import Badge from '../components/ui/Badge.jsx';
+import Logo from '../components/ui/Logo.jsx';
 
 const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
 
@@ -63,6 +64,100 @@ const SITE_TYPE_OPTIONS = [
 // rejects a malformed value safely (falls back to the scraped color), so
 // this is a courtesy, not the real guarantee.
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+// The intake composer's streaming placeholder cycles through these —
+// purely decorative copy, never written into `prompt` itself (see
+// useTypewriterPlaceholder below, which drives the textarea's `placeholder`
+// attribute only, never its `value`).
+const PLACEHOLDER_EXAMPLES = [
+  'A landing page for a project management SaaS for small teams…',
+  'A portfolio site for a wedding photographer…',
+  'A lead-gen page for a solar installation company…',
+  'An ecommerce landing page for handmade candles…',
+  'A services page for a boutique law firm…',
+];
+
+// Character-by-character typewriter for the composer's EMPTY-state overlay
+// (rendered as a separate absolutely-positioned element over the textarea,
+// never the native `placeholder` attribute — see the composer JSX below).
+// Pure React (a single chained setTimeout, cleaned up on every dependency
+// change and on unmount), no library.
+//
+// Active ONLY while `active` is true (the caller passes
+// `!prompt && !composerFocused`) — the instant the user types or focuses,
+// `active` flips to false, this effect's cleanup clears the pending
+// timeout, and the returned text is immediately reset to '' so the overlay
+// has nothing left to show. Real root-cause note: the previous version of
+// this composer had `autoFocus` on the textarea, which fired `onFocus` (and
+// therefore set composerFocused=true) within the same tick as mount — so
+// `active` was already false before the animation's first tick could ever
+// render, which is why it looked like it "wasn't running." Fixed by
+// removing `autoFocus` below, not just by rewriting this hook.
+function useTypewriterOverlay(active) {
+  const [text, setText] = useState('');
+
+  useEffect(() => {
+    if (!active) {
+      setText('');
+      return undefined;
+    }
+
+    let cancelled = false;
+    let timeoutId = null;
+    let exampleIndex = 0;
+    let charIndex = 0;
+    let mode = 'typing'; // 'typing' | 'pausedFull' | 'erasing' | 'pausedEmpty'
+
+    function run() {
+      if (cancelled) return;
+      const example = PLACEHOLDER_EXAMPLES[exampleIndex];
+
+      if (mode === 'typing') {
+        charIndex += 1;
+        setText(example.slice(0, charIndex));
+        if (charIndex >= example.length) {
+          mode = 'pausedFull';
+          timeoutId = setTimeout(run, 1500);
+        } else {
+          timeoutId = setTimeout(run, 45);
+        }
+        return;
+      }
+
+      if (mode === 'pausedFull') {
+        mode = 'erasing';
+        timeoutId = setTimeout(run, 25);
+        return;
+      }
+
+      if (mode === 'erasing') {
+        charIndex -= 1;
+        setText(example.slice(0, Math.max(charIndex, 0)));
+        if (charIndex <= 0) {
+          mode = 'pausedEmpty';
+          exampleIndex = (exampleIndex + 1) % PLACEHOLDER_EXAMPLES.length;
+          timeoutId = setTimeout(run, 400);
+        } else {
+          timeoutId = setTimeout(run, 25);
+        }
+        return;
+      }
+
+      // mode === 'pausedEmpty'
+      mode = 'typing';
+      timeoutId = setTimeout(run, 45);
+    }
+
+    timeoutId = setTimeout(run, 45);
+
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
+  }, [active]);
+
+  return text;
+}
 
 // Generic drag-and-drop zone shared by the company-files and logo uploads.
 // `onFiles` is handed the raw FileList from either a click-to-browse
@@ -188,6 +283,30 @@ export default function NewProject() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  // Phase 1 (this pass): a two-phase intake — 'intake' (the new full-screen
+  // chat-style entry) and 'form' (today's existing, UNCHANGED form). Purely
+  // presentational/local — no route change, no new state for any existing
+  // field. `prompt`/`setPrompt` above is the SAME variable both phases bind
+  // to, so nothing typed is ever lost switching between them.
+  const [phase, setPhase] = useState('intake');
+  const [isExiting, setIsExiting] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
+  // Animates only while the composer is genuinely empty and unfocused —
+  // real typing (prompt truthy) or a focus event both turn this off
+  // immediately, so it never competes with the user's own input.
+  const composerEmptyAndUnfocused = !prompt && !composerFocused;
+  const animatedOverlayText = useTypewriterOverlay(composerEmptyAndUnfocused);
+
+  // Lets the composer grow with content (capped) instead of staying a
+  // fixed oversized box — plain scrollHeight measurement, no library.
+  const composerTextareaRef = useRef(null);
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
+  }, [prompt]);
+
   const [activeSection, setActiveSection] = useState('basics');
   const sectionRefs = { basics: useRef(null), details: useRef(null), brand: useRef(null) };
 
@@ -246,6 +365,27 @@ export default function NewProject() {
     });
   }
 
+  // Advances intake -> form. The 800ms delay matches the exit transition
+  // below (opacity/scale/translate on the intake screen's own wrapper) —
+  // phase only actually flips once that's had time to play, so it reads as
+  // one deliberate hand-off rather than a hard cut. Guarded on a non-empty
+  // prompt, same rule the Continue button's own `disabled` already enforces
+  // (this covers the ⌘/Ctrl+Enter shortcut, which bypasses that button).
+  function handleContinue() {
+    if (!prompt.trim()) return;
+    setIsExiting(true);
+    setTimeout(() => setPhase('form'), 800);
+  }
+
+  // Chat-composer convention: plain Enter stays a normal newline (this is a
+  // multi-sentence prompt, not a one-line message), ⌘/Ctrl+Enter submits.
+  function handleComposerKeyDown(e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      handleContinue();
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setLoading(true);
@@ -269,11 +409,159 @@ export default function NewProject() {
   }
 
   return (
+    <>
+      {/* ==== Phase 1: intake — full-screen, premium, chat-composer entry.
+          Presentational only; binds the SAME prompt/setPrompt state the
+          existing form's own textarea already uses below. ==== */}
+      {phase === 'intake' && (
+        <div
+          className={`relative min-h-screen flex flex-col overflow-hidden transition-all duration-[800ms] ease-out ${
+            isExiting ? 'opacity-0 scale-[0.98] -translate-y-3 pointer-events-none' : 'opacity-100 scale-100 translate-y-0'
+          }`}
+          // Very soft warm vertical wash — exact stops as specified, no
+          // radial/blue/pink anywhere.
+          style={{ backgroundImage: 'linear-gradient(180deg, #FFFDFB 0%, #FFF7F2 100%)' }}
+        >
+          {/* thin premium top frame — the one place orange appears as a frame element */}
+          <div className="h-[3px] w-full bg-motm-500 shrink-0 relative z-10" />
+
+          <header className="flex items-center justify-between px-6 sm:px-10 py-6 relative z-10">
+            <Logo />
+            <Link to="/" className="text-sm text-slate-400 hover:text-slate-600 transition-colors">
+              Dashboard
+            </Link>
+          </header>
+
+          <main className="flex-1 flex flex-col items-center justify-center px-6 -mt-6 relative z-10">
+            <div className="w-full max-w-2xl">
+              <div className="flex items-center justify-center gap-2 mb-5">
+                <span className="w-1.5 h-1.5 rounded-full bg-motm-500" />
+                <p className="text-xs font-semibold tracking-[0.2em] text-motm-600 uppercase">New project</p>
+              </div>
+              <h1 className="text-center text-[2.75rem] sm:text-6xl font-semibold text-slate-950 tracking-[-0.03em] leading-[1.05] mb-5">
+                What do you want built?
+              </h1>
+              <p className="text-center text-lg text-neutral-500 mb-12 max-w-[520px] mx-auto">
+                Describe the site in your own words — we'll design, build, and deploy it.
+              </p>
+
+              {/* max-width 720px, centered — the composer's own positioning
+                  context for both the behind-glow and the empty-state
+                  overlay below. */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleContinue();
+                }}
+                className="relative mx-auto"
+                style={{ maxWidth: '720px' }}
+              >
+                {/* soft orange radial glow behind the composer — ~120% of
+                    its box (inset -10% on every side), centered, blurred,
+                    subtle. Sits below the composer in stacking order. */}
+                <div
+                  aria-hidden="true"
+                  className="absolute pointer-events-none"
+                  style={{
+                    inset: '-10%',
+                    zIndex: 0,
+                    background: 'radial-gradient(closest-side, rgba(242,103,34,0.18), transparent)',
+                    filter: 'blur(40px)',
+                  }}
+                />
+
+                <div
+                  className="relative bg-white transition-[border-color,box-shadow] duration-150"
+                  style={{
+                    zIndex: 1,
+                    borderRadius: '20px',
+                    outline: 'none',
+                    border: composerFocused ? '1px solid #F26722' : '1px solid rgba(0,0,0,0.08)',
+                    boxShadow: composerFocused
+                      ? '0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.06), 0 24px 48px rgba(0,0,0,0.04), 0 0 0 3px rgba(242,103,34,0.12)'
+                      : '0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.06), 0 24px 48px rgba(0,0,0,0.04)',
+                  }}
+                >
+                  {/* textarea + empty-state overlay share this positioning
+                      context — the overlay sits ON TOP, but pointer-events
+                      pass straight through to the real textarea underneath */}
+                  <div className="relative">
+                    <textarea
+                      ref={composerTextareaRef}
+                      rows={3}
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                      onFocus={() => setComposerFocused(true)}
+                      onBlur={() => setComposerFocused(false)}
+                      onKeyDown={handleComposerKeyDown}
+                      className="w-full resize-none bg-transparent border-0 px-6 sm:px-7 pt-6 pb-2 text-lg leading-relaxed text-slate-900 focus:ring-0 focus:border-0"
+                      style={{ minHeight: '140px', outline: 'none', boxShadow: 'none' }}
+                    />
+                    {/* Animated placeholder overlay — NOT the native
+                        `placeholder` attribute (see useTypewriterOverlay's
+                        own comment for why). Only rendered while the
+                        composer is genuinely empty and unfocused; typing or
+                        focusing removes it on the same render. */}
+                    {composerEmptyAndUnfocused && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute top-6 left-6 sm:left-7 right-6 text-lg leading-relaxed text-slate-400 pointer-events-none select-none"
+                      >
+                        {animatedOverlayText}
+                        <span className="animate-pulse">|</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* bottom toolbar — inside the same container */}
+                  <div
+                    className="flex items-center justify-between"
+                    style={{ padding: '12px 16px', borderTop: '1px solid rgba(0,0,0,0.06)' }}
+                  >
+                    <div className="flex items-center gap-2 text-neutral-400">
+                      <Paperclip className="w-4 h-4" />
+                      <span className="hidden sm:inline text-sm">Attach details on the next step</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="hidden sm:inline text-xs text-neutral-400">⌘⏎</span>
+                      <button
+                        type="submit"
+                        disabled={!prompt.trim()}
+                        className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-motm-500 text-white transition-colors duration-150 hover:bg-[#E15A18] active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100"
+                        style={{ outline: 'none' }}
+                        aria-label="Continue"
+                      >
+                        <ArrowRight className="w-[18px] h-[18px]" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </form>
+
+              <p className="text-center text-xs text-slate-400 mt-7">
+                You'll add company details, branding, and theme on the next step.
+              </p>
+            </div>
+          </main>
+        </div>
+      )}
+
+      {/* ==== Phase 2: form — today's existing form, unchanged. ==== */}
+      {phase === 'form' && (
     <div className="min-h-screen bg-slate-50 px-4 sm:px-6 py-10">
       <div className="max-w-5xl mx-auto">
-        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mb-6">
-          <ArrowLeft className="w-4 h-4" /> Back to dashboard
-        </Link>
+        <div className="flex items-center justify-between mb-6">
+          <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700">
+            <ArrowLeft className="w-4 h-4" /> Back to dashboard
+          </Link>
+          <button
+            type="button"
+            onClick={() => setPhase('intake')}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-motm-600 hover:text-motm-700"
+          >
+            <ArrowLeft className="w-4 h-4" /> Edit your description
+          </button>
+        </div>
 
         <div className="flex items-center gap-2 mb-1.5">
           <Sparkles className="w-5 h-5 text-accent-600" />
@@ -647,5 +935,7 @@ export default function NewProject() {
         </form>
       </div>
     </div>
+      )}
+    </>
   );
 }

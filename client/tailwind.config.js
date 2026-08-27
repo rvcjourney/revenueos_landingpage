@@ -26,6 +26,25 @@ export default {
           800: '#392c98',
           900: '#2f2778',
         },
+        // MOTM brand orange — scoped to the new premium intake screen
+        // (NewProject.jsx's Phase 1) only: a thin top frame, the send
+        // button, and composer focus/active states. Deliberately a
+        // SEPARATE scale from `accent` above (the app's own indigo/violet
+        // accent used everywhere else) — additive, does not replace or
+        // alter any existing token. 500 is the exact brand hex; the rest
+        // of the ramp is a hand-authored, smooth progression around it.
+        motm: {
+          50: '#fff4ed',
+          100: '#ffe6d5',
+          200: '#fecdaa',
+          300: '#fdb074',
+          400: '#fb8a3c',
+          500: '#F26722',
+          600: '#e35318',
+          700: '#bd3f14',
+          800: '#963318',
+          900: '#7a2c16',
+        },
       },
       boxShadow: {
         // Shadows tinted toward ink (slate-900) rather than pure black, and

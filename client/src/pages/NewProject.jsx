@@ -1,11 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Sparkles, Paperclip, Upload, X, FileText, Layers, FileStack, Palette, Image as ImageIcon, Rocket } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Sparkles, Paperclip, Upload, X, FileText, Layers, FileStack, Palette, Image as ImageIcon } from 'lucide-react';
 import { generate } from '../api.js';
-import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
-import Badge from '../components/ui/Badge.jsx';
 import Logo from '../components/ui/Logo.jsx';
 
 const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
@@ -34,10 +32,13 @@ const SECTIONS = [
 ];
 const SECTION_ORDER = SECTIONS.map((s) => s.key);
 
-// A comfortably larger touch target than Field's own default — added via
-// its existing `className` passthrough, not by editing Field.jsx (this
-// pass is scoped to NewProject.jsx only).
-const FIELD_CLASS = 'py-2.5';
+// A comfortably larger touch target than Field's own default, plus the
+// `.lpb-p2-field` scoped class (defined in a <style> block in the
+// phase === 'form' render) that gives every input/textarea/select its
+// exact border/radius/focus treatment — added via Field's existing
+// `className` passthrough, not by editing Field.jsx (this pass is scoped
+// to NewProject.jsx only).
+const FIELD_CLASS = 'py-2.5 lpb-p2-field';
 
 // '' (Auto) sends no override — matching server/gen/generateSite.js's own
 // normalizeThemeOverride(), which treats an empty string identically to the
@@ -183,19 +184,24 @@ function Dropzone({ icon: Icon, title, hint, onFiles, accept, multiple }) {
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
-      className={`flex flex-col items-center justify-center gap-1 text-center rounded-xl border-2 border-dashed py-8 px-4 cursor-pointer transition-all duration-150 ${
-        dragOver ? 'border-accent-400 bg-accent-50 scale-[1.01]' : 'border-slate-200 bg-slate-50/60 hover:border-accent-300 hover:bg-accent-50/40'
+      className={`flex flex-col items-center justify-center gap-1 text-center border border-dashed py-8 px-4 cursor-pointer transition-all duration-150 ${
+        dragOver ? 'scale-[1.01]' : ''
       }`}
+      style={{
+        borderRadius: '12px',
+        borderColor: dragOver ? '#F26722' : 'rgba(0,0,0,0.15)',
+        backgroundColor: dragOver ? 'rgba(242,103,34,0.04)' : '#ffffff',
+      }}
     >
       <div
         className={`w-9 h-9 rounded-full flex items-center justify-center mb-1.5 transition-colors ${
-          dragOver ? 'bg-accent-100' : 'bg-white border border-slate-200'
+          dragOver ? 'bg-[rgba(242,103,34,0.12)]' : 'bg-white border border-[rgba(0,0,0,0.08)]'
         }`}
       >
-        <Icon className={`w-4 h-4 ${dragOver ? 'text-accent-600' : 'text-slate-400'}`} />
+        <Icon className={`w-4 h-4 ${dragOver ? 'text-motm-500' : 'text-neutral-400'}`} />
       </div>
-      <span className="text-sm font-medium text-slate-700">{title}</span>
-      <span className="text-xs text-slate-400">{hint}</span>
+      <span className="text-sm font-medium text-neutral-700">{title}</span>
+      <span className="text-xs text-neutral-400">{hint}</span>
       <input
         id={inputId}
         type="file"
@@ -246,7 +252,8 @@ function ColorField({ label, value, onChange, placeholder, helperText }) {
         type="color"
         value={isValid ? value : '#ffffff'}
         onChange={(e) => onChange(e.target.value)}
-        className="w-11 h-[2.6rem] rounded-lg border border-slate-200 shadow-soft cursor-pointer shrink-0 bg-white p-1"
+        className="w-11 h-[2.6rem] border cursor-pointer shrink-0 bg-white p-1"
+        style={{ borderRadius: '12px', borderColor: 'rgba(0,0,0,0.08)' }}
         aria-label={`Pick ${label.toLowerCase()}`}
         title="Pick a color"
       />
@@ -546,12 +553,34 @@ export default function NewProject() {
         </div>
       )}
 
-      {/* ==== Phase 2: form — today's existing form, unchanged. ==== */}
+      {/* ==== Phase 2: form — restyled to match Phase 1's premium warm/orange
+          language (presentational only). The sidebar nav is no longer
+          rendered in favor of a single centered scroll, but the section
+          refs/activeSection/scroll-spy state that used to drive it are left
+          declared and attached (harmless, inert) rather than deleted — this
+          pass only restyles JSX, it doesn't touch state. Every field below
+          keeps the exact same value/onChange binding it always had. ==== */}
       {phase === 'form' && (
-    <div className="min-h-screen bg-slate-50 px-4 sm:px-6 py-10">
-      <div className="max-w-5xl mx-auto">
+    <div className="min-h-screen px-4 sm:px-6 py-10" style={{ backgroundImage: 'linear-gradient(180deg, #FFFDFB 0%, #FFF7F2 100%)' }}>
+      {/* Scoped overrides for controls rendered through the shared Field/
+          Button components (styled with a fixed accent-indigo focus ring
+          via their own hardcoded classes) — !important + a real CSS class
+          is used rather than a className prop alone, since Tailwind's own
+          class-generation order can't be relied on to make a later class
+          in the same list beat an earlier one with equal specificity. This
+          reaches no shared component file; it only overrides how these
+          classes render within this page. */}
+      <style>{`
+        .lpb-p2-field { border-color: rgba(0,0,0,0.08) !important; border-radius: 12px !important; box-shadow: none !important; outline: none !important; }
+        .lpb-p2-field:focus { border-color: #F26722 !important; box-shadow: 0 0 0 3px rgba(242,103,34,0.12) !important; outline: none !important; }
+        .lpb-p2-submit { background-color: #F26722 !important; border-radius: 12px !important; box-shadow: none !important; }
+        .lpb-p2-submit:hover:not(:disabled) { background-color: #E15A18 !important; }
+        .lpb-p2-submit:active:not(:disabled) { background-color: #E15A18 !important; }
+        .lpb-p2-submit:focus-visible { box-shadow: 0 0 0 3px rgba(242,103,34,0.12) !important; }
+      `}</style>
+      <div className="max-w-[720px] mx-auto">
         <div className="flex items-center justify-between mb-6">
-          <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700">
+          <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-neutral-800">
             <ArrowLeft className="w-4 h-4" /> Back to dashboard
           </Link>
           <button
@@ -564,66 +593,24 @@ export default function NewProject() {
         </div>
 
         <div className="flex items-center gap-2 mb-1.5">
-          <Sparkles className="w-5 h-5 text-accent-600" />
+          <Sparkles className="w-5 h-5 text-motm-500" />
           <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">New Project</h1>
         </div>
-        <p className="text-sm text-slate-500 mb-10">Describe the site you want — we'll design, build, and deploy it.</p>
+        <p className="text-sm text-neutral-500 mb-10">Describe the site you want — we'll design, build, and deploy it.</p>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-[15rem_1fr] gap-8 items-start">
-          {/* Sidebar — desktop only. Reuses the same node+connector visual
-              language as StageTracker.jsx's build-progress timeline, so the
-              "you are here" nav on this form reads as the same design
-              system rather than a one-off. */}
-          <nav className="hidden lg:block sticky top-10 self-start">
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-4 px-3">Project setup</p>
-            {SECTIONS.map((s, i) => {
-              const isLast = i === SECTIONS.length - 1;
-              const currentIdx = SECTION_ORDER.indexOf(activeSection);
-              const isActive = s.key === activeSection;
-              const isPassed = i < currentIdx;
-              return (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => scrollToSection(s.key)}
-                  className="w-full flex gap-3 text-left group"
-                >
-                  <div className="flex flex-col items-center">
-                    <span
-                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors duration-200 ${
-                        isActive || isPassed
-                          ? 'bg-accent-600 text-white'
-                          : 'bg-white border border-slate-200 text-slate-400 group-hover:border-accent-300'
-                      }`}
-                    >
-                      <s.icon className="w-3.5 h-3.5" />
-                    </span>
-                    {!isLast && <div className={`w-px flex-1 my-1 min-h-[1.75rem] transition-colors duration-200 ${isPassed ? 'bg-accent-300' : 'bg-slate-200'}`} />}
-                  </div>
-                  <div className={isLast ? 'pb-1' : 'pb-6'}>
-                    <span className={`block text-sm font-medium transition-colors ${isActive ? 'text-accent-700' : 'text-slate-600 group-hover:text-slate-900'}`}>
-                      {s.label}
-                    </span>
-                    <span className="block text-xs text-slate-400 mt-0.5">{s.navHint}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="space-y-6 min-w-0">
+        <form onSubmit={handleSubmit} className="flex flex-col gap-6">
             {/* ==== Basics ==== */}
             <div ref={sectionRefs.basics} data-section="basics" className="scroll-mt-6 animate-fade-in">
-              <Card padding="lg">
-                <div className="flex items-start gap-3 mb-6">
-                  <span className="w-9 h-9 rounded-lg bg-accent-50 flex items-center justify-center shrink-0">
-                    <Layers className="w-4 h-4 text-accent-600" />
-                  </span>
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">Basics</h2>
-                    <p className="text-sm text-slate-500 mt-0.5">{SECTIONS[0].helper}</p>
-                  </div>
-                </div>
+              <div
+                className="bg-white"
+                style={{
+                  borderRadius: '20px',
+                  border: '1px solid rgba(0,0,0,0.08)',
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.06)',
+                  padding: '32px',
+                }}
+              >
+                <p className="text-sm font-semibold uppercase tracking-wide text-neutral-400 mb-6">Basics</p>
 
                 <div className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -686,45 +673,46 @@ export default function NewProject() {
                       className={`bg-white ${FIELD_CLASS}`}
                     />
                     <div>
-                      <span className="block text-sm font-medium text-slate-700 mb-1.5">Page structure</span>
-                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 gap-1">
+                      <span className="block text-sm font-medium text-neutral-700 mb-1.5">Page structure</span>
+                      <div className="inline-flex gap-2">
                         {SITE_TYPE_OPTIONS.map((opt) => (
                           <button
                             key={opt.value}
                             type="button"
                             onClick={() => setSiteType(opt.value)}
-                            className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors duration-150 ${
-                              siteType === opt.value ? 'bg-accent-600 text-white shadow-soft' : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                            className={`px-4 py-1.5 text-sm font-medium transition-colors duration-150 ${
+                              siteType === opt.value
+                                ? 'bg-motm-500 text-white'
+                                : 'bg-white text-neutral-600 border border-[rgba(0,0,0,0.08)] hover:border-motm-300'
                             }`}
+                            style={{ borderRadius: '12px' }}
                           >
                             {opt.label}
                           </button>
                         ))}
                       </div>
-                      <span className="block text-xs text-slate-400 mt-1.5">
+                      <span className="block text-sm text-neutral-400 mt-1.5">
                         Single page builds one long-scroll landing page. Multi-page lets us decide how many pages fit your business.
                       </span>
                     </div>
                   </div>
                 </div>
-              </Card>
+              </div>
             </div>
 
-            {/* ==== Details ==== */}
+            {/* ==== Company (was "Details") — company data, website, files,
+                and logo (logo moved in from the old "Brand" card below). ==== */}
             <div ref={sectionRefs.details} data-section="details" className="scroll-mt-6 animate-fade-in" style={{ animationDelay: '60ms' }}>
-              <Card padding="lg">
-                <div className="flex items-start gap-3 mb-6">
-                  <span className="w-9 h-9 rounded-lg bg-accent-50 flex items-center justify-center shrink-0">
-                    <FileStack className="w-4 h-4 text-accent-600" />
-                  </span>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <div>
-                      <h2 className="text-base font-semibold text-slate-900">Details</h2>
-                      <p className="text-sm text-slate-500 mt-0.5">{SECTIONS[1].helper}</p>
-                    </div>
-                    <Badge tone="neutral">Optional</Badge>
-                  </div>
-                </div>
+              <div
+                className="bg-white"
+                style={{
+                  borderRadius: '20px',
+                  border: '1px solid rgba(0,0,0,0.08)',
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.06)',
+                  padding: '32px',
+                }}
+              >
+                <p className="text-sm font-semibold uppercase tracking-wide text-neutral-400 mb-6">Company</p>
 
                 <div className="space-y-5">
                   <Field
@@ -747,7 +735,7 @@ export default function NewProject() {
                   />
 
                   <div>
-                    <span className="block text-sm font-medium text-slate-700 mb-1.5">Company files</span>
+                    <span className="block text-sm font-medium text-neutral-700 mb-1.5">Company files</span>
                     <Dropzone
                       icon={Upload}
                       title="Drop files here, or click to browse"
@@ -756,7 +744,7 @@ export default function NewProject() {
                       accept={ACCEPTED_FILE_TYPES}
                       multiple
                     />
-                    <span className="block text-xs text-slate-400 mt-1.5">
+                    <span className="block text-sm text-neutral-400 mt-1.5">
                       We'll extract the text and fold it into the copy we write.
                     </span>
                     {files.length > 0 && (
@@ -781,94 +769,99 @@ export default function NewProject() {
                       </div>
                     )}
                   </div>
-                </div>
-              </Card>
-            </div>
 
-            {/* ==== Brand ==== */}
-            <div ref={sectionRefs.brand} data-section="brand" className="scroll-mt-6 animate-fade-in" style={{ animationDelay: '120ms' }}>
-              <Card padding="lg">
-                <div className="flex items-start gap-3 mb-6">
-                  <span className="w-9 h-9 rounded-lg bg-accent-50 flex items-center justify-center shrink-0">
-                    <Palette className="w-4 h-4 text-accent-600" />
-                  </span>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <div>
-                      <h2 className="text-base font-semibold text-slate-900">Brand</h2>
-                      <p className="text-sm text-slate-500 mt-0.5">{SECTIONS[2].helper}</p>
-                    </div>
-                    <Badge tone="neutral">Optional</Badge>
+                  {/* Logo — moved in from the old "Brand" card so "Company"
+                      matches the requested grouping (company data, website,
+                      files, logo). Exact same logoFile/handleLogoAdded/
+                      removeLogo binding as before, only relocated. */}
+                  <div>
+                    <span className="block text-sm font-medium text-neutral-700 mb-1.5">Company logo</span>
+                    {logoFile ? (
+                      <div className="flex items-center gap-4 rounded-xl border border-[rgba(0,0,0,0.08)] bg-white p-4">
+                        <div className="w-16 h-16 rounded-lg bg-white border border-[rgba(0,0,0,0.08)] flex items-center justify-center overflow-hidden shrink-0">
+                          <img src={logoPreviewUrl} alt="Logo preview" className="max-w-full max-h-full object-contain" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium text-slate-800 truncate">{logoFile.name}</p>
+                          <p className="text-xs text-slate-400">{Math.round(logoFile.size / 1024)} KB</p>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <label className="text-xs font-medium text-motm-600 hover:text-motm-700 cursor-pointer">
+                            Change
+                            <input
+                              type="file"
+                              accept="image/png,image/svg+xml"
+                              onChange={(e) => {
+                                if (e.target.files?.length) handleLogoAdded(e.target.files);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={removeLogo}
+                            className="text-slate-400 hover:text-red-600"
+                            aria-label="Remove logo"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <Dropzone
+                        icon={ImageIcon}
+                        title="Drop your logo here, or click to browse"
+                        hint="PNG or SVG — scaled to fit the site's header automatically"
+                        onFiles={handleLogoAdded}
+                        accept="image/png,image/svg+xml"
+                      />
+                    )}
                   </div>
                 </div>
+              </div>
+            </div>
 
-                <div>
-                  <span className="block text-sm font-medium text-slate-700 mb-1.5">Company logo</span>
-                  {logoFile ? (
-                    <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-                      <div className="w-16 h-16 rounded-lg bg-white border border-slate-200 shadow-soft flex items-center justify-center overflow-hidden shrink-0">
-                        <img src={logoPreviewUrl} alt="Logo preview" className="max-w-full max-h-full object-contain" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-slate-800 truncate">{logoFile.name}</p>
-                        <p className="text-xs text-slate-400">{Math.round(logoFile.size / 1024)} KB</p>
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <label className="text-xs font-medium text-accent-600 hover:text-accent-700 cursor-pointer">
-                          Change
-                          <input
-                            type="file"
-                            accept="image/png,image/svg+xml"
-                            onChange={(e) => {
-                              if (e.target.files?.length) handleLogoAdded(e.target.files);
-                              e.target.value = '';
-                            }}
-                            className="hidden"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={removeLogo}
-                          className="text-slate-400 hover:text-red-600"
-                          aria-label="Remove logo"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <Dropzone
-                      icon={ImageIcon}
-                      title="Drop your logo here, or click to browse"
-                      hint="PNG or SVG — scaled to fit the site's header automatically"
-                      onFiles={handleLogoAdded}
-                      accept="image/png,image/svg+xml"
-                    />
-                  )}
-                </div>
+            {/* ==== Branding (was "Brand") — logo now lives in "Company"
+                above, so this card is theme + colors + fonts only. ==== */}
+            <div ref={sectionRefs.brand} data-section="brand" className="scroll-mt-6 animate-fade-in" style={{ animationDelay: '120ms' }}>
+              <div
+                className="bg-white"
+                style={{
+                  borderRadius: '20px',
+                  border: '1px solid rgba(0,0,0,0.08)',
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.06)',
+                  padding: '32px',
+                }}
+              >
+                <p className="text-sm font-semibold uppercase tracking-wide text-neutral-400 mb-6">Branding</p>
 
                 {/* Theme/font/color overrides — all optional. Each mirrors a
                     scraped default already handled entirely server-side
                     (server/gen/htmlAgent.js's resolveLockedTokens()/
                     resolveLockedFont()); leaving every field here blank
                     reproduces today's behavior exactly. */}
-                <div className="mt-6 pt-6 border-t border-slate-100 space-y-5">
+                <div className="space-y-5">
                   <div>
-                    <span className="block text-sm font-medium text-slate-700 mb-1.5">Theme</span>
-                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50/60 p-1 gap-1">
+                    <span className="block text-sm font-medium text-neutral-700 mb-1.5">Theme</span>
+                    <div className="inline-flex gap-2">
                       {THEME_OPTIONS.map((opt) => (
                         <button
                           key={opt.value || 'auto'}
                           type="button"
                           onClick={() => setThemeChoice(opt.value)}
-                          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors duration-150 ${
-                            themeChoice === opt.value ? 'bg-accent-600 text-white shadow-soft' : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                          className={`px-4 py-1.5 text-sm font-medium transition-colors duration-150 ${
+                            themeChoice === opt.value
+                              ? 'bg-motm-500 text-white'
+                              : 'bg-white text-neutral-600 border border-[rgba(0,0,0,0.08)] hover:border-motm-300'
                           }`}
+                          style={{ borderRadius: '12px' }}
                         >
                           {opt.label}
                         </button>
                       ))}
                     </div>
-                    <span className="block text-xs text-slate-400 mt-1.5">
+                    <span className="block text-sm text-neutral-400 mt-1.5">
                       Leave on Auto to match the scraped site's own light or dark canvas.
                     </span>
                   </div>
@@ -909,29 +902,24 @@ export default function NewProject() {
                     />
                   </div>
                 </div>
-              </Card>
+              </div>
             </div>
 
             {error && <p className="text-sm text-red-600">{error}</p>}
 
-            {/* Polished submit area — a full-width primary CTA in its own
-                elevated, accent-tinted card rather than a bare button at
-                the bottom of a long page, plus a reassurance line. */}
-            <Card padding="lg" className="bg-accent-50/50 border-accent-100">
-              <div className="flex items-center gap-3 mb-4">
-                <span className="w-9 h-9 rounded-lg bg-accent-600 flex items-center justify-center shrink-0">
-                  <Rocket className="w-4 h-4 text-white" />
-                </span>
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">Ready to launch</h2>
-                  <p className="text-sm text-slate-500 mt-0.5">Takes a few minutes. You'll watch it build live.</p>
-                </div>
-              </div>
-              <Button type="submit" size="lg" loading={loading} fullWidth>
+            {/* Submit — same loading/disabled behavior as before, restyled
+                via the .lpb-p2-submit scoped class (see the <style> block
+                above) since Button's own primary variant is hardcoded to
+                the app's indigo accent and a plain className override can't
+                reliably beat its :hover/:focus-visible classes. */}
+            <div>
+              <Button type="submit" size="lg" loading={loading} fullWidth className="lpb-p2-submit">
                 {loading ? 'Generating…' : 'Generate my site'}
               </Button>
-            </Card>
-          </div>
+              <p className="text-center text-xs text-neutral-400 mt-4">
+                Takes a few minutes. You'll watch it build live.
+              </p>
+            </div>
         </form>
       </div>
     </div>

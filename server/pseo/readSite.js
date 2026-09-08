@@ -84,7 +84,10 @@ function emptyProfile(errors) {
   };
 }
 
-async function fetchTree(org, repoName, ref) {
+// Exported for publishPage.js's sitemap.xml path detection (CLAUDE.md
+// §14's PSEO discovery work) — same "fetch the repo tree" need, no reason
+// to duplicate it a second time.
+export async function fetchTree(org, repoName, ref) {
   try {
     const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/trees/${ref}?recursive=1`, {
       headers: githubHeaders(),

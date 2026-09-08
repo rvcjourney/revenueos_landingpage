@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase.js';
 import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/githubSync.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
+import { fetchTree } from './readSite.js';
 
 const LOG = '[pseo:publish]';
 const BRANCH = 'main';
@@ -367,6 +368,121 @@ function resolveUniqueRoutePath(appTsxText, desiredPath, componentName) {
   return candidate;
 }
 
+// ==== Sitemap update (Commit B1) ====
+// Every function below is best-effort: buildSitemapUpdate() (the only one
+// the rest of this file calls) never throws, and its call site in
+// publishPage() wraps it in a try/catch anyway as defense-in-depth — a
+// missing/malformed sitemap.xml must never fail a publish. "Reliability
+// over completeness," per the task that added this.
+
+// Detects the site's own sitemap.xml path within its app directory, rather
+// than assuming public/sitemap.xml (CREATE_PROMPT's own documented
+// location, masterPrompt.js) — "detect, don't assume": an Agent build could
+// plausibly deviate, and this pipeline's own investigation notes the file
+// is frozen at initial build time, never independently verified to stay at
+// a fixed path across every real site. Fetches the repo tree (readSite.js's
+// fetchTree(), exported and reused here rather than duplicated) and looks
+// for a file basename "sitemap.xml" (case-insensitive) under appDir —
+// preferring the documented public/sitemap.xml path if it exists there,
+// otherwise the shallowest match found anywhere else under appDir. Returns
+// null if the tree fetch fails or nothing is found — never throws
+// (fetchTree() itself already never throws; the array scan below can't
+// throw for a real array).
+async function detectSitemapPath(org, repoName, ref, appDir) {
+  const paths = await fetchTree(org, repoName, ref);
+  if (!paths) return null;
+
+  const prefix = appDir ? `${appDir}/` : '';
+  const preferred = `${prefix}public/sitemap.xml`;
+  if (paths.includes(preferred)) return preferred;
+
+  const candidates = paths
+    .filter((p) => {
+      if (!p.startsWith(prefix)) return false;
+      const rest = p.slice(prefix.length).toLowerCase();
+      return rest === 'sitemap.xml' || rest.endsWith('/sitemap.xml');
+    })
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+  return candidates[0] || null;
+}
+
+// Builds one <url> block. <lastmod> is included on every entry this
+// function writes (even for a sitemap whose existing entries never had
+// one) — a harmless, standard-compliant addition, not a change to any
+// existing field's format.
+function buildSitemapUrlBlock(loc, lastmod) {
+  return `  <url>\n    <loc>${loc}</loc>\n    <lastmod>${lastmod}</lastmod>\n  </url>`;
+}
+
+// Idempotent add/replace of one <url> entry, matched by exact <loc> text —
+// regex-based, not a real XML parser, same "not a real parser, good enough"
+// discipline as every other text-surgery helper in this file (sitemap.xml
+// is a simple, flat, machine-generated format, same reasoning that already
+// justifies this approach for the .tsx routing-file edits above). Existing
+// entries are never dropped: either matched-and-replaced in place (keeps
+// <lastmod> fresh on a re-publish), or left untouched while a new block is
+// appended immediately before </urlset>. Returns null (never throws) if no
+// </urlset> closing tag is found — the caller treats that the same as an
+// unparseable/missing sitemap.
+function upsertSitemapUrl(sitemapText, loc, lastmod) {
+  const escapedLoc = escapeRegExp(loc);
+  const existingBlockRe = new RegExp(`[ \\t]*<url>\\s*<loc>${escapedLoc}<\\/loc>[\\s\\S]*?<\\/url>\\s*\\n?`, 'i');
+  const newBlock = `${buildSitemapUrlBlock(loc, lastmod)}\n`;
+
+  if (existingBlockRe.test(sitemapText)) {
+    return sitemapText.replace(existingBlockRe, newBlock);
+  }
+
+  const closeTagRe = /<\/urlset>/i;
+  const match = closeTagRe.exec(sitemapText);
+  if (!match) return null;
+
+  return `${sitemapText.slice(0, match.index)}${newBlock}${sitemapText.slice(match.index)}`;
+}
+
+// Orchestrates the three helpers above into one { path, content } ready for
+// commitFilesToRepo(), or null if anything along the way didn't pan out.
+// Never throws — every step is individually guarded and logged as a
+// warning, matching "log a warning and continue, page still publishes."
+// `appDir` should be siteProfile.appDir when available (the freshly-
+// resolved value); falls back to whatever the caller passes otherwise.
+async function buildSitemapUpdate({ org, repoName, appDir, pageUrl }) {
+  let sitemapPath;
+  try {
+    sitemapPath = await detectSitemapPath(org, repoName, BRANCH, appDir);
+  } catch (err) {
+    console.warn(`${LOG} sitemap — could not search the repo tree for sitemap.xml, skipping: ${err.message}`);
+    return null;
+  }
+  if (!sitemapPath) {
+    console.warn(`${LOG} sitemap — no sitemap.xml found under ${appDir || '(repo root)'}, skipping sitemap update`);
+    return null;
+  }
+
+  let sitemapText;
+  try {
+    sitemapText = await fetchFileText(org, repoName, BRANCH, sitemapPath);
+  } catch (err) {
+    console.warn(`${LOG} sitemap — found ${sitemapPath} but could not fetch it, skipping: ${err.message}`);
+    return null;
+  }
+
+  if (!/<urlset[\s>]/i.test(sitemapText) || !/<\/urlset>/i.test(sitemapText)) {
+    console.warn(`${LOG} sitemap — ${sitemapPath} doesn't look like a valid <urlset> sitemap, skipping sitemap update`);
+    return null;
+  }
+
+  const lastmod = new Date().toISOString().slice(0, 10);
+  const updatedText = upsertSitemapUrl(sitemapText, pageUrl, lastmod);
+  if (!updatedText) {
+    console.warn(`${LOG} sitemap — ${sitemapPath} has no </urlset> closing tag, skipping sitemap update`);
+    return null;
+  }
+
+  console.log(`${LOG} sitemap — ${sitemapPath} will be updated with <loc>${pageUrl}</loc>`);
+  return { path: sitemapPath, content: updatedText };
+}
+
 // Takes step 6's rendered .tsx output and gets it live. Always publishes as
 // a clean, standalone top-level route (rendered.routePath, or a numeric-
 // suffixed variant of it if that exact path collides with an existing
@@ -457,18 +573,45 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   }
   console.log(`${LOG} routing file updated in memory — ${updatedAppTsx.length} chars`);
 
+  // Moved up from just before the deploy step (values unchanged) so
+  // pageUrl/appDir are available here for the sitemap-update step below,
+  // which needs the final published URL to build/update the <loc> entry
+  // before this publish's own commit happens.
+  const slug = project.id;
+  const subdomain = project.subdomain || `${slug}.${DOMAIN_SUFFIX}`;
+  const appDir = project.app_dir || '';
+  const pageUrl = `https://${subdomain}${targetRoutePath}`;
+
+  // Best-effort sitemap.xml update (Commit B1) — see buildSitemapUpdate()'s
+  // own comment above this function. Wrapped in try/catch here too, on top
+  // of buildSitemapUpdate() already never throwing internally, purely as
+  // defense-in-depth: this must never fail the publish. A null result just
+  // means this publish's commit has 2 files instead of 3 (already logged).
+  // siteProfile.appDir (the freshly-resolved value) is preferred over the
+  // `appDir` above when available, falling back to it otherwise — deploy's
+  // own `appDir` is left completely untouched by this.
+  let sitemapUpdate = null;
+  try {
+    sitemapUpdate = await buildSitemapUpdate({ org, repoName, appDir: siteProfile?.appDir ?? appDir, pageUrl });
+  } catch (err) {
+    console.warn(`${LOG} sitemap — unexpected error building the sitemap update, skipping: ${err.message}`);
+  }
+
   const filesToCommit = [
     { path: rendered.filePath, content: rendered.tsxSource },
     { path: routingFilePath, content: updatedAppTsx },
+    ...(sitemapUpdate ? [sitemapUpdate] : []),
   ];
-  const commitMessage = `pseo: publish page for "${entry?.keyword}" (${targetRoutePath})`;
+  const commitMessage = sitemapUpdate
+    ? `pseo: publish page for "${entry?.keyword}" (${targetRoutePath}) + sitemap`
+    : `pseo: publish page for "${entry?.keyword}" (${targetRoutePath})`;
 
   // The whole git-mutating sequence (read head -> build tree -> commit ->
   // update ref) is serialized per project_id, same as githubSync.js's own
   // git_sync stage and for the exact same reason: this could otherwise race
   // a concurrent "make changes" push to the same repo and land on a stale
   // base.
-  console.log(`${LOG} writing files via GitHub Git Data API — single commit`);
+  console.log(`${LOG} writing files via GitHub Git Data API — single commit (${filesToCommit.length} files)`);
   let commitSha;
   try {
     commitSha = await runExclusiveForProject(project.id, () => commitFilesToRepo(org, repoName, BRANCH, filesToCommit, commitMessage));
@@ -481,10 +624,6 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   // incremental page-only update — the new page/entry comes along
   // automatically. Same call shape as the main pipeline's runDeployment()
   // (server/lib/deploy.js).
-  const slug = project.id;
-  const subdomain = project.subdomain || `${slug}.${DOMAIN_SUFFIX}`;
-  const appDir = project.app_dir || '';
-
   console.log(`${LOG} triggering deploy — repo=${project.github_repo} slug=${slug}`);
   let deployResult;
   try {
@@ -502,7 +641,6 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   // back up, not that this particular route actually resolves (same "don't
   // trust a success report alone" principle as checkLive()'s own role in
   // the main pipeline, CLAUDE.md §7).
-  const pageUrl = `https://${subdomain}${targetRoutePath}`;
   console.log(`${LOG} live-checking — ${pageUrl}`);
   const reachable = await checkLive(pageUrl);
   if (!reachable) {

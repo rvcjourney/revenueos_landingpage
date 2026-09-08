@@ -542,64 +542,66 @@ function buildArticleSchema({ content, companyName }) {
 // to use and would otherwise have to be fabricated or omitted outright.
 // Passed through from the caller (the project's real company_name), and
 // simply omitted from the schema if not provided — never invented.
-export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, companyName }) {
-  console.log(`${LOG} starting — slug="${slug}" keyword="${entry?.keyword}"`);
-
-  const componentName = componentNameFromSlug(slug);
-  const routePath = `/${slugify(slug)}`;
-  const appDir = siteProfile?.appDir ?? '';
-  const pagesDir = inferPagesDir(siteProfile);
-  const filePath = toAbsolute(appDir, `${pagesDir}/${componentName}.tsx`);
-
-  // Builds one component's import line, matching whatever export shape
-  // readSiteProfile actually detected for it (readSite.js's
-  // detectExportShape) instead of assuming every site's Navbar/Footer/
-  // Layout is a default export — confirmed false on a real site (motsb2b),
-  // whose Navbar.tsx/Footer.tsx use named exports only. 'named' imports as
-  // `{ <detectedName> as <localName> }` (no alias clause at all if the
-  // detected name already equals localName, which is the common case) so
-  // the rest of this template can keep using the hardcoded JSX tag
-  // (<Navbar />, <Footer />, <Layout>) completely untouched, regardless of
-  // what the component is actually exported — or even named — as on the
-  // real site (this also transparently handles a differently-named
-  // component, e.g. a `SiteHeader` living in Header.tsx). 'default' or
-  // 'unknown' (nothing detected) fall back to the original, already-proven
-  // assumption — e.g. motm-demo2's default-exported Layout.tsx — never a
-  // guess where none is warranted.
-  function buildComponentImport(localName, componentPath, exportInfo) {
-    const importPath = relativeImportPath(filePath, componentPath);
-    if (exportInfo?.style === 'named' && exportInfo.name) {
-      const alias = exportInfo.name === localName ? '' : ` as ${localName}`;
-      return `import { ${exportInfo.name}${alias} } from '${importPath}';`;
-    }
-    return `import ${localName} from '${importPath}';`;
+// Builds one component's import line, matching whatever export shape
+// readSiteProfile actually detected for it (readSite.js's
+// detectExportShape) instead of assuming every site's Navbar/Footer/
+// Layout is a default export — confirmed false on a real site (motsb2b),
+// whose Navbar.tsx/Footer.tsx use named exports only. 'named' imports as
+// `{ <detectedName> as <localName> }` (no alias clause at all if the
+// detected name already equals localName, which is the common case) so
+// callers can keep using the hardcoded JSX tag (<Navbar />, <Footer />,
+// <Layout>) completely untouched, regardless of what the component is
+// actually exported — or even named — as on the real site (this also
+// transparently handles a differently-named component, e.g. a
+// `SiteHeader` living in Header.tsx). 'default' or 'unknown' (nothing
+// detected) fall back to the original, already-proven assumption — e.g.
+// motm-demo2's default-exported Layout.tsx — never a guess where none is
+// warranted.
+function buildComponentImport(filePath, localName, componentPath, exportInfo) {
+  const importPath = relativeImportPath(filePath, componentPath);
+  if (exportInfo?.style === 'named' && exportInfo.name) {
+    const alias = exportInfo.name === localName ? '' : ` as ${localName}`;
+    return `import { ${exportInfo.name}${alias} } from '${importPath}';`;
   }
+  return `import ${localName} from '${importPath}';`;
+}
 
-  // Three ways a site can provide chrome (readSite.js's chromeComposition):
-  // 'layout-wrapper' — confirmed on a real site (motm-demo2) that pages
-  // don't import Navbar/Footer directly at all, every page is wrapped in
-  // one <Layout> component that provides the header/footer itself.
-  // 'routing-level' — confirmed on a real site (motsb2b) that the ROUTING
-  // FILE ITSELF renders <Navbar />...<Switch>...<Footer /> once, around
-  // every route, and no individual page (including a generated PSEO one)
-  // may render its own — doing so produces a duplicate Navbar/Footer,
-  // exactly the bug this branch exists to prevent. 'per-page' (the default
-  // when neither of the above is confirmed) falls back to composing
-  // Navbar/<main>/Footer directly inside this page — the original
-  // behavior, kept only because it was never actually disproven on any
-  // site, just never confirmed either.
+// Resolves how a generated page (at `filePath`) should pull in the site's
+// chrome (header/footer), matching readSite.js's own detected
+// chromeComposition. Extracted out of renderPageTsx() below (identical
+// logic, just parameterized on `filePath` instead of closing over it via
+// buildComponentImport's own closure) so the archive-hub builder
+// (archiveHub.js, CLAUDE.md §14's PSEO discovery work) can produce a page
+// with the exact same chrome-composition rules as every other generated
+// PSEO page, without a second, independently-maintained copy of this
+// detection logic.
+//
+// Three ways a site can provide chrome (readSite.js's chromeComposition):
+// 'layout-wrapper' — confirmed on a real site (motm-demo2) that pages
+// don't import Navbar/Footer directly at all, every page is wrapped in
+// one <Layout> component that provides the header/footer itself.
+// 'routing-level' — confirmed on a real site (motsb2b) that the ROUTING
+// FILE ITSELF renders <Navbar />...<Switch>...<Footer /> once, around
+// every route, and no individual page (including a generated PSEO one)
+// may render its own — doing so produces a duplicate Navbar/Footer,
+// exactly the bug this exists to prevent. 'per-page' (the default when
+// neither of the above is confirmed) falls back to composing
+// Navbar/<main>/Footer directly inside the page — the original behavior,
+// kept only because it was never actually disproven on any site, just
+// never confirmed either.
+export function buildChromeParts(siteProfile, filePath) {
   const usesLayout = Boolean(siteProfile?.layoutComponentPath);
   const chromeAtRoutingLevel = !usesLayout && siteProfile?.chromeComposition === 'routing-level';
   const layoutImport = usesLayout
-    ? buildComponentImport('Layout', siteProfile.layoutComponentPath, siteProfile.layoutExport)
+    ? buildComponentImport(filePath, 'Layout', siteProfile.layoutComponentPath, siteProfile.layoutExport)
     : null;
   const navbarImport =
     !usesLayout && !chromeAtRoutingLevel && siteProfile?.headerComponentPath
-      ? buildComponentImport('Navbar', siteProfile.headerComponentPath, siteProfile.headerExport)
+      ? buildComponentImport(filePath, 'Navbar', siteProfile.headerComponentPath, siteProfile.headerExport)
       : null;
   const footerImport =
     !usesLayout && !chromeAtRoutingLevel && siteProfile?.footerComponentPath
-      ? buildComponentImport('Footer', siteProfile.footerComponentPath, siteProfile.footerExport)
+      ? buildComponentImport(filePath, 'Footer', siteProfile.footerComponentPath, siteProfile.footerExport)
       : null;
   if (usesLayout) {
     console.log(`${LOG} using detected Layout component at ${siteProfile.layoutComponentPath}`);
@@ -610,6 +612,19 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
     if (!navbarImport) console.log(`${LOG} no headerComponentPath in siteProfile — Navbar will be omitted from the render`);
     if (!footerImport) console.log(`${LOG} no footerComponentPath in siteProfile — Footer will be omitted from the render`);
   }
+  return { usesLayout, chromeAtRoutingLevel, layoutImport, navbarImport, footerImport };
+}
+
+export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, companyName }) {
+  console.log(`${LOG} starting — slug="${slug}" keyword="${entry?.keyword}"`);
+
+  const componentName = componentNameFromSlug(slug);
+  const routePath = `/${slugify(slug)}`;
+  const appDir = siteProfile?.appDir ?? '';
+  const pagesDir = inferPagesDir(siteProfile);
+  const filePath = toAbsolute(appDir, `${pagesDir}/${componentName}.tsx`);
+
+  const { usesLayout, layoutImport, navbarImport, footerImport } = buildChromeParts(siteProfile, filePath);
 
   const faqSchema = buildFaqSchema(content?.faq);
   const articleSchema = buildArticleSchema({ content, companyName });

@@ -2,10 +2,21 @@ import { supabase } from '../lib/supabase.js';
 import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/githubSync.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { fetchTree } from './readSite.js';
+import { buildArchiveHubTsx } from './archiveHub.js';
 
 const LOG = '[pseo:publish]';
 const BRANCH = 'main';
 const DOMAIN_SUFFIX = 'b2botix.ai';
+
+// Fixed, PSEO-namespaced identity for the archive/hub page (Commit B2) —
+// stable across every publish for a project so resolveUniqueRoutePath()
+// correctly recognizes "this route is already the hub, reuse it" on every
+// re-publish rather than suffixing a new one each time. HUB_DEFAULT_ROUTE_PATH
+// is only a starting POINT — resolveUniqueRoutePath() (same mechanism as
+// every per-entry page) suffixes it if a real, unrelated site page already
+// occupies "/resources".
+const HUB_COMPONENT_NAME = 'PseoResourcesHubPage';
+const HUB_DEFAULT_ROUTE_PATH = '/resources';
 
 // Pushes files directly via the GitHub API — deliberately NOT the Replit
 // Agent (githubSync.js's `agent` export provider). We're adding our own
@@ -368,6 +379,26 @@ function resolveUniqueRoutePath(appTsxText, desiredPath, componentName) {
   return candidate;
 }
 
+// Injects a "More resources" link to the archive hub (Commit B2) into an
+// already-rendered PSEO page's .tsx source, right before its closing
+// </main> — same regex-based text-surgery discipline as this file's other
+// .tsx edits (insertPageImport/insertOrReplaceRoute above), not a JSX
+// parser. Reuses renderPage.js's own .pseo-back-link CSS class (already
+// present in every page's scoped stylesheet, styled as a small, uppercase,
+// bold, primary-accent-colored link) rather than adding a new one — "keep
+// it clean and lightweight," per the task. Never throws: a well-formed
+// rendered .tsx always has a closing </main> (renderPage.js always emits
+// one); if it's somehow not found, this returns the source UNCHANGED
+// rather than risking corrupting it — the caller treats that the same as
+// "hub link not added," logged as a warning, never a publish failure.
+function injectHubLink(tsxSource, hubRoutePath) {
+  const closeMainRe = /\n(\s*)<\/main>/;
+  const match = closeMainRe.exec(tsxSource);
+  if (!match) return tsxSource;
+  const linkTsx = `\n        <p style={{ marginTop: '2rem' }}><a href={${JSON.stringify(hubRoutePath)}} className="pseo-back-link">{"More resources →"}</a></p>`;
+  return `${tsxSource.slice(0, match.index)}${linkTsx}${tsxSource.slice(match.index)}`;
+}
+
 // ==== Sitemap update (Commit B1) ====
 // Every function below is best-effort: buildSitemapUpdate() (the only one
 // the rest of this file calls) never throws, and its call site in
@@ -446,7 +477,16 @@ function upsertSitemapUrl(sitemapText, loc, lastmod) {
 // warning, matching "log a warning and continue, page still publishes."
 // `appDir` should be siteProfile.appDir when available (the freshly-
 // resolved value); falls back to whatever the caller passes otherwise.
-async function buildSitemapUpdate({ org, repoName, appDir, pageUrl }) {
+//
+// `pageUrls` (Commit B2: widened from a single `pageUrl` to an array) —
+// every URL is upserted into the SAME in-memory sitemap text in one pass
+// (the page just published, plus the archive hub's own URL when Commit
+// B2's hub build succeeds) so a single publish only ever reads and writes
+// sitemap.xml once, rather than one fetch per URL racing against itself.
+async function buildSitemapUpdate({ org, repoName, appDir, pageUrls }) {
+  const urls = (Array.isArray(pageUrls) ? pageUrls : [pageUrls]).filter(Boolean);
+  if (!urls.length) return null;
+
   let sitemapPath;
   try {
     sitemapPath = await detectSitemapPath(org, repoName, BRANCH, appDir);
@@ -473,13 +513,17 @@ async function buildSitemapUpdate({ org, repoName, appDir, pageUrl }) {
   }
 
   const lastmod = new Date().toISOString().slice(0, 10);
-  const updatedText = upsertSitemapUrl(sitemapText, pageUrl, lastmod);
-  if (!updatedText) {
-    console.warn(`${LOG} sitemap — ${sitemapPath} has no </urlset> closing tag, skipping sitemap update`);
-    return null;
+  let updatedText = sitemapText;
+  for (const loc of urls) {
+    const next = upsertSitemapUrl(updatedText, loc, lastmod);
+    if (!next) {
+      console.warn(`${LOG} sitemap — ${sitemapPath} has no </urlset> closing tag, skipping sitemap update`);
+      return null;
+    }
+    updatedText = next;
   }
 
-  console.log(`${LOG} sitemap — ${sitemapPath} will be updated with <loc>${pageUrl}</loc>`);
+  console.log(`${LOG} sitemap — ${sitemapPath} will be updated with ${urls.length} <loc> entr${urls.length === 1 ? 'y' : 'ies'}: ${urls.join(', ')}`);
   return { path: sitemapPath, content: updatedText };
 }
 
@@ -582,29 +626,101 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   const appDir = project.app_dir || '';
   const pageUrl = `https://${subdomain}${targetRoutePath}`;
 
-  // Best-effort sitemap.xml update (Commit B1) — see buildSitemapUpdate()'s
-  // own comment above this function. Wrapped in try/catch here too, on top
-  // of buildSitemapUpdate() already never throwing internally, purely as
-  // defense-in-depth: this must never fail the publish. A null result just
-  // means this publish's commit has 2 files instead of 3 (already logged).
-  // siteProfile.appDir (the freshly-resolved value) is preferred over the
-  // `appDir` above when available, falling back to it otherwise — deploy's
-  // own `appDir` is left completely untouched by this.
+  // Archive/hub page (Commit B2) — maintains a standalone page linking
+  // every currently-published PSEO page for this project, generated and
+  // owned by this pipeline (never wired into the client site's own
+  // navbar/chrome by anything here). All-or-nothing per this publish: if
+  // ANY step below fails, none of it applies — the routing file falls back
+  // to just this page's own route (finalAppTsx stays at updatedAppTsx),
+  // this page's content is left unmodified (finalPageTsxSource stays at
+  // rendered.tsxSource, no "More resources" link), no hub file is
+  // committed, and no hub URL reaches the sitemap step below. Never fails
+  // the publish itself — logged as a warning and the publish continues,
+  // per the task's explicit "must not fail the publish if it errors."
+  let finalAppTsx = updatedAppTsx;
+  let finalPageTsxSource = rendered.tsxSource;
+  let hubFileEntry = null;
+  let hubUrl = null;
+  try {
+    // Every currently-published page for this project, PLUS the one being
+    // published right now — which won't be `status = 'published'` in
+    // Supabase yet at this point in the flow (that update happens near the
+    // end of this function, after the live-check succeeds), so it has to
+    // be added in explicitly. Keyed by page_path in a Map so a genuine
+    // re-publish (already `published`, same path) can't produce a
+    // duplicate card.
+    const { data: publishedEntries, error: publishedError } = await supabase
+      .from('lpb_pseo_entries')
+      .select('keyword, page_path')
+      .eq('project_id', project.id)
+      .eq('status', 'published');
+    if (publishedError) throw new Error(`could not read published entries: ${publishedError.message}`);
+
+    const pagesByPath = new Map();
+    for (const publishedEntry of publishedEntries || []) {
+      if (publishedEntry.page_path) pagesByPath.set(publishedEntry.page_path, { title: publishedEntry.keyword, path: publishedEntry.page_path });
+    }
+    pagesByPath.set(targetRoutePath, { title: entry?.keyword || targetRoutePath, path: targetRoutePath });
+    const hubPages = [...pagesByPath.values()];
+
+    // Same collision-dedupe mechanism as every per-entry page (resolveUniqueRoutePath),
+    // resolved against updatedAppTsx (this page's own route already inserted) so the
+    // hub correctly detects — and suffixes away from — even that route if it somehow
+    // collided with "/resources". HUB_COMPONENT_NAME is fixed, so a route already
+    // registered to the hub itself (a normal re-publish) is recognized and reused.
+    const hubRoutePath = resolveUniqueRoutePath(updatedAppTsx, HUB_DEFAULT_ROUTE_PATH, HUB_COMPONENT_NAME);
+    const hubRendered = buildArchiveHubTsx({
+      siteProfile,
+      companyName: project.company_name,
+      pages: hubPages,
+      componentName: HUB_COMPONENT_NAME,
+      routePath: hubRoutePath,
+    });
+
+    let appTsxWithHub = insertPageImport(updatedAppTsx, HUB_COMPONENT_NAME);
+    appTsxWithHub = insertOrReplaceRoute(appTsxWithHub, { routePath: hubRoutePath, componentName: HUB_COMPONENT_NAME });
+
+    finalAppTsx = appTsxWithHub;
+    finalPageTsxSource = injectHubLink(rendered.tsxSource, hubRoutePath);
+    hubFileEntry = { path: hubRendered.filePath, content: hubRendered.tsxSource };
+    hubUrl = `https://${subdomain}${hubRoutePath}`;
+    console.log(`${LOG} archive hub — will publish/update at ${hubRoutePath} (${hubPages.length} page(s) linked)`);
+  } catch (err) {
+    console.warn(`${LOG} archive hub — could not build/update the hub, skipping: ${err.message}`);
+  }
+
+  // Best-effort sitemap.xml update (Commit B1, widened in B2 to also cover
+  // the hub's own URL when it built successfully above) — see
+  // buildSitemapUpdate()'s own comment above this function. Wrapped in
+  // try/catch here too, on top of buildSitemapUpdate() already never
+  // throwing internally, purely as defense-in-depth: this must never fail
+  // the publish. A null result just means this publish's commit doesn't
+  // include a sitemap.xml change (already logged). siteProfile.appDir (the
+  // freshly-resolved value) is preferred over the `appDir` above when
+  // available, falling back to it otherwise — deploy's own `appDir` is
+  // left completely untouched by this.
   let sitemapUpdate = null;
   try {
-    sitemapUpdate = await buildSitemapUpdate({ org, repoName, appDir: siteProfile?.appDir ?? appDir, pageUrl });
+    sitemapUpdate = await buildSitemapUpdate({
+      org,
+      repoName,
+      appDir: siteProfile?.appDir ?? appDir,
+      pageUrls: [pageUrl, ...(hubUrl ? [hubUrl] : [])],
+    });
   } catch (err) {
     console.warn(`${LOG} sitemap — unexpected error building the sitemap update, skipping: ${err.message}`);
   }
 
   const filesToCommit = [
-    { path: rendered.filePath, content: rendered.tsxSource },
-    { path: routingFilePath, content: updatedAppTsx },
+    { path: rendered.filePath, content: finalPageTsxSource },
+    { path: routingFilePath, content: finalAppTsx },
+    ...(hubFileEntry ? [hubFileEntry] : []),
     ...(sitemapUpdate ? [sitemapUpdate] : []),
   ];
-  const commitMessage = sitemapUpdate
-    ? `pseo: publish page for "${entry?.keyword}" (${targetRoutePath}) + sitemap`
-    : `pseo: publish page for "${entry?.keyword}" (${targetRoutePath})`;
+  const commitParts = [];
+  if (hubFileEntry) commitParts.push('hub');
+  if (sitemapUpdate) commitParts.push('sitemap');
+  const commitMessage = `pseo: publish page for "${entry?.keyword}" (${targetRoutePath})${commitParts.length ? ` + ${commitParts.join(' + ')}` : ''}`;
 
   // The whole git-mutating sequence (read head -> build tree -> commit ->
   // update ref) is serialized per project_id, same as githubSync.js's own

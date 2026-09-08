@@ -1,7 +1,6 @@
 import { supabase } from '../lib/supabase.js';
 import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/githubSync.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
-import { extractBalancedArrayFrom } from './readSite.js';
 
 const LOG = '[pseo:publish]';
 const BRANCH = 'main';
@@ -211,276 +210,6 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// ==== Posts-array injection ====
-// Appends (or idempotently replaces) a PSEO page's METADATA into a site's
-// ALREADY-DETECTED posts/articles listing array (readSite.js's
-// blogStructure — CLAUDE.md §14). Every site-specific value (which file,
-// which array name, which fields) comes from that detection, never a
-// literal — this must work identically whether the site's section is
-// called "Insights", "Blog", or "Resources". Body/content injection is a
-// separate, not-yet-built concern (see the note on publishPage() below) —
-// this only ever touches the metadata array on the LISTING page.
-
-// Splits the raw text between an array's "[" and "]" into its top-level
-// items — depth-aware across {}/[]/() so a comma inside an object field
-// (at depth 1+) is never mistaken for an item separator, but NOT
-// string-aware (a literal "}"/"]"/")" inside a string value would confuse
-// it) — same "not a real parser, good enough for a rough extraction"
-// caveat as every other bracket-matcher in this codebase (see
-// extractBalancedArrayFrom/extractBalancedBlock in readSite.js). Returns
-// each item trimmed, with no trailing comma.
-function splitTopLevelArrayItems(innerText) {
-  const items = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < innerText.length; i++) {
-    const ch = innerText[i];
-    if (ch === '{' || ch === '[' || ch === '(') depth++;
-    else if (ch === '}' || ch === ']' || ch === ')') depth--;
-    else if (ch === ',' && depth === 0) {
-      items.push(innerText.slice(start, i));
-      start = i + 1;
-    }
-  }
-  const tail = innerText.slice(start);
-  if (tail.trim()) items.push(tail);
-  return items.map((s) => s.trim()).filter(Boolean);
-}
-
-// Detects the array's own indentation/quote conventions from its raw text
-// (including the surrounding "[ ]") so a newly-built entry matches the
-// existing formatting instead of introducing a visibly different style.
-// Falls back to sane defaults (2-space item indent, 4-space field indent,
-// single quotes) if the array is empty or unusually formatted.
-function detectArrayFormatting(arrayText) {
-  const afterBracket = arrayText.slice(1);
-  const itemIndent = (afterBracket.match(/\n([ \t]*)\{/) || [])[1] ?? '  ';
-  const fieldIndent = (afterBracket.match(/\{\s*\n([ \t]*)\S/) || [])[1] ?? `${itemIndent}  `;
-  const quote = (afterBracket.match(/:\s*(['"`])/) || [])[1] ?? "'";
-  const closingIndent = (arrayText.match(/\n([ \t]*)\]$/) || [])[1] ?? '';
-  return { itemIndent, fieldIndent, quote, closingIndent };
-}
-
-// Wraps text in the detected quote style, escaping backslashes and that
-// quote character — the one place a new string VALUE gets built; bare
-// identifiers (component references) never go through this.
-function quoteString(text, quoteChar) {
-  const escaped = String(text ?? '').replace(/\\/g, '\\\\').split(quoteChar).join(`\\${quoteChar}`);
-  return `${quoteChar}${escaped}${quoteChar}`;
-}
-
-function unquoteString(raw) {
-  if (!raw) return '';
-  const q = raw[0];
-  if (q === "'" || q === '"' || q === '`') {
-    return raw
-      .slice(1, -1)
-      .split(`\\${q}`)
-      .join(q)
-      .replace(/\\\\/g, '\\');
-  }
-  return raw;
-}
-
-// Extracts the RAW token (quotes included, for a string) that a given
-// field's value is written as, from one item's text — a quoted string
-// (single/double/backtick), a bare identifier OR dotted member-access chain
-// (a component or data reference, e.g. an imported Lucide icon `Factory`,
-// or a registry lookup like `images.insightLeadGen`), or a bare number. `s`
-// flag so a value that wraps onto its own line (prettier commonly does this
-// for a long string, confirmed on a real site) is still matched across the
-// newline.
-//
-// The bare-identifier alternative previously stopped at the FIRST
-// identifier only (`[A-Za-z_$][A-Za-z0-9_$]*`, no trailing `.member`) —
-// confirmed as a real bug via a live dry run: copying an `image:
-// images.insightLeadGen` field verbatim (the fallback path for any field
-// this function doesn't specifically map, buildFieldValues() below)
-// produced `image: images` — silently dropping `.insightLeadGen` and
-// leaving a bare object reference where a real image URL was expected.
-// Extended to capture a full dotted chain (`images.insightLeadGen`,
-// `images.foo.bar`, ...) so a member-access value is never truncated.
-function extractFieldRaw(itemText, fieldName) {
-  if (!itemText) return null;
-  const re = new RegExp(
-    `\\b${escapeRegExp(fieldName)}\\s*:\\s*(` +
-      `'(?:[^'\\\\]|\\\\.)*'` +
-      `|"(?:[^"\\\\]|\\\\.)*"` +
-      '|`(?:[^`\\\\]|\\\\.)*`' +
-      `|[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*` +
-      `|[0-9.]+` +
-      `)`,
-    's'
-  );
-  const m = re.exec(itemText);
-  return m ? m[1] : null;
-}
-
-// A bare identifier value (no quotes) — never a string literal, a number,
-// or one of the JS literal keywords — is a React component reference (e.g.
-// a Lucide icon assigned to an `Icon` field). This is the generic version
-// of the task's own "Icon" example: it applies to whatever field actually
-// holds a component reference, not just one literally named "Icon".
-function isComponentReference(raw) {
-  return Boolean(raw) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(raw) && !['true', 'false', 'null', 'undefined'].includes(raw);
-}
-
-function humanizeWords(str) {
-  return String(str || '')
-    .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-// Builds one new array-item object literal's text — starting directly at
-// "{" with NO leading indentation, matching the shape splitTopLevelArrayItems
-// produces for EXISTING items (its outer trim() strips their leading
-// indentation too, but never their internal lines, so an existing item's own
-// closing "}" is already correctly indented — only the opening "{" isn't).
-// The caller prefixes itemIndent uniformly for every item, new or existing,
-// at reassembly time, so the two shapes line up. Uses the SAME field order/
-// indentation/quote style already detected from the site's own array.
-function buildEntryText({ postFields, values, itemIndent, fieldIndent }) {
-  const lines = postFields.map((field) => `${fieldIndent}${field}: ${values[field]},`);
-  return `{\n${lines.join('\n')}\n${itemIndent}}`;
-}
-
-// The actual metadata mapping: our content -> the site's own detected
-// field set, populating ONLY fields that exist in postFields (never adding
-// fields the site's own array doesn't have). Every recognized field name is
-// matched case-insensitively / by substring where that's the natural
-// convention (e.g. "readTime" vs "read_time"); anything this function
-// doesn't specifically recognize — including any component-typed field like
-// "Icon" — falls back to copying the FIRST existing entry's value for that
-// same field VERBATIM, exactly as instructed: "if unsure, copy verbatim."
-// That fallback is also what guarantees a component reference is never
-// replaced with a string (its import already exists in the file, since the
-// reference entry using it already compiled).
-function buildFieldValues({ postFields, referenceItemText, slugValue, entry, content, quote }) {
-  const values = {};
-  const fallbackFields = [];
-  const wordCount = content?.wordCountEstimate || 0;
-  const estimatedMinutes = Math.max(1, Math.round(wordCount / 200));
-
-  for (const field of postFields) {
-    const lower = field.toLowerCase();
-    const refRaw = extractFieldRaw(referenceItemText, field);
-
-    if (lower === 'slug') {
-      values[field] = quoteString(slugValue, quote);
-    } else if (lower === 'title') {
-      values[field] = quoteString(entry?.keyword || content?.meta?.title || slugValue, quote);
-    } else if (lower.includes('excerpt') || lower.includes('summary')) {
-      const desc = content?.meta?.description || '';
-      const truncated = desc.length > 200 ? `${desc.slice(0, 197).replace(/\s+\S*$/, '')}…` : desc;
-      values[field] = quoteString(truncated, quote);
-    } else if (lower === 'date' || lower.endsWith('date')) {
-      // ISO (yyyy-mm-dd) is what every site confirmed so far actually uses
-      // — matched here, and used as the fallback even when the reference
-      // value doesn't look like it, logged so that mismatch is visible
-      // rather than silently guessed at.
-      const refInner = unquoteString(refRaw);
-      if (refRaw && !/^\d{4}-\d{2}-\d{2}$/.test(refInner)) {
-        console.log(`${LOG} posts-array — "${field}" reference value "${refInner}" isn't ISO (yyyy-mm-dd); using ISO for the new entry anyway`);
-      }
-      values[field] = quoteString(new Date().toISOString().slice(0, 10), quote);
-    } else if (lower.includes('categ')) {
-      values[field] = quoteString(humanizeWords(entry?.page_type) || 'Insights', quote);
-    } else if (lower.replace(/[^a-z]/g, '').includes('readtime')) {
-      const refInner = unquoteString(refRaw);
-      const suffixMatch = refInner.match(/^\d+\s*(.*)$/);
-      const suffix = suffixMatch && suffixMatch[1] ? suffixMatch[1] : 'min read';
-      values[field] = quoteString(`${estimatedMinutes} ${suffix}`.trim(), quote);
-    } else if (isComponentReference(refRaw)) {
-      values[field] = refRaw; // never quoted — a component reference, not a string
-      fallbackFields.push(field);
-    } else if (refRaw != null) {
-      values[field] = refRaw; // copied verbatim, quotes and all
-      fallbackFields.push(field);
-    } else {
-      values[field] = quoteString('', quote);
-      fallbackFields.push(field);
-    }
-  }
-
-  if (fallbackFields.length) {
-    console.log(`${LOG} posts-array — no specific mapping (or no reference value) for: ${fallbackFields.join(', ')} — copied verbatim from the first existing entry`);
-  }
-  return values;
-}
-
-// The single source of truth for this page's "slug" — used both as the
-// posts-array entry's `slug` field (injectPostIntoPostsArray below) and as
-// the dynamic segment substituted into blogStructure.postRoutePattern to
-// decide where OUR rendered page actually gets registered (publishPage()
-// below). These two must always agree — computing it in one place rather
-// than twice is what guarantees that; a mismatch would silently break the
-// whole point of this (the listing card's link landing on our page).
-function computeEntrySlug(rendered, entry) {
-  return (rendered?.routePath || '').replace(/^\//, '') || entry?.keyword || '';
-}
-
-// Fetches the file that ACTUALLY holds blogStructure.postsArrayName's array
-// literal — postsArrayFilePath if readSite.js resolved the array to a
-// separate imported file (e.g. `import { posts } from "@/data/posts"`,
-// confirmed as a real pattern on motsb2b), falling back to listingPagePath
-// for the inline-declaration case (the array lives in the listing page
-// itself, e.g. motm-demo2) or for an older/partial blogStructure that never
-// set postsArrayFilePath. Locates the array by NAME (not a fuzzy post/
-// article guess — readSite.js already confirmed the exact name), and
-// returns the file's FULL updated text with this page's entry appended (or,
-// if an entry with this slug already exists, replaced in place) —
-// idempotent re-publishing, same convention as insertOrReplaceRoute above.
-// Does no I/O beyond the one fetch; the caller commits the result to
-// whichever file this actually read from — see publishPage()'s own
-// arrayFilePath below, computed the same way. `slugValue` is passed in (not
-// recomputed here) so it's always identical to whatever route publishPage()
-// actually registers this page's component at — see computeEntrySlug()
-// above.
-async function injectPostIntoPostsArray({ org, repoName, ref, blogStructure, entry, content, slugValue }) {
-  const { listingPagePath, postsArrayFilePath, postsArrayName, postFields } = blogStructure;
-  const arrayFilePath = postsArrayFilePath || listingPagePath;
-  console.log(`${LOG} posts-array — fetching posts-array file ${arrayFilePath}`);
-  const arrayFileText = await fetchFileText(org, repoName, ref, arrayFilePath);
-
-  const declRe = new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(postsArrayName)}\\s*(?::[^=]+)?=\\s*\\[`);
-  const declMatch = declRe.exec(arrayFileText);
-  if (!declMatch) throw new Error(`could not find a "${postsArrayName}" array declaration in ${arrayFilePath}`);
-
-  const arrayStartIdx = declMatch.index + declMatch[0].length - 1; // index of the "["
-  const arrayText = extractBalancedArrayFrom(arrayFileText, arrayStartIdx);
-  if (!arrayText) throw new Error(`could not bracket-match the "${postsArrayName}" array in ${arrayFilePath}`);
-  const arrayEndIdx = arrayStartIdx + arrayText.length;
-
-  const items = splitTopLevelArrayItems(arrayText.slice(1, -1));
-  const { itemIndent, fieldIndent, quote, closingIndent } = detectArrayFormatting(arrayText);
-
-  const slugField = postFields.find((f) => f.toLowerCase() === 'slug') || 'slug';
-
-  const referenceItemText = items[0] || null;
-  const values = buildFieldValues({ postFields, referenceItemText, slugValue, entry, content, quote });
-  const newEntryText = buildEntryText({ postFields, values, itemIndent, fieldIndent });
-
-  const existingIdx = items.findIndex((itemText) => unquoteString(extractFieldRaw(itemText, slugField)) === slugValue);
-  let newItems;
-  if (existingIdx !== -1) {
-    newItems = [...items];
-    newItems[existingIdx] = newEntryText;
-    console.log(`${LOG} posts-array — replacing existing entry for slug "${slugValue}" (was item ${existingIdx})`);
-  } else {
-    // New entries go in first — matches the real detected site's own
-    // newest-first ordering (dates descending top to bottom); harmless even
-    // for a site that doesn't sort by date, since nothing else in this
-    // codebase depends on array order.
-    newItems = [newEntryText, ...items];
-    console.log(`${LOG} posts-array — inserting new entry for slug "${slugValue}"`);
-  }
-
-  const rebuiltArrayText = `[\n${newItems.map((t) => `${itemIndent}${t},`).join('\n')}\n${closingIndent}]`;
-  return arrayFileText.slice(0, arrayStartIdx) + rebuiltArrayText + arrayFileText.slice(arrayEndIdx);
-}
-
 // Anchored to the last existing page import — inserts right after it.
 // Convention-agnostic on purpose: confirmed directly that different real
 // sites use different import prefixes for the exact same "./pages/" folder —
@@ -594,43 +323,89 @@ export function insertOrReplaceRoute(appTsxText, { routePath, componentName, bef
   return `${appTsxText.slice(0, lineStart)}${indent}${newRouteLine}\n${appTsxText.slice(lineStart)}`;
 }
 
-// Takes step 6's rendered .tsx output and gets it live. Two paths, chosen by
-// siteProfile.blogStructure.detected (readSite.js, CLAUDE.md §14) — NEVER a
-// hardcoded site name, only the detected values, so this behaves identically
-// whether the site's section is called "Insights", "Blog", or "Resources":
+// Returns the component name currently registered at `routePath` in the
+// routing file, or null if that path isn't registered at all — same regex-
+// over-JSX approach (not a real parser) as insertOrReplaceRoute() itself,
+// which this deliberately mirrors so the two never disagree about what
+// counts as "this path exists." If a route for the path exists but its
+// component reference doesn't match the usual `component={Name}` shape,
+// the raw matched tag text is returned instead — still truthy (a real
+// occupant), just not comparable to a componentName, so the caller
+// correctly treats it as "taken by something else."
+function routeComponentAt(appTsxText, routePath) {
+  const re = new RegExp(`<Route\\s+path=["']${escapeRegExp(routePath)}["'][^>]*\\/>`);
+  const match = re.exec(appTsxText);
+  if (!match) return null;
+  const compMatch = match[0].match(/component=\{?\s*([A-Za-z0-9_$]+)/);
+  return compMatch ? compMatch[1] : match[0];
+}
+
+// Slug-collision safety net for the standalone publish path (publishPage()
+// below). `desiredPath` (renderPage.js's own slug-derived route, e.g.
+// "/lead-generation-for-manufacturing") might already be registered in the
+// routing file — a pre-existing nav page whose route happens to match, or
+// an earlier, unrelated publish — in which case this appends a numeric
+// suffix (-2, -3, ...) until it finds a path that's genuinely free, and
+// returns that instead. A route already registered to THIS SAME component
+// (matched by name) is left alone and reused as-is: that's a normal
+// idempotent re-publish of the same entry, not a collision, mirroring
+// insertOrReplaceRoute()'s own existing idempotent-replace behavior.
+// Never returns a path that would cause insertOrReplaceRoute() to overwrite
+// a different page's route.
+function resolveUniqueRoutePath(appTsxText, desiredPath, componentName) {
+  const owner = routeComponentAt(appTsxText, desiredPath);
+  if (!owner || owner === componentName) return desiredPath;
+
+  let suffix = 2;
+  let candidate = `${desiredPath}-${suffix}`;
+  let candidateOwner = routeComponentAt(appTsxText, candidate);
+  while (candidateOwner && candidateOwner !== componentName) {
+    suffix += 1;
+    candidate = `${desiredPath}-${suffix}`;
+    candidateOwner = routeComponentAt(appTsxText, candidate);
+  }
+  return candidate;
+}
+
+// Takes step 6's rendered .tsx output and gets it live. Always publishes as
+// a clean, standalone top-level route (rendered.routePath, or a numeric-
+// suffixed variant of it if that exact path collides with an existing
+// route — see resolveUniqueRoutePath() above): writes the page file and
+// registers it in the routing file, immediately before the
+// <Route component={NotFound} /> catch-all.
 //
-//   - detected: appends this page's metadata to the site's OWN posts/
-//     articles array on its existing listing page (injectPostIntoPostsArray
-//     above) AND commits/registers OUR OWN rendered page (the full article
-//     body renderPage.js produced) — no longer metadata-only. The listing
-//     card's link is made to land on OUR page rather than the site's own
-//     per-post template (which has no body for our slug and would
-//     otherwise redirect back to the listing): our page is registered at
-//     blogStructure.postRoutePattern with the dynamic segment substituted
-//     for this page's slug (e.g. "/insights/:slug" -> "/insights/my-slug"),
-//     inserted BEFORE that pattern's own <Route> in the JSX so wouter's
-//     <Switch> matches our exact path first (see insertOrReplaceRoute's
-//     `beforePath`) — this is Option 2 from the task that added this (link
-//     the card to our own page) rather than Option 1 (write a real article
-//     body into the site's separate per-post template/content map). This is
-//     now a FULL publish: our page's own URL is live-checked and
-//     lpb_pseo_entries is marked `published` with the real `live_url`.
-//   - not detected: the original standalone-route path — writes rendered's
-//     own page file, wires it into the routing file at its own root-level
-//     route, live-checks that page's own URL, and marks the entry
-//     published. This is the safety net for a site with no detected blog
-//     section at all.
+// This used to branch on siteProfile.blogStructure.detected (readSite.js,
+// CLAUDE.md §14): when true, it appended this page's metadata into the
+// site's own posts/articles array AND registered the page at the site's
+// own per-post route pattern (e.g. "/insights/:slug") instead of a
+// standalone route. That branch — and the injectPostIntoPostsArray() helper
+// (plus its whole supporting mini-parser: splitTopLevelArrayItems,
+// detectArrayFormatting, quoteString/unquoteString, extractFieldRaw,
+// isComponentReference, buildEntryText, buildFieldValues, computeEntrySlug)
+// — has been removed entirely. Every PSEO page is now standalone, always,
+// with no posts-array injection of any kind.
 //
-// Either way: one commit via the GitHub Git Data API, one redeploy, one
-// live-check. Never degrades silently — every failure throws a clear,
-// step-tagged error, since a partial publish (files committed but never
-// deployed, or deployed but not live) must never look like quiet success.
+// blogStructure DETECTION itself (readSite.js's detectBlogStructure() /
+// readSiteProfile()) is untouched and still runs on every read-site pass —
+// other siteProfile consumers still read the rest of that profile — but
+// publishPage() no longer acts on `.detected` for placement at all; it's
+// now-inert here, logged below rather than deleted, since a later commit
+// (sitemap / internal-linking) may still want it. Do NOT remove
+// detectBlogStructure()/readSiteProfile() without a separate, explicit
+// instruction to do so.
+//
+// One commit via the GitHub Git Data API (page file + routing file), one
+// redeploy, one live-check. Never degrades silently — every failure throws
+// a clear, step-tagged error, since a partial publish (files committed but
+// never deployed, or deployed but not live) must never look like quiet
+// success.
 //
 // `siteProfile`/`content` are intentional additions beyond the task's exact
-// signature — `siteProfile` is the only way to reach `routingFile`/
-// `blogStructure`, and `content` (step 4's output) is what the posts-array
-// path maps into the site's own metadata fields (meta description, an
-// estimated read time from wordCountEstimate, ...).
+// signature — `siteProfile` is the only way to reach `routingFile` (and,
+// harmlessly, `blogStructure` for the now-inert log line below), and
+// `content` is accepted for call-site compatibility with every existing
+// caller (publishEntry.js, pseoRoutes.js) even though the standalone path
+// no longer reads it directly itself.
 export async function publishPage({ project, rendered, entry, siteProfile, content }) {
   console.log(`${LOG} starting — project=${project?.id} keyword="${entry?.keyword}" routePath=${rendered?.routePath}`);
 
@@ -642,128 +417,51 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   const org = project.github_repo.slice(0, slashIdx);
   const repoName = project.github_repo.slice(slashIdx + 1);
 
-  const blogStructure = siteProfile?.blogStructure;
-  const usesBlogSection = Boolean(blogStructure?.detected);
-
-  let filesToCommit;
-  let commitMessage;
-  let targetRoutePath;
-
-  if (usesBlogSection) {
+  // Now-inert (see the block comment above): blogStructure is still
+  // detected by readSiteProfile() on every read-site pass, but no longer
+  // acted on here for placement. Logged only, so it's easy to find again if
+  // a later commit (sitemap / internal-linking) needs it.
+  if (siteProfile?.blogStructure?.detected) {
     console.log(
-      `${LOG} blogStructure detected (listing=${blogStructure.listingPagePath}, array=${blogStructure.postsArrayName}) — appending to the site's existing posts array AND publishing our own rendered page for the body`
+      `${LOG} blogStructure was detected (listing=${siteProfile.blogStructure.listingPagePath}) but is no longer used for placement — publishing "${entry?.keyword}" as a standalone page`
     );
-
-    const routingFilePath = siteProfile?.routingFile;
-    if (!routingFilePath) {
-      throw new Error('[fetch App.tsx] siteProfile.routingFile is not set — cannot locate the routing file to modify');
-    }
-
-    const slugValue = computeEntrySlug(rendered, entry);
-
-    // OPTION 2 (chosen over rewriting the listing's own card-link JSX): the
-    // listing's card links via the site's own per-post route pattern
-    // (blogStructure.postRoutePattern, e.g. "/insights/:slug") — confirmed
-    // directly on a real site (motm-demo2), whose <PostCard> builds its href
-    // as exactly `${listingRoute}/${post.slug}`, i.e. that same pattern with
-    // the dynamic segment filled in. Rather than regex-parse the listing
-    // page's own <Link>/href JSX (fragile — that markup shape varies far
-    // more across sites than a declared route does), this reuses
-    // postRoutePattern itself: it comes from an ACTUAL <Route> declaration
-    // readSite.js found, not a guess, so registering OUR page at that same
-    // resolved path is guaranteed to be exactly where the card already
-    // points — no listing-page JSX edits needed at all. Falls back to
-    // listingRoute + slug if no per-post pattern was detected, then to
-    // rendered's own root-level route as a last resort (logged — in that
-    // last case the card's link likely won't reach this page).
-    let overrideRoutePath;
-    if (blogStructure.postRoutePattern) {
-      overrideRoutePath = blogStructure.postRoutePattern.replace(/:[A-Za-z0-9_]+/, slugValue);
-    } else if (blogStructure.listingRoute) {
-      overrideRoutePath = `${blogStructure.listingRoute.replace(/\/$/, '')}/${slugValue}`;
-      console.log(`${LOG} no postRoutePattern detected — deriving our page's route from listingRoute instead: ${overrideRoutePath}`);
-    } else {
-      overrideRoutePath = rendered.routePath;
-      console.log(
-        `${LOG} neither postRoutePattern nor listingRoute detected — using ${overrideRoutePath} as-is; the listing card's link may not actually reach this page`
-      );
-    }
-
-    let updatedListingText;
-    try {
-      updatedListingText = await injectPostIntoPostsArray({ org, repoName, ref: BRANCH, blogStructure, entry, content, slugValue });
-    } catch (err) {
-      throw new Error(`[posts-array] ${err.message}`);
-    }
-
-    console.log(`${LOG} fetching current routing file — ${routingFilePath}`);
-    let currentAppTsx;
-    try {
-      currentAppTsx = await fetchFileText(org, repoName, BRANCH, routingFilePath);
-    } catch (err) {
-      throw new Error(`[fetch App.tsx] ${err.message}`);
-    }
-
-    console.log(
-      `${LOG} inserting import + route (${overrideRoutePath}) into routing file` +
-        (blogStructure.postRoutePattern ? `, anchored before the site's own ${blogStructure.postRoutePattern} route so ours wins` : '')
-    );
-    let updatedAppTsx;
-    try {
-      updatedAppTsx = insertPageImport(currentAppTsx, rendered.componentName);
-      updatedAppTsx = insertOrReplaceRoute(updatedAppTsx, {
-        routePath: overrideRoutePath,
-        componentName: rendered.componentName,
-        beforePath: blogStructure.postRoutePattern || undefined,
-      });
-    } catch (err) {
-      throw new Error(`[insert route] ${err.message}`);
-    }
-
-    filesToCommit = [
-      // The array may live in a separate imported file (e.g. data/posts.ts,
-      // confirmed on motsb2b) rather than the listing page itself — commit
-      // to wherever injectPostIntoPostsArray() actually read the array
-      // from, computed the exact same way it does.
-      { path: blogStructure.postsArrayFilePath || blogStructure.listingPagePath, content: updatedListingText },
-      { path: rendered.filePath, content: rendered.tsxSource },
-      { path: routingFilePath, content: updatedAppTsx },
-    ];
-    commitMessage = `pseo: publish "${entry?.keyword}" — add to ${blogStructure.postsArrayName} and register its page (${overrideRoutePath})`;
-    targetRoutePath = overrideRoutePath;
-  } else {
-    console.log(`${LOG} no detected blog section — falling back to the standalone-route publish path`);
-    const routingFilePath = siteProfile?.routingFile;
-    if (!routingFilePath) {
-      throw new Error('[fetch App.tsx] siteProfile.routingFile is not set — cannot locate the routing file to modify');
-    }
-
-    console.log(`${LOG} fetching current routing file — ${routingFilePath}`);
-    let currentAppTsx;
-    try {
-      currentAppTsx = await fetchFileText(org, repoName, BRANCH, routingFilePath);
-    } catch (err) {
-      throw new Error(`[fetch App.tsx] ${err.message}`);
-    }
-    console.log(`${LOG} fetched routing file — ${currentAppTsx.length} chars`);
-
-    console.log(`${LOG} inserting import + route into routing file`);
-    let updatedAppTsx;
-    try {
-      updatedAppTsx = insertPageImport(currentAppTsx, rendered.componentName);
-      updatedAppTsx = insertOrReplaceRoute(updatedAppTsx, { routePath: rendered.routePath, componentName: rendered.componentName });
-    } catch (err) {
-      throw new Error(`[insert route] ${err.message}`);
-    }
-    console.log(`${LOG} routing file updated in memory — ${updatedAppTsx.length} chars`);
-
-    filesToCommit = [
-      { path: rendered.filePath, content: rendered.tsxSource },
-      { path: routingFilePath, content: updatedAppTsx },
-    ];
-    commitMessage = `pseo: publish page for "${entry?.keyword}" (${rendered.routePath})`;
-    targetRoutePath = rendered.routePath;
   }
+
+  const routingFilePath = siteProfile?.routingFile;
+  if (!routingFilePath) {
+    throw new Error('[fetch App.tsx] siteProfile.routingFile is not set — cannot locate the routing file to modify');
+  }
+
+  console.log(`${LOG} fetching current routing file — ${routingFilePath}`);
+  let currentAppTsx;
+  try {
+    currentAppTsx = await fetchFileText(org, repoName, BRANCH, routingFilePath);
+  } catch (err) {
+    throw new Error(`[fetch App.tsx] ${err.message}`);
+  }
+  console.log(`${LOG} fetched routing file — ${currentAppTsx.length} chars`);
+
+  // Collision safety net — see resolveUniqueRoutePath()'s own comment above.
+  const targetRoutePath = resolveUniqueRoutePath(currentAppTsx, rendered.routePath, rendered.componentName);
+  if (targetRoutePath !== rendered.routePath) {
+    console.log(`${LOG} route collision — "${rendered.routePath}" is already registered to a different page; using "${targetRoutePath}" instead`);
+  }
+
+  console.log(`${LOG} inserting import + route (${targetRoutePath}) into routing file`);
+  let updatedAppTsx;
+  try {
+    updatedAppTsx = insertPageImport(currentAppTsx, rendered.componentName);
+    updatedAppTsx = insertOrReplaceRoute(updatedAppTsx, { routePath: targetRoutePath, componentName: rendered.componentName });
+  } catch (err) {
+    throw new Error(`[insert route] ${err.message}`);
+  }
+  console.log(`${LOG} routing file updated in memory — ${updatedAppTsx.length} chars`);
+
+  const filesToCommit = [
+    { path: rendered.filePath, content: rendered.tsxSource },
+    { path: routingFilePath, content: updatedAppTsx },
+  ];
+  const commitMessage = `pseo: publish page for "${entry?.keyword}" (${targetRoutePath})`;
 
   // The whole git-mutating sequence (read head -> build tree -> commit ->
   // update ref) is serialized per project_id, same as githubSync.js's own

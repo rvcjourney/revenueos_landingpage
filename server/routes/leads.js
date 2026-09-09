@@ -17,12 +17,21 @@ const LEADS_FROM_ADDRESS = 'leads@b2botix.ai';
 // the main app's own ALLOWED_ORIGINS allow-list (server/index.js), which is
 // scoped to this app's own frontend only. Scoped to THIS route alone so the
 // main app's CORS policy is never loosened.
-async function isKnownActiveCustomDomain(hostname) {
+//
+// Accepts BOTH `active` and `dns_verified` rows, not `active` only —
+// `dns_verified` already means a real DNS lookup (server/lib/dnsVerify.js)
+// confirmed the domain points here, which is sufficient trust for accepting
+// a public lead POST. The dns_verified -> active transition only happens
+// via Caddy's on-demand-TLS "ask" callback firing for a real HTTPS request
+// (server/routes/domains.js's askHandler) — fragile/dependent on external
+// infra timing, not something a lead form's CORS check should be gated on.
+// This widening does NOT change how/when `active` itself gets set anywhere.
+async function isKnownServingCustomDomain(hostname) {
   const { data, error } = await supabase
     .from('lpb_custom_domains')
     .select('id')
     .eq('domain', hostname)
-    .eq('status', 'active')
+    .in('status', ['active', 'dns_verified'])
     .maybeSingle();
   if (error) {
     logger.error(`[leads] custom-domain CORS lookup failed for "${hostname}": ${error.message}`);
@@ -46,7 +55,7 @@ export const leadsCors = cors({
     if (hostname === 'b2botix.ai' || hostname.endsWith('.b2botix.ai')) {
       return callback(null, true);
     }
-    const allowed = await isKnownActiveCustomDomain(hostname);
+    const allowed = await isKnownServingCustomDomain(hostname);
     callback(null, allowed);
   },
 });

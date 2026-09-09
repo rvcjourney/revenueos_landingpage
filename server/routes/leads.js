@@ -9,7 +9,7 @@ import { logger } from '../lib/logger.js';
 // Lead delivery not being configured yet shouldn't stop the whole server
 // from starting; POST /api/leads just 500s with a clear reason until it is.
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
-const LEADS_FROM_ADDRESS = 'leads@b2botix.ai';
+const LEADS_FROM_ADDRESS = 'hello@motm.tech';
 
 // This route is called directly from every generated site's own domain
 // (every <slug>.b2botix.ai subdomain, plus any custom domain a project has

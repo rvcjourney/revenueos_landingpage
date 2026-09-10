@@ -338,10 +338,17 @@ export async function runValidation(generationId, projectId, org, repoName, sha,
   } else if (options.static) {
     // No scoreAppDirCandidates() — no monorepo subdirectory to locate. Set
     // immediately, same as the Vite path sets it once detected (a structural
-    // fact about repo layout, not a pass/fail signal).
+    // fact about repo layout, not a pass/fail signal). is_static is set in
+    // this SAME write, for the same reason: this branch only ever runs when
+    // the caller has already confirmed the site is a static HTML-gen build
+    // (htmlSitePush.js's fresh-build call, or routes/generations.js's
+    // { static: true } resume calls) — there is no more direct or more
+    // reliable place to persist that fact. Idempotent: every call here
+    // writes the exact same `true`, so a resume re-running this branch for
+    // the same project is always safe, never a conflicting write.
     appDir = '';
-    const { error: appDirError } = await supabase.from('lpb_projects').update({ app_dir: appDir }).eq('id', projectId);
-    if (appDirError) console.error('Supabase update to lpb_projects (app_dir) failed:', appDirError);
+    const { error: appDirError } = await supabase.from('lpb_projects').update({ app_dir: appDir, is_static: true }).eq('id', projectId);
+    if (appDirError) console.error('Supabase update to lpb_projects (app_dir/is_static) failed:', appDirError);
 
     // Swapped check set: required_files looks for root index.html instead of
     // package.json/vite.config.*/src/; build_script is dropped entirely

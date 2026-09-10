@@ -257,3 +257,20 @@ alter table lpb_projects add column if not exists has_unpublished_edits boolean;
 -- pipeline detail. Always null for the Replit path, which has no equivalent
 -- content-QC pass.
 alter table lpb_generations add column if not exists content_warnings jsonb;
+
+-- Whether this project was built via the HTML-gen pipeline (server/gen,
+-- USE_HTML_GEN) — a flat static HTML/CSS/JS export deployed as-is, no
+-- npm/pnpm/yarn install+build step — as opposed to the React/Replit path's
+-- Vite app, which always needs one. Persists, per-project, the same fact
+-- server/lib/deploy.js's `static` flag and vps-deploy-service's `/deploy`
+-- request already carry per-CALL but never store: before this column,
+-- "is this project static?" had no direct answer anywhere in the schema —
+-- only re-derivable, per generation, as `!bridge_response` on the right
+-- lpb_generations row (see routes/generations.js's isHtmlGen, and the
+-- one-time backfill script server/backfill-is-static.js which mirrors that
+-- exact derivation for rows that predate this column). Set true at the
+-- same point server/lib/validate.js already writes app_dir='' for a static
+-- build (validate.js's `options.static` branch) — never explicitly set
+-- false for the React path, which relies on this default instead, since
+-- every React-path insert already omits this column entirely.
+alter table lpb_projects add column if not exists is_static boolean not null default false;

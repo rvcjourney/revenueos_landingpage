@@ -1,34 +1,22 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Sparkles, Paperclip, Upload, X, FileText, Layers, FileStack, Palette, Image as ImageIcon } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Sparkles, Paperclip, Upload, X, FileText, Layers, FileStack, Palette, Image as ImageIcon, Check } from 'lucide-react';
 import { generate } from '../api.js';
+import { INTENT_PRESETS } from '../lib/intents.js';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
 import Logo from '../components/ui/Logo.jsx';
 
 const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
 
-// Mirrors server/gen/intentSchema.js's presetIntents exactly — duplicated
-// here rather than imported, since that file lives outside this Vite
-// project's root in a separate (Node-only) runtime. Keep both lists in
-// sync by hand if either changes.
-const INTENT_PRESETS = [
-  { value: 'marketing', label: 'Marketing site' },
-  { value: 'lead-generation', label: 'Lead generation' },
-  { value: 'export-business', label: 'Export business' },
-  { value: 'ecommerce', label: 'Ecommerce' },
-  { value: 'saas-product', label: 'SaaS product' },
-  { value: 'services-firm', label: 'Services firm' },
-  { value: 'portfolio', label: 'Portfolio' },
-  { value: 'other', label: 'Other' },
-];
-
-// Drives both the left sidebar nav and each section card's own header —
-// one source of truth for icon/copy so the two never drift apart.
+// Drives the Phase 2 progress stepper below AND each section card's own
+// data-section anchor — one source of truth for label/icon so they never
+// drift apart. Labels match each card's own rendered header text exactly
+// ("Company"/"Branding", not the older "Details"/"Brand" names).
 const SECTIONS = [
-  { key: 'basics', label: 'Basics', navHint: 'What you’re building', icon: Layers, helper: 'The core facts we build the site from.' },
-  { key: 'details', label: 'Details', navHint: 'Optional context', icon: FileStack, helper: 'Anything extra you add here enriches the copy we write.' },
-  { key: 'brand', label: 'Brand', navHint: 'Optional logo', icon: Palette, helper: 'Helps the site look like yours from the start.' },
+  { key: 'basics', label: 'Basics', icon: Layers, helper: 'The core facts we build the site from.' },
+  { key: 'details', label: 'Company', icon: FileStack, helper: 'Anything extra you add here enriches the copy we write.' },
+  { key: 'brand', label: 'Branding', icon: Palette, helper: 'Helps the site look like yours from the start.' },
 ];
 const SECTION_ORDER = SECTIONS.map((s) => s.key);
 
@@ -596,7 +584,50 @@ export default function NewProject() {
           <Sparkles className="w-5 h-5 text-motm-500" />
           <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">New Project</h1>
         </div>
-        <p className="text-sm text-neutral-500 mb-10">Describe the site you want — we'll design, build, and deploy it.</p>
+        <p className="text-sm text-neutral-500 mb-6">Describe the site you want — we'll design, build, and deploy it.</p>
+
+        {/* Progress stepper — reflects scroll position via the existing
+            activeSection scroll-spy (IntersectionObserver effect above),
+            clicking a step scrolls to that card. This is a single
+            scrollable form, not a gated wizard, so every step stays
+            clickable regardless of where the user currently is. */}
+        <div className="flex items-center gap-1.5 sm:gap-2 mb-8" aria-label="Form sections">
+          {SECTIONS.map((section, i) => {
+            const currentIdx = SECTION_ORDER.indexOf(activeSection);
+            const state = i < currentIdx ? 'done' : i === currentIdx ? 'active' : 'upcoming';
+            return (
+              <div key={section.key} className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => scrollToSection(section.key)}
+                  className={`flex items-center gap-2 min-w-0 shrink-0 rounded-full pl-1.5 pr-3 py-1.5 text-xs font-medium transition-colors ${
+                    state === 'active'
+                      ? 'bg-motm-50 text-motm-700'
+                      : state === 'done'
+                        ? 'text-neutral-500 hover:text-neutral-700'
+                        : 'text-neutral-400 hover:text-neutral-600'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold ${
+                      state === 'active'
+                        ? 'bg-motm-500 text-white'
+                        : state === 'done'
+                          ? 'bg-motm-100 text-motm-600'
+                          : 'bg-neutral-100 text-neutral-400'
+                    }`}
+                  >
+                    {state === 'done' ? <Check className="w-3 h-3" strokeWidth={3} /> : i + 1}
+                  </span>
+                  <span className="truncate">{section.label}</span>
+                </button>
+                {i < SECTIONS.length - 1 && (
+                  <div className={`h-px flex-1 min-w-[0.75rem] ${state === 'done' ? 'bg-motm-200' : 'bg-neutral-200'}`} />
+                )}
+              </div>
+            );
+          })}
+        </div>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-6">
             {/* ==== Basics ==== */}

@@ -1,13 +1,9 @@
 import { Link } from 'react-router-dom';
 import { ExternalLink, Pencil } from 'lucide-react';
 import Badge from './ui/Badge.jsx';
-
-function projectStatus(project) {
-  if (project.stageStatus === 'failed') return { tone: 'failed', label: 'Failed' };
-  if (project.stage === 'live' && project.stageStatus === 'done') return { tone: 'live', label: 'Live' };
-  if (project.stage) return { tone: 'running', label: 'Building' };
-  return { tone: 'neutral', label: 'No builds yet' };
-}
+import { getProjectStatus } from '../lib/projectStatus.js';
+import { intentLabel } from '../lib/intents.js';
+import { formatDate } from '../lib/format.js';
 
 // Company-initials placeholder used whenever no hero image has been
 // generated yet — no separate screenshot/capture pipeline needed.
@@ -26,7 +22,9 @@ function initials(name) {
 // the explicit Update affordance) both point at the same project detail
 // page instead, which is where the update flow already lives.
 export default function ProjectCard({ project }) {
-  const status = projectStatus(project);
+  const status = getProjectStatus(project);
+  const created = formatDate(project.created_at);
+  const intent = intentLabel(project.intent);
   return (
     <div className="group bg-white rounded-2xl border border-slate-200/80 shadow-card overflow-hidden hover:shadow-card-hover hover:border-slate-300 transition-all duration-200">
       <Link
@@ -67,6 +65,13 @@ export default function ProjectCard({ project }) {
             <Pencil className="w-3.5 h-3.5" /> Update
           </Link>
         </div>
+        {(created || intent) && (
+          <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-400">
+            {created && <span>Created {created}</span>}
+            {created && intent && <span aria-hidden="true">·</span>}
+            {intent && <span className="truncate">{intent}</span>}
+          </div>
+        )}
       </div>
     </div>
   );

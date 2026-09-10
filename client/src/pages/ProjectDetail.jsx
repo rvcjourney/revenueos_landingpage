@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2, AlertTriangle, Search } from 'lucide-react';
 import {
   fetchProjects,
   fetchMe,
@@ -67,6 +67,20 @@ function summarizeEditResults(results) {
   }
   const succeededPart = succeeded.length ? `Updated ${succeeded.length} of ${results.length} page(s): ${succeeded.join(', ')}.` : `Updated 0 of ${results.length} page(s).`;
   return `${succeededPart} Failed: ${failed.join(', ')}.`;
+}
+
+// Handoff to the standalone PSEO/QuickSEO product (pseo-agent, deployed
+// separately at pseo.b2botix.ai) — plain URL, no API call, no shared
+// auth/session, no project ID. Only ever built from a real public liveUrl
+// (never the token-gated preview) since that's what PSEO's own website-URL
+// intake needs to actually crawl the site.
+function buildSeoHandoffUrl(url, companyName) {
+  const params = new URLSearchParams({
+    websiteUrl: url,
+    companyName: companyName || '',
+    source: 'landing-builder',
+  });
+  return `https://pseo.b2botix.ai/?${params.toString()}`;
 }
 
 export default function ProjectDetail() {
@@ -329,11 +343,11 @@ export default function ProjectDetail() {
 
   if (loadError) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
+      <div className="min-h-[60vh] flex items-center justify-center px-4">
         <div className="text-center">
           <p className="text-slate-600 mb-4">{loadError}</p>
-          <Link to="/" className="text-accent-600 font-medium hover:underline">
-            Back to dashboard
+          <Link to="/projects" className="text-accent-600 font-medium hover:underline">
+            Back to projects
           </Link>
         </div>
       </div>
@@ -342,7 +356,7 @@ export default function ProjectDetail() {
 
   if (!project) {
     return (
-      <div className="min-h-screen bg-slate-50">
+      <div>
         <div className="bg-white border-b border-slate-200 h-16 flex items-center px-4 sm:px-6 max-w-6xl mx-auto w-full">
           <Skeleton className="h-5 w-40" />
         </div>
@@ -404,11 +418,15 @@ export default function ProjectDetail() {
     }
   }
 
+  function handleSeoHandoff() {
+    window.location.href = buildSeoHandoffUrl(liveUrl, project.company_name);
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div>
       <header className="sticky top-0 z-10 bg-white/80 backdrop-blur-sm border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3">
-          <Link to="/" className="text-slate-400 hover:text-slate-600 shrink-0">
+          <Link to="/projects" className="text-slate-400 hover:text-slate-600 shrink-0">
             <ArrowLeft className="w-5 h-5" />
           </Link>
           <div className="flex-1 min-w-0">
@@ -425,6 +443,11 @@ export default function ProjectDetail() {
             <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
               <Globe className="w-3.5 h-3.5" /> All pages
             </Button>
+            {liveUrl && (
+              <Button variant="secondary" size="sm" onClick={handleSeoHandoff}>
+                <Search className="w-3.5 h-3.5" /> SEO
+              </Button>
+            )}
           </div>
           {liveUrl && (
             <a
@@ -671,6 +694,11 @@ export default function ProjectDetail() {
             <Button variant="secondary" size="sm" fullWidth onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
               <Globe className="w-3.5 h-3.5" /> All pages
             </Button>
+            {liveUrl && (
+              <Button variant="secondary" size="sm" fullWidth onClick={handleSeoHandoff}>
+                <Search className="w-3.5 h-3.5" /> SEO
+              </Button>
+            )}
           </div>
         </div>
 

@@ -11,10 +11,17 @@ const CONTROL_CLASSES =
 // everything else (value, onChange, placeholder, rows, required, disabled,
 // ...) passes straight through to the underlying control.
 export default function Field({ label, helperText, as = 'input', className = '', children, ...props }) {
+  const labelNode = label && (
+    <span className="block text-sm font-medium text-slate-700 mb-1.5">
+      {label}
+      {props.required && <span className="text-red-500 ml-0.5">*</span>}
+    </span>
+  );
+
   if (as === 'select') {
     return (
       <label className="block">
-        <span className="block text-sm font-medium text-slate-700 mb-1.5">{label}</span>
+        {labelNode}
         <span className="relative block">
           <select className={`${CONTROL_CLASSES} appearance-none pr-9 ${className}`} {...props}>
             {children}
@@ -29,7 +36,7 @@ export default function Field({ label, helperText, as = 'input', className = '',
   const Control = as === 'textarea' ? 'textarea' : 'input';
   return (
     <label className="block">
-      <span className="block text-sm font-medium text-slate-700 mb-1.5">{label}</span>
+      {labelNode}
       <Control className={`${CONTROL_CLASSES} ${className}`} {...props} />
       {helperText && <span className="block text-xs text-slate-400 mt-1.5">{helperText}</span>}
     </label>

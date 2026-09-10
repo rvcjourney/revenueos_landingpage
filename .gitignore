@@ -17,3 +17,8 @@ server/gen/scaffold/out/
 
 # scratch Gemini key tester — never commit
 server/test-gemini.js
+
+# throwaway htmlAgent.js crash-proofing verification script + its output —
+# never commit
+server/gen/_test-crashproof.mjs
+server/gen/_test-crashproof-output.html

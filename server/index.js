@@ -10,6 +10,7 @@ import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
 import previewTokenRouter, { servePreviewFile } from './routes/preview.js';
 import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
+import { githubWebhookHandler } from './routes/webhooks.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
@@ -97,6 +98,29 @@ app.use((req, res, next) => {
 // middleware order either.
 app.use('/api/leads', leadsCors);
 app.post('/api/leads', express.json(), leadsRateLimit, wrapHandler(handleLeadSubmission));
+
+// GitHub's push-event webhook (server/routes/webhooks.js) — auto-redeploys
+// a client-<slug> site whenever its repo's main branch is pushed to
+// directly. Registered here, before requireAuth AND before the global
+// express.json() below, for two reasons: (1) same reason as /api/leads and
+// the domains "ask" callback further down — GitHub is not a signed-in
+// user, this must never require auth; (2) the handler authenticates via an
+// HMAC-SHA256 signature (X-Hub-Signature-256) computed over the RAW
+// request body — once express.json() parses a body into an object, the
+// original bytes are gone and the signature can no longer be verified
+// against them. express.raw() here is this route's OWN dedicated body
+// parser, scoped to only this one path via app.post()'s own middleware
+// argument (same "route-local parser ahead of the global one" pattern
+// /api/leads already uses one line up, just raw() instead of json()) — the
+// shared express.json() below is completely untouched, and no other route
+// is affected. `type: 'application/json'` matches the Content-Type GitHub
+// actually sends for a webhook delivery; `limit: '5mb'` is generous for a
+// push-event payload (a few KB typically, even with many commits) while
+// still bounding worst-case request size. Not wrapped in
+// lib/asyncHandler.js's wrapHandler() — githubWebhookHandler is
+// self-contained and guarantees its own response, same convention as
+// askHandler just below.
+app.post('/api/webhooks/github', express.raw({ type: 'application/json', limit: '5mb' }), githubWebhookHandler);
 
 // Auth rides in an Authorization header, not a cookie, so no credentials:
 // true is needed here — just an explicit allow-list instead of the old

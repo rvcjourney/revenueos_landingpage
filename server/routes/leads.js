@@ -64,16 +64,44 @@ export const leadsCors = cors({
   },
 });
 
+// Exempts requests from THIS SAME MACHINE — specifically the lead-form
+// health-check's own dry-run probes (server/lib/leadHealthCheck.js), which
+// hit this route over loopback at http://127.0.0.1:<PORT>/api/leads —
+// from the rate limit below. Without this, a sweep over enough live sites
+// could trip the SAME limiter real public traffic is metered by, producing
+// a false "lead path" failure that has nothing to do with the site being
+// checked. Checked against req.ip directly, not a header: this app
+// currently listens directly with no reverse proxy in front of it (no
+// `trust proxy` configured anywhere in index.js), so req.ip already
+// reflects the real, unspoofable remote address of whatever opened the TCP
+// connection — a request that didn't originate on this same machine cannot
+// make req.ip read as loopback. `::ffff:127.0.0.1` (IPv4-mapped IPv6) is
+// included alongside the plain forms since Node's dual-stack sockets can
+// report loopback in that shape depending on how the connection came in.
+// If this app is ever deployed behind a reverse proxy (CLAUDE.md §5.7,
+// not yet done), `trust proxy` must be configured correctly at that point
+// for req.ip to keep meaning "the real client's IP" for EXTERNAL traffic —
+// a standard prerequisite for correct IP-based rate limiting behind any
+// proxy, unrelated to and unaffected by this skip check either way: a
+// genuine loopback call never passes through the proxy, so it keeps
+// reading as 127.0.0.1/::1 regardless of how trust proxy is set.
+function isLoopback(req) {
+  return req.ip === '127.0.0.1' || req.ip === '::1' || req.ip === '::ffff:127.0.0.1';
+}
+
 // Generous enough for real visitor traffic on any one site, tight enough to
 // blunt a basic spam-bot loop hitting this one public, unauthenticated
 // endpoint. Keyed by IP (express-rate-limit's default), not per-project —
 // a determined abuser could still spread requests across many projects, but
-// that's a materially bigger effort than a naive retry loop.
+// that's a materially bigger effort than a naive retry loop. Unchanged for
+// every non-loopback request — skip only ever exempts the internal
+// health-check's own traffic, never real public submissions.
 export const leadsRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: isLoopback,
   message: { error: 'Too many submissions from this address — please try again later' },
 });
 

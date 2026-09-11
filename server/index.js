@@ -15,6 +15,7 @@ import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
+import { runHealthCheckSweep } from './lib/leadHealthCheck.js';
 import { wrapHandler } from './lib/asyncHandler.js';
 import { logger } from './lib/logger.js';
 
@@ -224,4 +225,30 @@ if (process.env.DOMAIN_VERIFY_ENABLED !== 'false') {
   }, domainVerifyIntervalMs);
 } else {
   logger.info('[domains:sweep] disabled via DOMAIN_VERIFY_ENABLED=false');
+}
+
+// Lead-form health-check sweep (server/lib/leadHealthCheck.js) — a THIRD,
+// separate setInterval from the two above: dry-run-tests every live
+// project's lead path (POST .../api/leads with dryRun: true, never a real
+// email) and checks its site is reachable, emailing govinda@motm.tech on
+// failure (deduped per project+failure-type, see leadHealthCheck.js's own
+// sendAlert()). Same "side-effect-free, safe to leave on by default" case
+// as the domain-verify sweep above — a dry-run sends nothing to any real
+// client, and an alert only ever goes to one internal address — so unlike
+// the PSEO scheduler this is opt-OUT, not opt-in. `HEALTH_CHECK_ENABLED`
+// still exists as an escape hatch (set to the literal string "false" to
+// disable), same convention as DOMAIN_VERIFY_ENABLED. Interval defaults to
+// 6 hours — matching leadHealthCheck.js's own ALERT_DEDUP_WINDOW_MS, so a
+// sweep is never more frequent than an alert for the same failure could
+// actually be re-sent. Same "first check only after one full interval, not
+// immediately at boot" pattern as the other two sweeps above, so a restart
+// doesn't itself trigger an immediate burst of dry-run probes/live checks.
+if (process.env.HEALTH_CHECK_ENABLED !== 'false') {
+  const healthCheckIntervalMs = Number(process.env.HEALTH_CHECK_INTERVAL_MS) || 6 * 60 * 60 * 1000; // 6h default
+  logger.info(`[leads:healthcheck] enabled — sweeping live sites' lead paths every ${healthCheckIntervalMs}ms`);
+  setInterval(() => {
+    runHealthCheckSweep().catch((err) => logger.error('[leads:healthcheck] unhandled error in interval tick:', err?.stack || err));
+  }, healthCheckIntervalMs);
+} else {
+  logger.info('[leads:healthcheck] disabled via HEALTH_CHECK_ENABLED=false');
 }

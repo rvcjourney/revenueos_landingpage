@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { supabase } from '../lib/supabase.js';
 import { deployViaVpsService } from '../lib/deploy.js';
+import { checkOneSite, sendAlert } from '../lib/leadHealthCheck.js';
 import { logger } from '../lib/logger.js';
 
 // Same DOMAIN_SUFFIX literal as lib/deploy.js/pseo/publishPage.js — each
@@ -95,7 +96,7 @@ export async function githubWebhookHandler(req, res) {
 
     const { data: project, error } = await supabase
       .from('lpb_projects')
-      .select('id, app_dir, is_static')
+      .select('id, app_dir, is_static, lead_email')
       .eq('github_repo', repoFullName)
       .maybeSingle();
     if (error) {
@@ -139,9 +140,54 @@ export async function githubWebhookHandler(req, res) {
       .then((result) => {
         if (!result.ok) {
           logger.error(`[webhook:github] deploy failed for ${project.id}: ${result.detail}`);
-        } else {
-          logger.info(`[webhook:github] deploy succeeded for ${project.id} — ${result.liveUrl}`);
+          return;
         }
+        logger.info(`[webhook:github] deploy succeeded for ${project.id} — ${result.liveUrl}`);
+
+        // Post-deploy lead-form health check — fire-and-forget, same as the
+        // deploy call above it: this .then() already runs well after the
+        // webhook's own HTTP response was sent (line 126 above), so there's
+        // nothing left to block, and a health-check failure here must never
+        // affect a deploy that already completed successfully. Uses
+        // result.liveUrl (the URL the deploy service just confirmed
+        // success for) rather than re-selecting lpb_projects.live_url —
+        // that's a fresher, already-in-hand value at this exact point, not
+        // a second DB round-trip for something we already have.
+        // checkOneSite()/sendAlert() (server/lib/leadHealthCheck.js) are
+        // both designed to never throw, but wrapped in try/catch anyway as
+        // defense-in-depth, same convention as this chain's own outer
+        // .catch() below — an unexpected throw here is only ever logged,
+        // never re-thrown, never able to reach the deploy flow.
+        const deployedProject = { id: project.id, live_url: result.liveUrl };
+        checkOneSite(deployedProject)
+          .then((healthResult) => {
+            // No lead_email configured — same "not a failure, just not set
+            // up for leads" distinction runHealthCheckSweep() itself draws
+            // (it skips such a project's checkOneSite() call entirely in
+            // its own sweep). A lead_path failure is never actionable for a
+            // project that was never configured to receive leads, so it's
+            // dropped here rather than alerted on; the site_up result still
+            // applies either way — a deploy can still be genuinely broken
+            // (site unreachable) even with no lead_email configured.
+            const failures = project.lead_email
+              ? healthResult.failures
+              : healthResult.failures.filter((f) => f.type !== 'lead_path');
+            if (!project.lead_email && healthResult.failures.some((f) => f.type === 'lead_path')) {
+              logger.info(`[webhook:github] post-deploy check for ${project.id} — ignoring lead-path result (no lead_email configured)`);
+            }
+
+            if (!failures.length) {
+              logger.info(`[webhook:github] post-deploy health check passed for ${project.id}`);
+              return;
+            }
+            logger.error(
+              `[webhook:github] post-deploy health check failed for ${project.id}: ${failures.map((f) => `${f.type} — ${f.detail}`).join('; ')}`
+            );
+            return sendAlert(deployedProject, failures);
+          })
+          .catch((err) => {
+            logger.error(`[webhook:github] post-deploy health check threw for ${project.id}: ${err?.stack || err}`);
+          });
       })
       .catch((err) => {
         // deployViaVpsService() itself already catches its own fetch

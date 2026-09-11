@@ -8,8 +8,12 @@ import { logger } from '../lib/logger.js';
 // "degrade, don't crash boot" convention as GEMINI_API_KEY (CLAUDE.md §4).
 // Lead delivery not being configured yet shouldn't stop the whole server
 // from starting; POST /api/leads just 500s with a clear reason until it is.
-const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
-const LEADS_FROM_ADDRESS = 'hello@motm.tech';
+// Exported so a future health-check module (CLAUDE.md's lead-form
+// health-check investigation) can reuse this exact same client/address to
+// send its own alert email, rather than constructing a second Resend
+// client from the same env var — initialization itself is unchanged.
+export const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
+export const LEADS_FROM_ADDRESS = 'hello@motm.tech';
 
 // This route is called directly from every generated site's own domain
 // (every <slug>.b2botix.ai subdomain, plus any custom domain a project has
@@ -91,7 +95,7 @@ function formatFields(fields) {
 // lpb_projects.id) rather than any auth this codebase can't ask a site
 // visitor to carry.
 export async function handleLeadSubmission(req, res) {
-  const { projectId, name, email, phone, company, message } = req.body || {};
+  const { projectId, name, email, phone, company, message, dryRun } = req.body || {};
   if (!projectId || typeof projectId !== 'string') {
     return res.status(400).json({ error: 'projectId is required' });
   }
@@ -114,6 +118,17 @@ export async function handleLeadSubmission(req, res) {
   if (!resend) {
     logger.error('[leads] RESEND_API_KEY not set — cannot deliver lead email');
     return res.status(500).json({ error: 'Lead delivery is not configured' });
+  }
+
+  // Dry-run stops HERE — every validation above (projectId present, project
+  // exists, lead_email configured, Resend configured) has already run
+  // exactly as a real submission would; only the send itself is skipped, so
+  // a health-check gets identical coverage to a real lead without emailing
+  // the client. Checked with === true, not truthiness, so an accidental
+  // dryRun: "false" (a string) or dryRun: 1 from a careless caller can never
+  // silently swallow what should have been a real send.
+  if (dryRun === true) {
+    return res.status(200).json({ ok: true, dryRun: true });
   }
 
   const fields = formatFields({ name, email, phone, company, message });

@@ -16,6 +16,7 @@ import { requireAuth } from './lib/auth.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
 import { runHealthCheckSweep } from './lib/leadHealthCheck.js';
+import { runStageWatchdogSweep } from './lib/stageWatchdog.js';
 import { wrapHandler } from './lib/asyncHandler.js';
 import { logger } from './lib/logger.js';
 
@@ -251,4 +252,39 @@ if (process.env.HEALTH_CHECK_ENABLED !== 'false') {
   }, healthCheckIntervalMs);
 } else {
   logger.info('[leads:healthcheck] disabled via HEALTH_CHECK_ENABLED=false');
+}
+
+// Stuck-generation-stage watchdog sweep (server/lib/stageWatchdog.js) — a
+// FOURTH, separate setInterval from the three above: auto-recovers any
+// lpb_generations row stuck at stage_status='running' well past its stage's
+// own safe threshold (STAGE_THRESHOLDS_MS in that file), marking it failed
+// with an honest message so the UI unsticks and the user can retry.
+// Investigated read-only first (CLAUDE.md's watchdog ground-mapping pass)
+// specifically because no automatic recovery of this kind existed anywhere
+// before this: only a manual POST /:id/resume and a boot-time-only recovery
+// scoped to site_building (buildPoller.js's resumeInterruptedPolls()).
+//
+// Opt-in, same as the PSEO scheduler above — deliberately NOT the
+// domain-verify/health-check sweeps' default-on pattern, because this is the
+// only one of the four that writes DESTRUCTIVE state: it marks a real
+// lpb_generations row 'failed'. The other three only read/verify or send an
+// internal-only alert, so a wrong call there is cheap; a threshold picked
+// too tight here could wrongly kill a job that was still genuinely running.
+// Thresholds in stageWatchdog.js are deliberately generous to make that
+// unlikely, but "unlikely" isn't "safe by default everywhere" — so, same as
+// PSEO_SCHEDULER_ENABLED, this only runs once WATCHDOG_ENABLED is explicitly
+// set to the literal string "true" (intended for the always-on VPS
+// deployment once its thresholds have been trusted in practice, not local
+// dev). `WATCHDOG_INTERVAL_MS` (default 5 min) controls the check frequency;
+// same "first check only after one full interval, not immediately at boot"
+// pattern as the three sweeps above, so a restart doesn't itself trigger an
+// immediate recovery burst.
+if (process.env.WATCHDOG_ENABLED === 'true') {
+  const watchdogIntervalMs = Number(process.env.WATCHDOG_INTERVAL_MS) || 5 * 60 * 1000; // 5 min default
+  logger.info(`[watchdog] enabled — sweeping stuck generation stages every ${watchdogIntervalMs}ms`);
+  setInterval(() => {
+    runStageWatchdogSweep().catch((err) => logger.error('[watchdog] unhandled error in interval tick:', err?.stack || err));
+  }, watchdogIntervalMs);
+} else {
+  logger.info('[watchdog] disabled — set WATCHDOG_ENABLED=true (on the VPS) to activate the timer');
 }

@@ -17,6 +17,7 @@ import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
 import EmptyState from '../components/EmptyState.jsx';
 import CustomDomainsSection from '../components/CustomDomainsSection.jsx';
+import GoogleAnalyticsSection from '../components/GoogleAnalyticsSection.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -777,6 +778,8 @@ export default function ProjectDetail() {
           </Card>
 
           <CustomDomainsSection projectId={project.id} />
+
+          <GoogleAnalyticsSection projectId={project.id} initialGaId={project.ga_measurement_id} />
         </div>
       </main>
     </div>

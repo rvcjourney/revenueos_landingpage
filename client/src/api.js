@@ -17,6 +17,19 @@ export async function fetchProjects() {
   return res.json();
 }
 
+// Saves or clears a project's GA4 measurement id (server/routes/projects.js's
+// PATCH /:id). Pass null/'' to clear. Returns { ga_measurement_id }.
+export async function updateProjectGA(projectId, gaId) {
+  const res = await fetch(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ ga_measurement_id: gaId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to save Google Analytics ID');
+  return data;
+}
+
 // { id, email, isAdmin } — isAdmin gates the full technical pipeline view
 // (server/lib/admin.js); the backend enforces this independently in
 // GET /api/generations/:id, not just via what the frontend renders.

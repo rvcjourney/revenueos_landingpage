@@ -10,7 +10,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix, injectAnalyticsSnippet } from '../gen/htmlAgent.js';
 import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -76,7 +76,7 @@ async function setEditStatus(generationId, stage, status, { subStage = null, err
 // returning ok:false, the write-back failing) resolves to
 // { slug, fileName, ok: false, error }, so the loop below never needs its
 // own try/catch around a call to this.
-async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, config, chrome, heroStyle }) {
+async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, gaId, config, chrome, heroStyle }) {
   const filePath = path.join(siteDir, fileName);
 
   let existingHtml;
@@ -117,9 +117,10 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
   const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, slug !== '/' ? heroStyle : null);
   const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
+  const finalHtmlWithAnalytics = injectAnalyticsSnippet(finalHtmlWithSplitBand, gaId);
 
   try {
-    await fs.writeFile(filePath, finalHtmlWithSplitBand, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithAnalytics, 'utf8');
   } catch (err) {
     return { slug, fileName, ok: false, error: `Edit succeeded but writing the file back failed: ${err.message}` };
   }
@@ -275,8 +276,9 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
     const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, page.slug !== '/' ? heroStyle : null);
     const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
+    const finalHtmlWithAnalytics = injectAnalyticsSnippet(finalHtmlWithSplitBand, project?.ga_measurement_id || null);
     try {
-      await fs.writeFile(filePath, finalHtmlWithSplitBand, 'utf8');
+      await fs.writeFile(filePath, finalHtmlWithAnalytics, 'utf8');
     } catch (err) {
       results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render succeeded but writing the file back failed: ${err.message}` });
       continue;
@@ -728,7 +730,7 @@ router.post('/:id/edit', async (req, res) => {
 
   const { data: project } = await supabase
     .from('lpb_projects')
-    .select('logo_url, github_repo, last_pushed_commit')
+    .select('logo_url, github_repo, last_pushed_commit, ga_measurement_id')
     .eq('id', gen.project_id)
     .single();
 
@@ -874,9 +876,10 @@ router.post('/:id/edit', async (req, res) => {
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
   const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, fileName === 'index.html' ? null : heroStyle);
   const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
+  const finalHtmlWithAnalytics = injectAnalyticsSnippet(finalHtmlWithSplitBand, project?.ga_measurement_id || null);
 
   try {
-    await fs.writeFile(filePath, finalHtmlWithSplitBand, 'utf8');
+    await fs.writeFile(filePath, finalHtmlWithAnalytics, 'utf8');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });
@@ -925,7 +928,7 @@ router.post('/:id/edit', async (req, res) => {
   for (const slug of scopedSlugs) {
     const fileName = pageInputToFileName(slug);
     results.push(
-      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, chrome, heroStyle })
+      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, gaId: project?.ga_measurement_id || null, config: genConfig, chrome, heroStyle })
     );
   }
 

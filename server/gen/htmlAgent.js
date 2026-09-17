@@ -893,6 +893,54 @@ export function injectBaseStyleReset(pageHtml) {
     : `${BASE_STYLE_RESET}\n${stripped}`;
 }
 
+// ==== GA4 analytics snippet (Fix B — deterministic, code-injected, never
+// left to per-page model chance) ====
+//
+// Same "pure, deterministic, guaranteed anchor" principle as
+// injectBaseStyleReset() above — a project's ga_measurement_id
+// (supabase/schema.sql, nullable) is a plain per-project setting, not
+// something any page's own Claude call should ever be trusted to remember
+// to paste in consistently across every page/edit.
+
+// GA4's own measurement-id shape (e.g. "G-XXXXXXXXXX") — a strict allowlist,
+// not general escaping, since a real gaId is never expected to carry
+// HTML-meaningful characters at all; anything that doesn't match this is
+// treated exactly like an empty gaId (silent no-op on insertion), never
+// partially injected. Same "don't trust the value, verify independently"
+// principle used elsewhere in this codebase (e.g. server/pseo/
+// plannerAgent.js's hard entry cap on an otherwise-trusted model/DB value).
+const GA_ID_RE = /^G-[A-Z0-9]+$/;
+
+function buildAnalyticsSnippet(gaId) {
+  return `<!-- lpb-ga:start -->\n<script async src="https://www.googletagmanager.com/gtag/js?id=${gaId}"></script>\n<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${gaId}');</script>\n<!-- lpb-ga:end -->`;
+}
+
+// Strips any PREVIOUSLY injected snippet before re-inserting — matched by
+// the fixed wrapper comment, not the gaId itself, so a re-edit after a
+// project's gaId CHANGES still cleanly replaces the old one rather than
+// stacking a second copy alongside it.
+function stripInjectedAnalytics(pageHtml) {
+  return pageHtml.replace(/\s*<!-- lpb-ga:start -->[\s\S]*?<!-- lpb-ga:end -->\s*/gi, '\n');
+}
+
+// Pure, deterministic. The strip runs UNCONDITIONALLY, before the gaId
+// check — so clearing a project's GA id (gaId now falsy/invalid) still
+// retroactively removes any snippet a page already carries on its next
+// edit, rather than leaving it stale. Only the INSERT half is skipped for a
+// falsy/malformed gaId; a page that never had a snippet and has no valid
+// gaId now stays byte-identical (strip is a no-op on text with nothing to
+// strip).
+export function injectAnalyticsSnippet(pageHtml, gaId) {
+  const stripped = stripInjectedAnalytics(pageHtml);
+  if (!gaId || !GA_ID_RE.test(gaId)) return stripped;
+
+  const snippet = buildAnalyticsSnippet(gaId);
+  const hasHead = /<head[^>]*>/i.test(stripped);
+  return hasHead
+    ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${snippet}\n`)
+    : `${snippet}\n${stripped}`;
+}
+
 // ==== hero lock (home-decides, subpages-inherit — deterministic, code-
 // injected, never left to per-page model chance) ====
 //

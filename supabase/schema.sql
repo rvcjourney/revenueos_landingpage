@@ -274,3 +274,8 @@ alter table lpb_generations add column if not exists content_warnings jsonb;
 -- false for the React path, which relies on this default instead, since
 -- every React-path insert already omits this column entirely.
 alter table lpb_projects add column if not exists is_static boolean not null default false;
+
+-- Per-project GA4 measurement id (e.g. "G-XXXXXXXXXX"), nullable — unset
+-- means no analytics snippet is injected into that project's pages at all
+-- (see htmlAgent.js's injectAnalyticsSnippet(), which no-ops on empty/null).
+alter table lpb_projects add column if not exists ga_measurement_id text;

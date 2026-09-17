@@ -120,7 +120,9 @@ export async function fetchPreviewToken(projectId) {
 
 export async function fetchGenerationProgress(id) {
   const res = await fetch(`/api/generations/${id}`, { headers: await authHeaders() });
-  return res.json();
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load generation status');
+  return data;
 }
 
 export async function markGenerationComplete(id) {

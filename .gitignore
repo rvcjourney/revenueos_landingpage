@@ -22,3 +22,7 @@ server/test-gemini.js
 # never commit
 server/gen/_test-crashproof.mjs
 server/gen/_test-crashproof-output.html
+
+# throwaway lead-form health-check alert-email verification script — never
+# commit
+server/_test-alert.mjs

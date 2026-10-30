@@ -67,6 +67,52 @@ right before Caddy is told about the new build — so pushing to `main` (which
 triggers a redeploy automatically) is enough; there's no separate "re-stamp"
 step to run yourself.
 
+## Pushing a page from an outside tool (e.g. PSEO)
+
+If a separate tool pushes `.html` pages directly into a client repo that
+has a `partials/` folder — without going through this app's own pipeline at
+all — the deploy-time stamp still handles it, but it's cleaner (and avoids
+the auto-detection edge cases below) if the page is already in this shape:
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Page title</title>
+  <!-- lpb-head:start — edit partials/head.html, not this block -->
+  <!-- lpb-head:end -->
+</head>
+<body>
+  <!-- lpb-header:start — edit partials/header.html, not this block -->
+  <!-- lpb-header:end -->
+
+  <main>
+    <!-- your page's real content goes here — nothing else on this page is ever touched -->
+  </main>
+
+  <!-- lpb-footer:start — edit partials/footer.html, not this block -->
+  <!-- lpb-footer:end -->
+</body>
+</html>
+```
+
+Leave the three blocks **empty** — the deploy stamps real content into them
+from `partials/*.html`. Don't add your own GA script, GSC verification tag,
+or a `<header>`/`<nav>`/`<footer>` of your own; the site already provides
+all of that.
+
+**If the outside tool can't be changed to emit this shape**, a plain page
+with no markers at all still works — the deploy-time stamp detects that
+case too: it inserts the head/header/footer blocks automatically, replacing
+any `<header>`/`<nav>`/`<footer>` the page already has at its top level
+(never anything nested deeper in the page's own content), and removes a
+duplicate GA script or Google Search Console verification meta tag if the
+page happens to already carry the exact same one the site's `partials/head.html`
+has. Either way the page ends up with exactly one header, one footer, one
+head block, and the rest of its content untouched — but a page built to
+the empty-marker shape above is the more predictable of the two, since
+there's nothing for the stamp to guess about.
+
 ## If a site has no `partials/` folder
 
 Then it predates this feature and hasn't been migrated yet — editing a

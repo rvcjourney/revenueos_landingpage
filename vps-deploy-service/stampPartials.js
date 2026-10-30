@@ -12,6 +12,11 @@
 // import from the main app), same convention as DOMAIN_SUFFIX being its
 // own copy in lib/deploy.js/pseo/publishPage.js/routes/webhooks.js in that
 // app. If either copy ever needs to change, change both.
+//
+// Phase 1b: a repo with partials/ can also receive pages from OUTSIDE this
+// app's own pipeline — e.g. a PSEO tool pushing a plain .html file directly
+// into a client repo, with no lpb markers at all. Those pages are handled
+// below rather than silently skipped: see applyHead()/applyHeaderOrFooter().
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathExists } from './distSnapshot.js';
@@ -28,6 +33,10 @@ function escapeRegExp(str) {
 
 function markerRegex(marker) {
   return new RegExp(`${escapeRegExp(marker.start)}[\\s\\S]*?${escapeRegExp(marker.end)}`, 'i');
+}
+
+function wrapBlock(marker, content) {
+  return `${marker.start}\n${content.trim()}\n${marker.end}`;
 }
 
 async function readPartial(partialsDir, fileName) {
@@ -54,13 +63,153 @@ async function listHtmlFiles(dir, acc = []) {
   return acc;
 }
 
+// ---- dedup signatures (head only) ----
+// Deliberately narrow — exactly the two kinds the task calls out (a GA
+// measurement id, a Google Search Console verification meta tag), not a
+// general "every possible pixel" scanner. Anything else an outside tool's
+// page carries in <head> is left as-is; only an EXACT, already-present-in-
+// the-partial duplicate is ever removed.
+function extractGaIds(text) {
+  const ids = new Set();
+  for (const m of text.matchAll(/googletagmanager\.com\/gtag\/js\?id=(G-[A-Z0-9]+)/gi)) ids.add(m[1]);
+  for (const m of text.matchAll(/gtag\(\s*['"]config['"]\s*,\s*['"](G-[A-Z0-9]+)['"]/gi)) ids.add(m[1]);
+  return ids;
+}
+
+function extractGscVerifications(text) {
+  const values = new Set();
+  const metaTagRe = /<meta\b[^>]*>/gi;
+  for (const m of text.matchAll(metaTagRe)) {
+    const tag = m[0];
+    if (!/google-site-verification/i.test(tag)) continue;
+    const content = tag.match(/content=["']([^"']+)["']/i);
+    if (content) values.add(content[1]);
+  }
+  return values;
+}
+
+// Removes a <script> block from the page's OWN <head> whose text contains
+// one of the partial's GA ids, and a <meta name="google-site-verification">
+// tag whose content matches one of the partial's values — both scoped
+// strictly to the <head>...</head> region, never touching <body>. A page
+// with nothing matching is returned completely unchanged.
+function dedupeOwnHeadContent(pageHtml, headPartialContent) {
+  const gaIds = extractGaIds(headPartialContent);
+  const gscValues = extractGscVerifications(headPartialContent);
+  if (!gaIds.size && !gscValues.size) return { html: pageHtml, removedCount: 0 };
+
+  const openMatch = pageHtml.match(/<head[^>]*>/i);
+  const closeIdx = pageHtml.search(/<\/head>/i);
+  if (!openMatch || closeIdx === -1) return { html: pageHtml, removedCount: 0 };
+  const contentStart = openMatch.index + openMatch[0].length;
+  if (closeIdx < contentStart) return { html: pageHtml, removedCount: 0 };
+
+  let headInner = pageHtml.slice(contentStart, closeIdx);
+  let removedCount = 0;
+
+  if (gaIds.size) {
+    headInner = headInner.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (block) => {
+      for (const id of gaIds) {
+        if (block.includes(id)) {
+          removedCount++;
+          return '';
+        }
+      }
+      return block;
+    });
+  }
+  if (gscValues.size) {
+    headInner = headInner.replace(/<meta\b[^>]*>/gi, (tag) => {
+      if (!/google-site-verification/i.test(tag)) return tag;
+      for (const value of gscValues) {
+        if (tag.includes(value)) {
+          removedCount++;
+          return '';
+        }
+      }
+      return tag;
+    });
+  }
+
+  if (!removedCount) return { html: pageHtml, removedCount: 0 };
+  return { html: pageHtml.slice(0, contentStart) + headInner + pageHtml.slice(closeIdx), removedCount };
+}
+
+// head.html is always inserted right after <head ...> (same anchor
+// server/gen/htmlAgent.js's own injectAnalyticsSnippet() uses) — dedup
+// first, so an outside tool's own duplicate GA/GSC tag never ends up
+// sitting alongside the partial's copy.
+function applyHead(pageHtml, headContent) {
+  if (headContent === null) return { html: pageHtml, action: null };
+  if (markerRegex(CHROME_MARKER.head).test(pageHtml)) {
+    return { html: pageHtml.replace(markerRegex(CHROME_MARKER.head), wrapBlock(CHROME_MARKER.head, headContent)), action: 'head: stamped' };
+  }
+  const { html: deduped, removedCount } = dedupeOwnHeadContent(pageHtml, headContent);
+  const hasHeadTag = /<head[^>]*>/i.test(deduped);
+  const block = wrapBlock(CHROME_MARKER.head, headContent);
+  const inserted = hasHeadTag ? deduped.replace(/<head[^>]*>/i, (m) => `${m}\n${block}\n`) : `${block}\n${deduped}`;
+  return {
+    html: inserted,
+    action: removedCount ? `head: auto-inserted (removed ${removedCount} duplicate GA/GSC tag(s))` : 'head: auto-inserted',
+  };
+}
+
+// header/footer share the same shape, parameterized by which tag names
+// count as "the page's own chrome" and which edge of <body> they anchor to.
+// Position-anchored, same safety principle as server/gen/htmlAgent.js's own
+// stripInjectedChrome()/extractCurrentChromeFragments() comments: only an
+// element sitting DIRECTLY after <body> (for header) or DIRECTLY before
+// </body> (for footer) is ever touched — never a <header>/<nav>/<footer>
+// nested deeper in the page's own content, which stays untouched along
+// with everything else in <body>.
+function applyHeaderOrFooter(pageHtml, content, { marker, tagNames, position }) {
+  if (content === null) return { html: pageHtml, action: null };
+  if (markerRegex(marker).test(pageHtml)) {
+    return { html: pageHtml.replace(markerRegex(marker), wrapBlock(marker, content)), action: `${position}: stamped` };
+  }
+
+  const tagAlt = tagNames.join('|');
+  const block = wrapBlock(marker, content);
+
+  if (position === 'header') {
+    const ownRe = new RegExp(`(<body[^>]*>)(\\s*)(<(${tagAlt})\\b[^>]*>[\\s\\S]*?<\\/\\4>)`, 'i');
+    const m = pageHtml.match(ownRe);
+    if (m) {
+      const replacement = `${m[1]}\n${block}\n`;
+      const html = pageHtml.slice(0, m.index) + replacement + pageHtml.slice(m.index + m[0].length);
+      return { html, action: `header: replaced the page's own <${m[4]}> with the partial` };
+    }
+    const hasBodyOpen = /<body([^>]*)>/i.test(pageHtml);
+    const html = hasBodyOpen ? pageHtml.replace(/<body([^>]*)>/i, (m2) => `${m2}\n${block}\n`) : `${block}\n${pageHtml}`;
+    return { html, action: 'header: auto-inserted (no existing header/nav found)' };
+  }
+
+  // footer
+  const ownRe = new RegExp(`(<(${tagAlt})\\b[^>]*>[\\s\\S]*?<\\/\\2>)(\\s*)(<\\/body>)`, 'i');
+  const m = pageHtml.match(ownRe);
+  if (m) {
+    const replacement = `\n${block}\n${m[4]}`;
+    const html = pageHtml.slice(0, m.index) + replacement + pageHtml.slice(m.index + m[0].length);
+    return { html, action: `footer: replaced the page's own <${m[2]}> with the partial` };
+  }
+  const hasBodyClose = /<\/body>/i.test(pageHtml);
+  const html = hasBodyClose ? pageHtml.replace(/<\/body>/i, `${block}\n</body>`) : `${pageHtml}\n${block}`;
+  return { html, action: 'footer: auto-inserted (no existing footer found)' };
+}
+
 // Re-fills each page's lpb-head/lpb-header/lpb-footer marker region from
-// partials/*.html, in place, on disk. A page with no markers at all (an
-// older, un-migrated page, or a repo with no partials/ to draw from) is
-// left completely untouched — this never invents a marker that wasn't
-// already there, and never commits anything back to git. `log` is the
-// caller's own per-slug deploy logger; never throws — a single bad file is
-// logged and skipped, this optional polish step must never block a deploy.
+// partials/*.html, in place, on disk. A page that already carries the
+// markers is a normal re-stamp (idempotent). A page with NO markers at all
+// — e.g. one pushed by an outside tool, not this app's own pipeline — gets
+// the partial auto-inserted: head is deduped against the page's own
+// GA id/GSC meta first, header/footer replace the page's own top-level
+// <header>/<nav>/<footer> if one exists, or are inserted fresh if not.
+// Either way, every OTHER page a repo has (already migrated or already
+// stamped) ends up with exactly one header, one footer, one head block —
+// and <body>'s own content, beyond that one header/footer element, is
+// never touched. `log` is the caller's own per-slug deploy logger; never
+// throws — a single bad file is logged and skipped, this optional polish
+// step must never block a deploy.
 export async function stampPartials(serveDir, log = () => {}) {
   const partialsDir = path.join(serveDir, 'partials');
   if (!(await pathExists(partialsDir))) {
@@ -86,20 +235,24 @@ export async function stampPartials(serveDir, log = () => {}) {
     try {
       const original = await fs.readFile(filePath, 'utf8');
       let updated = original;
+      const actions = [];
 
-      if (headContent !== null && markerRegex(CHROME_MARKER.head).test(updated)) {
-        updated = updated.replace(markerRegex(CHROME_MARKER.head), `${CHROME_MARKER.head.start}\n${headContent.trim()}\n${CHROME_MARKER.head.end}`);
-      }
-      if (headerContent !== null && markerRegex(CHROME_MARKER.header).test(updated)) {
-        updated = updated.replace(markerRegex(CHROME_MARKER.header), `${CHROME_MARKER.header.start}\n${headerContent.trim()}\n${CHROME_MARKER.header.end}`);
-      }
-      if (footerContent !== null && markerRegex(CHROME_MARKER.footer).test(updated)) {
-        updated = updated.replace(markerRegex(CHROME_MARKER.footer), `${CHROME_MARKER.footer.start}\n${footerContent.trim()}\n${CHROME_MARKER.footer.end}`);
-      }
+      const headResult = applyHead(updated, headContent);
+      updated = headResult.html;
+      if (headResult.action) actions.push(headResult.action);
+
+      const headerResult = applyHeaderOrFooter(updated, headerContent, { marker: CHROME_MARKER.header, tagNames: ['header', 'nav'], position: 'header' });
+      updated = headerResult.html;
+      if (headerResult.action) actions.push(headerResult.action);
+
+      const footerResult = applyHeaderOrFooter(updated, footerContent, { marker: CHROME_MARKER.footer, tagNames: ['footer'], position: 'footer' });
+      updated = footerResult.html;
+      if (footerResult.action) actions.push(footerResult.action);
 
       if (updated !== original) {
         await fs.writeFile(filePath, updated, 'utf8');
         stamped++;
+        log(`stampPartials: ${path.relative(serveDir, filePath)} — ${actions.join('; ')}`);
       }
     } catch (err) {
       log(`stampPartials: failed on ${filePath}: ${err.message}`);

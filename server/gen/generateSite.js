@@ -247,7 +247,7 @@ export function resolveContactEmail(planContact, leadEmail) {
   };
 }
 
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter }) {
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -584,7 +584,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
 
     const htmlFileName = slugToHtmlFileName(page.slug);
     const heroStyleForThisPage = page.slug !== '/' ? sharedHtmlContext?.heroStyle : null;
-    const finalHtml = injectSplitBandFix(injectHeroLock(injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome)), heroStyleForThisPage));
+    const finalHtml = injectSplitBandFix(injectHeroLock(injectBaseStyleReset(injectSharedChrome(result.htmlSource, chrome, { logoUrl, companyName })), heroStyleForThisPage));
     await fs.writeFile(path.join(htmlSiteDir, htmlFileName), finalHtml + '\n');
     pagesBuilt++;
 
@@ -648,7 +648,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
           // its own idempotency, kept purely as free defense-in-depth
           // against injectSharedChrome() ever being changed later in a
           // way that weakens that guarantee.
-          const reStamped = injectBaseStyleReset(injectSharedChrome(writtenHtml, correctedChrome));
+          const reStamped = injectBaseStyleReset(injectSharedChrome(writtenHtml, correctedChrome, { logoUrl, companyName }));
           await fs.writeFile(onlyPagePath, reStamped + '\n', 'utf8');
         } else {
           console.error(`[gen:${runName}:single-page-nav] chrome regeneration failed after a retry, keeping the original chrome: ${correctedChrome.error}`);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2, AlertTriangle, Search } from 'lucide-react';
 import {
@@ -9,6 +9,7 @@ import {
   resumeGeneration,
   fetchPreviewToken,
   publishGeneration,
+  replaceLogo,
   editGeneration,
   previewEditScope,
 } from '../api.js';
@@ -115,6 +116,11 @@ export default function ProjectDetail() {
 
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState('');
+
+  const [replacingLogo, setReplacingLogo] = useState(false);
+  const [logoReplaceError, setLogoReplaceError] = useState('');
+  const [logoReplaceSuccess, setLogoReplaceSuccess] = useState('');
+  const logoInputRef = useRef(null);
 
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState('');
@@ -231,6 +237,36 @@ export default function ProjectDetail() {
       setPublishError(err.message);
     } finally {
       setPublishing(false);
+    }
+  }
+
+  // Same validation as NewProject.jsx's handleLogoAdded() — checked here
+  // too so a bad file never even reaches the upload call; the server
+  // (server/lib/logo.js) re-checks regardless. On success this is already
+  // live (POST /:id/logo pushes/deploys itself, same as Publish above) —
+  // ensurePolling() so the stage tracker picks up the deploy chain
+  // immediately, same reasoning as handlePublish()'s own comment.
+  async function handleReplaceLogo(file) {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) {
+      setLogoReplaceError('Unsupported file type. Please use PNG, JPG, WEBP, or SVG.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setLogoReplaceError(`File is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB) — 5MB max.`);
+      return;
+    }
+    setReplacingLogo(true);
+    setLogoReplaceError('');
+    setLogoReplaceSuccess('');
+    try {
+      await replaceLogo(activeGenerationId, file);
+      setLogoReplaceSuccess('Logo replaced — redeploying now.');
+      ensurePolling();
+    } catch (err) {
+      setLogoReplaceError(err.message);
+    } finally {
+      setReplacingLogo(false);
     }
   }
 
@@ -602,6 +638,44 @@ export default function ProjectDetail() {
           )}
           {publishError && <p className="text-sm text-red-600">{publishError}</p>}
           {previewOpenError && <p className="text-sm text-red-600">{previewOpenError}</p>}
+
+          {/* HTML-gen only — server/routes/generations.js's POST /:id/logo
+              500s with a clear "not supported" message for a project with
+              no shared-chrome.json (an old run, or a Replit-path project
+              progress?.isHtmlGen already excludes), so this control is kept
+              simple rather than trying to predict that case client-side. */}
+          {progress?.isHtmlGen && (
+            <Card>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="font-semibold text-slate-900 text-sm">Company logo</h2>
+                  <p className="text-xs text-slate-500">Replace the logo everywhere it appears — nav and footer, every page.</p>
+                </div>
+                <Button
+                  variant="secondary"
+                  className="shrink-0"
+                  loading={replacingLogo || busy}
+                  disabled={replacingLogo || busy}
+                  onClick={() => logoInputRef.current?.click()}
+                >
+                  Replace logo
+                </Button>
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    handleReplaceLogo(file);
+                  }}
+                />
+              </div>
+              {logoReplaceError && <p className="text-sm text-red-600 mt-2">{logoReplaceError}</p>}
+              {logoReplaceSuccess && <p className="text-sm text-green-600 mt-2">{logoReplaceSuccess}</p>}
+            </Card>
+          )}
 
           <Card>
             <div className="flex items-center gap-2 mb-1">

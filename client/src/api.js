@@ -169,6 +169,24 @@ export async function publishGeneration(id) {
   return data;
 }
 
+// "Replace logo" (server/routes/generations.js's POST /:id/logo) — uploads
+// a new logo, re-stamps it onto every page's nav/footer, and pushes/deploys
+// it live, same as publishGeneration() above. HTML-gen only — a project
+// with no shared-chrome.json gets back a clear "not supported" error the
+// UI can show as-is.
+export async function replaceLogo(id, file) {
+  const formData = new FormData();
+  formData.append('logo', file);
+  const res = await fetch(`/api/generations/${id}/logo`, {
+    method: 'POST',
+    body: formData,
+    headers: await authHeaders(),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to replace logo');
+  return data;
+}
+
 // Prompt-based section editing (HTML-gen only) — open-ended scope: this UI
 // no longer asks which page, it just sends the free-text instruction, and
 // the backend (server/gen/htmlAgent.js's resolveEditScope(), server/routes/

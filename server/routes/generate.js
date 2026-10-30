@@ -9,6 +9,7 @@ import { makeProjectId } from '../lib/slug.js';
 import { setStage } from '../lib/stages.js';
 import { startBuildPoll } from '../lib/buildPoller.js';
 import { getSiteStructure } from '../lib/siteStructure.js';
+import { validateLogoFile, uploadLogo } from '../lib/logo.js';
 import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import { generateSite } from '../gen/generateSite.js';
@@ -325,58 +326,6 @@ export async function extractUploadedFilesText(files, warnings) {
   return joined;
 }
 
-// PNG/SVG only — never trusts the frontend's <input accept> alone. Keyed by
-// the actual uploaded mimetype (not the original filename's extension,
-// which could be spoofed) so the derived storage path always gets a real,
-// matching extension.
-const ALLOWED_LOGO_MIME_TYPES = { 'image/png': 'png', 'image/svg+xml': 'svg' };
-
-// Uploads an optional logo to the same public Storage bucket the Gemini
-// image pipeline already uses (lpb-images, see CLAUDE.md §7/§9), under a
-// logos/ prefix so it never collides with a generation's own per-id image
-// paths — reusing the existing bucket instead of provisioning a new one.
-// upsert: true makes this idempotent for a project id that somehow already
-// has a logo (shouldn't happen today, since a project id is only ever
-// created once, but costs nothing to keep safe). Never throws — an invalid
-// file type or a Storage failure is recorded in `warnings` and the caller
-// falls back to logo_url: null (the site falls back to a text wordmark),
-// same "one failure never fails the whole request" convention as
-// extractUploadedFilesText/scrapeWebsite above.
-async function uploadLogo(file, projectId, warnings) {
-  if (!file) return null;
-  const ext = ALLOWED_LOGO_MIME_TYPES[file.mimetype];
-  if (!ext) {
-    warnings.push(`Logo upload skipped: unsupported file type "${file.mimetype}" — only PNG or SVG is accepted.`);
-    return null;
-  }
-  const storagePath = `logos/${projectId}.${ext}`;
-  // SVG-only hardening: an SVG can carry <script>/event-handler content that
-  // executes if someone navigates directly to this public Storage URL
-  // (rendered inline, in the storage domain's own security context) — the
-  // same class of risk GitHub's raw-content hosting guards against for
-  // user-uploaded SVGs. Content-Disposition: attachment is only honored by
-  // browsers for a top-level navigation to the URL itself; it has no effect
-  // on a subresource fetch like <img src="...">, so the generated site's own
-  // usage (an <img> tag, per CREATE_PROMPT's BRAND LOGO section) is
-  // completely unaffected — only opening the raw URL directly now downloads
-  // the file instead of rendering/executing it. Not needed for PNG (a raster
-  // image has no script-execution vector when opened directly), so scoped to
-  // ext === 'svg' only rather than forcing an unnecessary download prompt on
-  // an otherwise-harmless PNG.
-  const uploadOptions = { contentType: file.mimetype, upsert: true };
-  if (ext === 'svg') {
-    uploadOptions.headers = { 'content-disposition': `attachment; filename="logo.svg"` };
-  }
-  const { error } = await supabase.storage.from('lpb-images').upload(storagePath, file.buffer, uploadOptions);
-  if (error) {
-    console.error('Supabase Storage logo upload failed:', error);
-    warnings.push(`Logo upload failed: ${error.message}`);
-    return null;
-  }
-  const { data } = supabase.storage.from('lpb-images').getPublicUrl(storagePath);
-  return data.publicUrl;
-}
-
 // ==== HTML-pipeline branch (server/gen), behind USE_HTML_GEN ====
 
 // Friendly text for the HTML-gen pipeline's own sub-stages (generateSite()'s
@@ -439,7 +388,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
+async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -453,6 +402,7 @@ async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, 
       websiteUrl,
       userData,
       logoUrl,
+      companyName,
       themeOverride,
       primaryOverride,
       secondaryOverride,
@@ -568,6 +518,11 @@ router.post('/', uploadFields, async (req, res) => {
   // trust the frontend's <input required> alone; re-validated here.
   if (mode !== 'update' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(leadEmail || '')) {
     return res.status(400).json({ error: 'A valid leadEmail is required' });
+  }
+  const uploadedLogoFile = req.files?.logo?.[0];
+  if (uploadedLogoFile) {
+    const logoCheck = validateLogoFile(uploadedLogoFile);
+    if (!logoCheck.ok) return res.status(400).json({ error: logoCheck.error });
   }
 
   let existingProject = null;
@@ -774,6 +729,7 @@ router.post('/', uploadFields, async (req, res) => {
       intentFreeText,
       siteType,
       logoUrl,
+      companyName: project.company_name,
       // Explicit user overrides from the New Project form (theme/primary/
       // secondary/heading-font/body-font — see NewProject.jsx's Brand
       // section) — reconnects req.body's own fields into this pipeline's

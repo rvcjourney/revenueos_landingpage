@@ -8,6 +8,14 @@ import Button from '../components/ui/Button.jsx';
 import Logo from '../components/ui/Logo.jsx';
 
 const ACCEPTED_FILE_TYPES = '.pdf,.docx,.txt';
+// Must match server/routes/generate.js's ALLOWED_LOGO_MIME_TYPES/
+// MAX_LOGO_SIZE_BYTES — the server re-checks this regardless (never trusts
+// the client alone), but checking here too gives an instant error instead
+// of a round trip, and — unlike the <input accept> attribute alone — also
+// catches a file dropped via drag-and-drop, which bypasses accept entirely.
+const ACCEPTED_LOGO_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+const ACCEPTED_LOGO_EXTENSIONS = 'image/png,image/jpeg,image/webp,image/svg+xml';
+const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024;
 
 // Drives the Phase 2 progress stepper below AND each section card's own
 // data-section anchor — one source of truth for label/icon so they never
@@ -261,6 +269,7 @@ export default function NewProject() {
   const [files, setFiles] = useState([]);
   const [logoFile, setLogoFile] = useState(null);
   const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
+  const [logoError, setLogoError] = useState('');
   // All five optional, all '' by default — identical to today's behavior
   // when left blank (see generate()'s own comment on how the backend treats
   // an empty override). headingFontOverride/bodyFontOverride replace the
@@ -340,11 +349,23 @@ export default function NewProject() {
   }
 
   // Optional — no logo is a completely valid choice (the generated site
-  // falls back to a text wordmark), so there's no required/validation state
-  // for this field at all, just select/preview/remove.
+  // falls back to a text wordmark), so there's no required state for this
+  // field, just select/preview/remove. Type/size ARE validated, though —
+  // both via click-to-browse (the <input accept> below) and drag-and-drop
+  // (which ignores accept entirely, so this is the only check that runs for
+  // that path).
   function handleLogoAdded(fileList) {
     const file = fileList?.[0];
     if (!file) return;
+    if (!ACCEPTED_LOGO_MIME_TYPES.includes(file.type)) {
+      setLogoError('Unsupported file type. Please use PNG, JPG, WEBP, or SVG.');
+      return;
+    }
+    if (file.size > MAX_LOGO_SIZE_BYTES) {
+      setLogoError(`File is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB) — 5MB max.`);
+      return;
+    }
+    setLogoError('');
     setLogoFile(file);
     setLogoPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -353,6 +374,7 @@ export default function NewProject() {
   }
 
   function removeLogo() {
+    setLogoError('');
     setLogoFile(null);
     setLogoPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -821,7 +843,7 @@ export default function NewProject() {
                             Change
                             <input
                               type="file"
-                              accept="image/png,image/svg+xml"
+                              accept={ACCEPTED_LOGO_EXTENSIONS}
                               onChange={(e) => {
                                 if (e.target.files?.length) handleLogoAdded(e.target.files);
                                 e.target.value = '';
@@ -843,11 +865,12 @@ export default function NewProject() {
                       <Dropzone
                         icon={ImageIcon}
                         title="Drop your logo here, or click to browse"
-                        hint="PNG or SVG — scaled to fit the site's header automatically"
+                        hint="PNG, JPG, WEBP, or SVG, up to 5MB — used exactly as uploaded, never restyled"
                         onFiles={handleLogoAdded}
-                        accept="image/png,image/svg+xml"
+                        accept={ACCEPTED_LOGO_EXTENSIONS}
                       />
                     )}
+                    {logoError && <p className="text-xs text-red-600 mt-1.5">{logoError}</p>}
                   </div>
                 </div>
               </div>

@@ -315,21 +315,18 @@ function buildGoogleFontsUrl(families) {
 // plain-data values. Same "explicit flag/value from code, never guessed by
 // the model" principle as the LOCKED BRAND TOKENS above — which of the two
 // sources is in play is resolved here, not left for Claude to infer.
-function buildLogoBlock(logoUrl, plan) {
-  const crawledLogoUrl = plan?.brand?.logo || null;
-  const resolvedUrl = logoUrl || crawledLogoUrl;
-
-  if (!resolvedUrl) {
-    return `LOGO: none available — no logo was uploaded and none was found on the scraped site. Use a text wordmark of the site/company name in the header instead (SKILL.md's own default when no logo image exists).`;
-  }
-
-  const source = logoUrl
-    ? "the company's own uploaded logo file (Supabase Storage)"
-    : "the company's existing site's own logo (crawled from their current site, since no logo was uploaded)";
-
-  return `LOGO (${source}) — render this EXACT URL directly in the header on EVERY page, replacing any text wordmark: ${resolvedUrl}
-This is an EXTERNAL, already-hosted URL — reference it directly as \`<img src="${resolvedUrl}" alt="...">\`. Do NOT download it, do NOT add it to the images JSON block below, do NOT treat it as a local asset or reference it as \`assets/<filename>\` — it is never part of the assets/ folder.
-Render it inside a fixed-height container (e.g. a fixed-height box sized to the header's own logo slot) using \`object-fit: contain\` and \`width: auto\`, so it scales to fit that fixed height exactly regardless of its own aspect ratio (wide, tall, or square) — the header's own height must never change because of the logo. Render it crisp, never blurry, stretched, or distorted. Do not change or break the header's layout, navigation, or spacing beyond the logo's own bounded container.`;
+// Deliberately NOT given the real logo URL or any rendering instructions
+// beyond "put the placeholder here" — the AI restyling/replacing an actual
+// uploaded logo (inventing its own SVG mark, a text wordmark instead of a
+// real image, a filter/recolor) was a real, confirmed bug; the only fix that
+// actually guarantees compliance is to never hand the AI the real asset at
+// all. applyLogoMarkup() (below) swaps this placeholder for the real,
+// deterministic logo/wordmark markup after generation — on every path
+// (initial build, edits, theme re-render, re-stamp), not just here.
+const LOGO_PLACEHOLDER = '<span data-lpb-logo></span>';
+function buildLogoBlock() {
+  return `LOGO — the header's and footer's logo/brand slot must contain EXACTLY this placeholder and nothing else: ${LOGO_PLACEHOLDER}
+Do not render an <img>, an inline SVG mark, or a text wordmark there yourself — do not invent a logo. Place this exact placeholder in the same spot a logo/brand mark would normally go (the start of the header, and the start of the footer's brand area), and do not wrap it in a link, style it, or add attributes to it. It will be replaced automatically with the real logo (or a text wordmark, if the company has none) after generation.`;
 }
 
 function buildSharedContextBlock(sharedContext) {
@@ -468,7 +465,7 @@ Paste this EXACT snippet into \`<head>\`, verbatim, before any other stylesheet 
 ${font.snippet}
 Also declare \`--font-display: ${font.displayCss};\` and \`--font-body: ${font.bodyCss};\` as CSS custom properties alongside the brand tokens on \`:root\` — the site's shared header/footer (injected automatically into this page, see SHARED HEADER & FOOTER above) reference these two variables for their own typography, so they must exist here.
 
-${buildLogoBlock(logoUrl, plan)}
+${buildLogoBlock()}
 
 CONTACT (use for the footer/contact section — never invent different contact details):
 ${JSON.stringify(plan?.contact || {}, null, 2)}
@@ -683,7 +680,7 @@ LOCKED FONT — REFERENCE VIA CSS VARIABLES, NEVER INLINE A LITERAL FONT-FAMILY 
   Display face (headings, hero text): var(--font-display, ${font.displayCss})
   Body face (paragraphs, labels, buttons, everything else): var(--font-body, ${font.bodyCss})
 
-${buildLogoBlock(logoUrl, plan)}
+${buildLogoBlock()}
 
 CONTACT (use for the footer only — never invent different contact details):
 ${JSON.stringify(plan?.contact || {}, null, 2)}
@@ -807,6 +804,48 @@ function stripInjectedChrome(pageHtml) {
   return result;
 }
 
+// ==== deterministic logo rendering (never left to the model, see
+// buildLogoBlock()'s own comment on why) ====
+
+function escapeHtmlAttr(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// shortcut: one fixed max-height for every site's nav logo and another for
+// every footer logo, not derived per-site from that site's own header/footer
+// dimensions — revisit if a real site's chrome is unusually short/tall and a
+// real logo ends up looking visually wrong relative to it.
+const NAV_LOGO_MAX_HEIGHT = '40px';
+const FOOTER_LOGO_MAX_HEIGHT = '32px';
+
+// The ONLY place that decides what actually renders for the logo. No
+// filters, no recoloring, no size changes beyond a fixed max-height — the
+// uploaded file renders exactly as uploaded, scaled only to fit.
+function resolveLogoMarkup({ logoUrl, companyName, maxHeight }) {
+  const name = companyName || 'Company';
+  if (logoUrl) {
+    return `<img src="${escapeHtmlAttr(logoUrl)}" alt="${escapeHtmlAttr(`${name} logo`)}" style="max-height:${maxHeight};width:auto;object-fit:contain;display:block" loading="lazy">`;
+  }
+  return `<span style="font-weight:700;font-size:1.1rem;line-height:1;">${escapeHtmlAttr(name)}</span>`;
+}
+
+// Replaces every `data-lpb-logo` placeholder (buildLogoBlock()'s own
+// instruction to the model) inside `fragment` with the real, deterministic
+// logo/wordmark markup. If the model ignored the instruction and the
+// placeholder is missing — including every pre-existing run generated before
+// this placeholder scheme existed — the real logo/wordmark is still
+// guaranteed to appear: injected right after the fragment's own landmark
+// opening tag (`landmarkRe`, matching <nav id="nav" ...> or <footer
+// id="footer" ...>), so a real logoUrl is never silently left out in favor
+// of whatever the model invented on its own.
+function applyLogoMarkup(fragment, landmarkRe, logoOptions) {
+  const markup = resolveLogoMarkup(logoOptions);
+  if (fragment.includes('data-lpb-logo')) {
+    return fragment.replace(/<[a-z][a-z0-9]*[^>]*\bdata-lpb-logo\b[^>]*>(?:\s*<\/[a-z][a-z0-9]*>)?/gi, markup);
+  }
+  return fragment.replace(landmarkRe, (m) => `${m}${markup}`);
+}
+
 // Pure, deterministic — the actual reliability guarantee this whole feature
 // exists to provide. Strips any chrome already sitting at the injection
 // points (stripInjectedChrome() above — a no-op on a page that has none
@@ -828,20 +867,39 @@ function stripInjectedChrome(pageHtml) {
 // dropping it — "still gets the chrome, in a slightly wrong document
 // position" is a far better failure than "silently missing the chrome
 // entirely" for something this deterministic.
-export function injectSharedChrome(pageHtml, chrome) {
+// `logoOptions` ({ logoUrl, companyName }, optional — every pre-existing
+// caller that passes nothing gets `resolveLogoMarkup()`'s own null-logoUrl
+// wordmark fallback with a generic "Company" name, never a crash) drives
+// applyLogoMarkup() above, applied to navFragment/footerFragment BEFORE
+// insertion — so the stored shared-chrome.json fragments can keep the
+// placeholder forever, and which project/logo they render for is resolved
+// fresh on every single call. This is also what makes a logo REPLACEMENT
+// (a new logo_url) free of any Claude call: re-running injectSharedChrome()
+// with the new logoUrl on every existing page re-stamps the real markup
+// without ever touching navFragment/footerFragment's own stored text.
+export function injectSharedChrome(pageHtml, chrome, logoOptions = {}) {
   if (!chrome || !chrome.navFragment || !chrome.footerFragment) return pageHtml;
+
+  const navFragment = applyLogoMarkup(chrome.navFragment, /<nav[^>]*\bid=["']nav["'][^>]*>/i, {
+    ...logoOptions,
+    maxHeight: NAV_LOGO_MAX_HEIGHT,
+  });
+  const footerFragment = applyLogoMarkup(chrome.footerFragment, /<footer[^>]*\bid=["']footer["'][^>]*>/i, {
+    ...logoOptions,
+    maxHeight: FOOTER_LOGO_MAX_HEIGHT,
+  });
 
   let result = stripInjectedChrome(pageHtml);
 
   const hasBodyOpen = /<body([^>]*)>/i.test(result);
   result = hasBodyOpen
-    ? result.replace(/<body([^>]*)>/i, (m) => `${m}\n${chrome.navFragment}\n`)
-    : `${chrome.navFragment}\n${result}`;
+    ? result.replace(/<body([^>]*)>/i, (m) => `${m}\n${navFragment}\n`)
+    : `${navFragment}\n${result}`;
 
   const hasBodyClose = /<\/body>/i.test(result);
   result = hasBodyClose
-    ? result.replace(/<\/body>/i, `${chrome.footerFragment}\n</body>`)
-    : `${result}\n${chrome.footerFragment}`;
+    ? result.replace(/<\/body>/i, `${footerFragment}\n</body>`)
+    : `${result}\n${footerFragment}`;
 
   return result;
 }
@@ -1237,7 +1295,7 @@ LOCKED FONT (already embedded in the page above — reuse the exact same family 
   Body face (paragraphs, labels, buttons, everything else): ${font.bodyCss}
 The \`--font-display\`/\`--font-body\` custom properties (declared on \`:root\` alongside the brand tokens) must remain exactly as they already are — the shared header/footer reference them; never remove, rename, or change their values.
 
-${buildLogoBlock(logoUrl, plan)}
+${buildLogoBlock()}
 
 CONTACT (use for the footer/contact section if the edit touches it — never invent different contact details):
 ${JSON.stringify(plan?.contact || {}, null, 2)}
@@ -1356,7 +1414,7 @@ NEW LOCKED FONT (use these — they are DIFFERENT from what's currently embedded
 Paste this EXACT snippet into \`<head>\`, verbatim, replacing whatever font \`<link>\`/preconnect tags are currently there:
 ${font.snippet}
 
-${buildLogoBlock(logoUrl, plan)}
+${buildLogoBlock()}
 
 PROJECT_ID (must still appear as the exact JS constant in the page's contact-form script, unchanged): ${projectId}
 

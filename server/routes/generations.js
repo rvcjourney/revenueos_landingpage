@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import multer from 'multer';
 import { supabase } from '../lib/supabase.js';
+import { validateLogoFile, uploadLogo } from '../lib/logo.js';
 import { setStage, STAGES } from '../lib/stages.js';
 import { cancelBuildPoll, storeImageManifest, completeBuildAndContinue } from '../lib/buildPoller.js';
 import { generateAndInjectImages } from '../lib/imagePipeline.js';
@@ -76,7 +79,7 @@ async function setEditStatus(generationId, stage, status, { subStage = null, err
 // returning ok:false, the write-back failing) resolves to
 // { slug, fileName, ok: false, error }, so the loop below never needs its
 // own try/catch around a call to this.
-async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, gaId, config, chrome, heroStyle }) {
+async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, companyName, gaId, config, chrome, heroStyle }) {
   const filePath = path.join(siteDir, fileName);
 
   let existingHtml;
@@ -113,7 +116,7 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
   // currently sitting at the injection points before re-inserting the
   // canonical one, so this can never stack a duplicate copy on top of
   // whatever editHtmlPage()'s own EDIT RULES preserved from the original.
-  const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
+  const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome, { logoUrl, companyName }) : result.htmlSource;
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
   const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, slug !== '/' ? heroStyle : null);
   const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
@@ -272,7 +275,7 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
       continue;
     }
 
-    const finalHtml = injectSharedChrome(result.htmlSource, newChrome);
+    const finalHtml = injectSharedChrome(result.htmlSource, newChrome, { logoUrl: project?.logo_url || null, companyName: project?.company_name || null });
     const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
     const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, page.slug !== '/' ? heroStyle : null);
     const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
@@ -606,6 +609,146 @@ router.post('/:id/publish', async (req, res) => {
   res.json({ ok: true, publishedFrom: gen.stage });
 });
 
+// POST /:id/logo — "Replace logo" (studio project page). multipart body,
+// field name 'logo'. Same validation as the New Project form's upload
+// (server/routes/generate.js), now shared via lib/logo.js. HTML-gen only —
+// a Replit-path project, or an HTML-gen one with no shared-chrome.json
+// (predates the placeholder/injectSharedChrome() scheme in htmlAgent.js),
+// gets a clear "not supported" 400 rather than a confusing failure deeper
+// in the pipeline. No Claude call anywhere in this route: injectSharedChrome()
+// resolves the real logo markup fresh on every call (see its own comment),
+// so re-stamping every page with the new logo is pure, free, deterministic
+// string work — the only paid step is the upload itself.
+const logoUpload = multer({ storage: multer.memoryStorage() }).single('logo');
+router.post('/:id/logo', logoUpload, async (req, res) => {
+  const generationId = req.params.id;
+  const file = req.file;
+  if (!file) return res.status(400).json({ error: 'logo file is required' });
+  const logoCheck = validateLogoFile(file);
+  if (!logoCheck.ok) return res.status(400).json({ error: logoCheck.error });
+
+  const { data: gen, error } = await supabase
+    .from('lpb_generations')
+    .select('*')
+    .eq('id', generationId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (error || !gen) {
+    return res.status(404).json({ error: 'generation not found' });
+  }
+
+  const isHtmlGen = !gen.bridge_response;
+  if (!isHtmlGen) {
+    return res.status(400).json({ error: 'Replacing the logo only applies to HTML-gen generations.' });
+  }
+  if (!gen.project_id) {
+    return res.status(400).json({ error: 'This generation has no project_id — cannot replace logo' });
+  }
+
+  const { data: project } = await supabase
+    .from('lpb_projects')
+    .select('logo_url, company_name, github_repo, last_pushed_commit')
+    .eq('id', gen.project_id)
+    .single();
+
+  // Same durability fix as /:id/edit, /:id/publish above — the local run
+  // directory is gitignored/ephemeral, GitHub is the durable source of
+  // truth once a project has published at least once.
+  const [org, repoName] = (project?.github_repo || '').split('/');
+  let siteDir;
+  try {
+    siteDir = await ensureSiteFilesOnDisk({
+      projectId: gen.project_id,
+      org,
+      repoName,
+      ref: project?.last_pushed_commit || 'main',
+    });
+  } catch (err) {
+    return res.status(502).json({ error: `Failed to rehydrate site files from GitHub: ${err.message}` });
+  }
+
+  const sharedChromePath = path.join(genConfig.runDir(gen.project_id), 'shared-chrome.json');
+  if (!existsSync(sharedChromePath)) {
+    return res.status(400).json({
+      error: "Replacing the logo isn't supported for this site yet — this feature only applies to sites built with the current HTML pipeline (no shared header/footer file was found).",
+    });
+  }
+  let stored;
+  try {
+    stored = JSON.parse(await fs.readFile(sharedChromePath, 'utf8'));
+  } catch (err) {
+    return res.status(500).json({ error: `Could not read the site's header/footer: ${err.message}` });
+  }
+
+  const warnings = [];
+  const uploadedUrl = await uploadLogo(file, gen.project_id, warnings);
+  if (!uploadedUrl) {
+    return res.status(502).json({ error: warnings[0] || 'Logo upload failed' });
+  }
+
+  // Cache-busting: the storage path is stable (logos/<projectId>.<ext>,
+  // upsert: true) so the SAME URL would otherwise keep pointing a browser's
+  // or CDN's cache at the old file. If the extension changed (e.g.
+  // PNG -> JPG), uploadLogo() wrote to a NEW path, orphaning the old one —
+  // clean it up rather than leaving a stale, unreferenced file in Storage.
+  const logoUrl = `${uploadedUrl}?v=${Date.now()}`;
+  const oldExt = (project?.logo_url || '').match(/\/logos\/[^/?]+\.([a-z0-9]+)(?:\?|$)/i)?.[1]?.toLowerCase();
+  const newExt = uploadedUrl.match(/\/logos\/[^/?]+\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  if (oldExt && newExt && oldExt !== newExt) {
+    const { error: removeError } = await supabase.storage.from('lpb-images').remove([`logos/${gen.project_id}.${oldExt}`]);
+    if (removeError) console.error(`Failed to remove old logo (ext changed ${oldExt}->${newExt}) for ${gen.project_id}:`, removeError.message);
+  }
+
+  const { error: logoUpdateError } = await supabase.from('lpb_projects').update({ logo_url: logoUrl }).eq('id', gen.project_id);
+  if (logoUpdateError) {
+    console.error('Supabase update to lpb_projects (logo_url) failed:', logoUpdateError);
+    return res.status(500).json({ error: `Logo uploaded but could not save it: ${logoUpdateError.message}` });
+  }
+
+  // Re-stamp every page on disk with the new logo — deterministic, no
+  // Claude call (injectSharedChrome() resolves the real markup fresh every
+  // time it's called; the stored navFragment/footerFragment themselves
+  // never need to change).
+  const chrome = { navFragment: stored.navFragment, footerFragment: stored.footerFragment };
+  const companyName = project?.company_name || null;
+
+  let htmlFiles;
+  try {
+    htmlFiles = (await fs.readdir(siteDir)).filter((f) => f.endsWith('.html'));
+  } catch (err) {
+    return res.status(500).json({ error: `Logo saved, but could not list the site's pages to re-stamp: ${err.message}` });
+  }
+
+  const restampErrors = [];
+  for (const fileName of htmlFiles) {
+    const filePath = path.join(siteDir, fileName);
+    try {
+      const existingHtml = await fs.readFile(filePath, 'utf8');
+      await fs.writeFile(filePath, injectSharedChrome(existingHtml, chrome, { logoUrl, companyName }), 'utf8');
+    } catch (err) {
+      restampErrors.push(`${fileName}: ${err.message}`);
+    }
+  }
+  if (htmlFiles.length && restampErrors.length === htmlFiles.length) {
+    return res.status(500).json({ error: `Logo saved, but re-stamping every page failed: ${restampErrors.join('; ')}` });
+  }
+
+  // Same "normal deploy path" as POST /:id/publish above, reused directly —
+  // so the redirectTo/noindex logic in server/lib/deploy.js still applies
+  // exactly as it would for any other deploy.
+  await supabase.from('lpb_projects').update({ has_unpublished_edits: false }).eq('id', gen.project_id);
+  pushHtmlSiteAndContinue({ generationId, projectId: gen.project_id, siteDir }).catch((err) =>
+    console.error(`Logo replace: publish failed for generation ${generationId}:`, err)
+  );
+
+  res.json({
+    ok: true,
+    logoUrl,
+    pagesRestamped: htmlFiles.length - restampErrors.length,
+    warnings: restampErrors.length ? restampErrors : undefined,
+  });
+});
+
 // Cheap scope-preview companion to POST /:id/edit below — resolves WHICH
 // page(s) a free-text instruction would apply to WITHOUT editing anything,
 // so the UI can show a real confirmation ("this will update N pages: ...")
@@ -730,7 +873,7 @@ router.post('/:id/edit', async (req, res) => {
 
   const { data: project } = await supabase
     .from('lpb_projects')
-    .select('logo_url, github_repo, last_pushed_commit, ga_measurement_id')
+    .select('logo_url, company_name, github_repo, last_pushed_commit, ga_measurement_id')
     .eq('id', gen.project_id)
     .single();
 
@@ -872,7 +1015,7 @@ router.post('/:id/edit', async (req, res) => {
   // Same unconditional re-stamp as editOnePage()'s own — see that
   // function's comment for why this is always safe to call, never a
   // duplicate-chrome risk.
-  const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome) : result.htmlSource;
+  const finalHtml = chrome ? injectSharedChrome(result.htmlSource, chrome, { logoUrl: project?.logo_url || null, companyName: project?.company_name || null }) : result.htmlSource;
   const finalHtmlWithReset = injectBaseStyleReset(finalHtml);
   const finalHtmlWithHero = injectHeroLock(finalHtmlWithReset, fileName === 'index.html' ? null : heroStyle);
   const finalHtmlWithSplitBand = injectSplitBandFix(finalHtmlWithHero);
@@ -928,7 +1071,7 @@ router.post('/:id/edit', async (req, res) => {
   for (const slug of scopedSlugs) {
     const fileName = pageInputToFileName(slug);
     results.push(
-      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, gaId: project?.ga_measurement_id || null, config: genConfig, chrome, heroStyle })
+      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null, config: genConfig, chrome, heroStyle })
     );
   }
 

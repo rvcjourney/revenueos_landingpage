@@ -690,6 +690,7 @@ router.post('/', uploadFields, async (req, res) => {
         logo_url: logoUrl,
         intent: intent || null,
         user_id: req.user.id,
+        is_lpb_project: true,
       })
       .select()
       .single();
@@ -791,7 +792,7 @@ router.post('/', uploadFields, async (req, res) => {
     const logoUrl = await uploadLogo(logoFile, id, warnings);
     const { data, error } = await supabase
       .from('lpb_projects')
-      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id })
+      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id, is_lpb_project: true })
       .select()
       .single();
     if (error) {

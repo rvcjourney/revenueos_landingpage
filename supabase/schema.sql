@@ -279,3 +279,14 @@ alter table lpb_projects add column if not exists is_static boolean not null def
 -- means no analytics snippet is injected into that project's pages at all
 -- (see htmlAgent.js's injectAnalyticsSnippet(), which no-ops on empty/null).
 alter table lpb_projects add column if not exists ga_measurement_id text;
+
+-- True for every project this app itself created (set at insert time in
+-- server/routes/generate.js and server/routes/replitApps.js — never set by
+-- anything else). Read by the QuickSEO/PSEO Agent app (pseoAgent-private,
+-- same shared Supabase project) to bypass its own credit system for an
+-- LPB-embedded project, including background work (its autoRunner/
+-- scheduler) that has no request/header to check at all — see that repo's
+-- server/billing/creditCharge.js. Deliberately not settable through any
+-- QuickSEO API/UI path — this column only ever changes from LPB's own
+-- backend.
+alter table lpb_projects add column if not exists is_lpb_project boolean not null default false;

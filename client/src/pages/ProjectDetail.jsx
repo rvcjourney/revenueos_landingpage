@@ -71,19 +71,15 @@ function summarizeEditResults(results) {
   return `${succeededPart} Failed: ${failed.join(', ')}.`;
 }
 
-// Handoff to the standalone PSEO/QuickSEO product (pseo-agent, deployed
-// separately at pseo.b2botix.ai) — plain URL, no API call, no shared
-// auth/session, no project ID. Only ever built from a real public liveUrl
-// (never the token-gated preview) since that's what PSEO's own website-URL
-// intake needs to actually crawl the site.
-function buildSeoHandoffUrl(url, companyName) {
-  const params = new URLSearchParams({
-    websiteUrl: url,
-    companyName: companyName || '',
-    source: 'landing-builder',
-  });
-  return `https://pseo.b2botix.ai/?${params.toString()}`;
-}
+// QuickSEO is now embedded same-origin at /seo/* (Caddy-routed on
+// studio.b2botix.ai to the dist-embed build — see the integration's own
+// Caddy config). /seo/projects/:id is QuickSEO's own existing "open this
+// exact project" route, keyed on the same lpb_projects.id this page is
+// already showing — reuses the row directly, never creates a duplicate
+// project the way the old websiteUrl-based handoff to the standalone
+// pseo.b2botix.ai did. The Supabase session carries over automatically
+// (same project, same origin); a full page navigation, not client-side
+// routing, since /seo/* is a separate app bundle from this one.
 
 export default function ProjectDetail() {
   const { id } = useParams();
@@ -456,7 +452,7 @@ export default function ProjectDetail() {
   }
 
   function handleSeoHandoff() {
-    window.location.href = buildSeoHandoffUrl(liveUrl, project.company_name);
+    window.location.href = `/seo/projects/${project.id}`;
   }
 
   return (

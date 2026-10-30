@@ -838,7 +838,11 @@ export function hasChromeMarkers(pageHtml) {
   return typeof pageHtml === 'string' && pageHtml.includes(CHROME_MARKER.header.start) && pageHtml.includes(CHROME_MARKER.footer.start);
 }
 
-function stripInjectedChrome(pageHtml) {
+// Exported for server/migrate-html-gen-partials.js's own safety-net check
+// (strip the chrome both before and after migrating a page, and confirm
+// nothing else differs) — every other caller in this file still only ever
+// uses this internally, via injectSharedChrome().
+export function stripInjectedChrome(pageHtml) {
   // New marker-wrapped form first (idempotent re-stamp of an
   // already-migrated/newly-generated page) — replaced with '' (not '\n'):
   // the insertion side below ALWAYS adds its own fresh '\n' on each side,
@@ -1097,7 +1101,8 @@ export function buildHeadPartialContent(existingText, gaId) {
 // already-migrated/newly-generated page), then the OLD page-level lpb-ga
 // marker this function used to write directly (kept so re-editing a page
 // that predates this feature stays idempotent too).
-function stripInjectedAnalytics(pageHtml) {
+// Exported for the same reason as stripInjectedChrome() above.
+export function stripInjectedAnalytics(pageHtml) {
   let result = pageHtml.replace(markerBlockRegex(CHROME_MARKER.head), '');
   result = result.replace(/\s*<!-- lpb-ga:start -->[\s\S]*?<!-- lpb-ga:end -->\s*/gi, '\n');
   return result;

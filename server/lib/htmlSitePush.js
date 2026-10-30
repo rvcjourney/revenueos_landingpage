@@ -5,6 +5,7 @@ import { setStage } from './stages.js';
 import { runExclusiveForProject, ensureRepo } from './githubSync.js';
 import { runValidation } from './validate.js';
 import { commitFilesToRepo } from '../pseo/publishPage.js';
+import { writeSyncMarker } from './siteFiles.js';
 
 // Shared by server/routes/generate.js (fresh HTML-gen build, right after
 // generateSite() produces html-site/ on disk) AND server/routes/
@@ -117,6 +118,12 @@ export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir
       .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: sha })
       .eq('id', projectId);
     if (repoUpdateError) console.error('Supabase update to lpb_projects (github fields) failed:', repoUpdateError);
+
+    // What was just pushed IS what's on disk (siteDir is literally the
+    // source of `files` above) — record that, so the very next
+    // ensureSiteFilesOnDisk() call for this project can use its fast path
+    // instead of needlessly re-downloading what we already know is current.
+    await writeSyncMarker(siteDir, sha);
 
     await setStage(generationId, 'github_sync', 'done');
 

@@ -18,6 +18,25 @@
 // already carries the markers (e.g. touched by a studio edit since this
 // feature shipped) is reported as already-migrated and left alone too.
 //
+// Two further safety fixes, added after a real incident (this script
+// overwrote six real content edits on balaji-springs because
+// ensureSiteFilesOnDisk() trusted a weeks-stale local cache as current —
+// see git history/the investigation around 2026-10-30):
+// 1. ensureSiteFilesOnDisk() (lib/siteFiles.js) itself now verifies the
+//    local cache against the repo's ACTUAL current main HEAD before
+//    trusting it, so this script (and every other caller) always operates
+//    on real, current GitHub content.
+// 2. The repo itself is authoritative over shared-chrome.json: if
+//    partials/header.html already exists in the repo, this project is
+//    treated as already migrated and shared-chrome.json is never even
+//    read — never risk clobbering a legitimate manual edit to partials/
+//    with an unrelated local snapshot.
+// 3. A per-page safety net independent of the drift check: after building
+//    a "clean" migrated page, the chrome/head regions are stripped from
+//    both the original and the migrated version and the remainder must be
+//    byte-identical (normalized) — anything else that changed is a hard
+//    failure for that page, not a soft drift flag.
+//
 // Usage (from the server/ directory):
 //   node migrate-html-gen-partials.js --dry-run                 — every HTML-gen project, report only, writes NOTHING (not even local disk)
 //   node migrate-html-gen-partials.js --dry-run --site=n-tex    — one project only
@@ -43,6 +62,8 @@ import {
   hasChromeMarkers,
   extractCurrentChromeFragments,
   normalizeHtmlForCompare,
+  stripInjectedChrome,
+  stripInjectedAnalytics,
 } from './gen/htmlAgent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -117,9 +138,11 @@ async function migrateOneProject(project) {
   const result = {
     id: project.id,
     cannotMigrate: null,
+    alreadyHasPartialsInRepo: false,
     cleanPages: [],
     driftedPages: [],
     structureNotFoundPages: [],
+    unexpectedChangePages: [],
     alreadyMigratedPages: [],
     committed: false,
     commitSha: null,
@@ -127,12 +150,35 @@ async function migrateOneProject(project) {
 
   const [org, repoName] = project.github_repo.split('/');
 
+  // ensureSiteFilesOnDisk() now self-verifies against the repo's actual
+  // current main HEAD (see lib/siteFiles.js) rather than trusting "a local
+  // file exists" alone — this is the fix for the exact incident that
+  // prompted this check: a stale local cache from the original generation,
+  // sitting untouched for weeks while real edits landed directly on
+  // GitHub, was previously trusted as current and silently overwrote them.
   let siteDir;
   try {
     siteDir = await ensureSiteFilesOnDisk({ projectId: project.id, org, repoName, ref: project.last_pushed_commit || 'main' });
     await fs.access(path.join(siteDir, 'index.html'));
   } catch (err) {
     result.cannotMigrate = `could not load site files from GitHub: ${err.message}`;
+    return result;
+  }
+
+  // The repo itself is the source of truth, never shared-chrome.json — if
+  // partials/ already exists in the (now freshly-verified) repo content,
+  // this project is already migrated (by this script earlier, or by hand,
+  // or by a dev editing partials/ directly since) and shared-chrome.json
+  // is never consulted at all. Re-deriving from shared-chrome.json here
+  // would risk clobbering a legitimate manual edit to partials/*.html with
+  // an unrelated, possibly-stale local snapshot — the same class of bug
+  // this whole fix exists to prevent, just one level up.
+  const hasPartialsInRepo = await fs
+    .access(path.join(siteDir, 'partials', 'header.html'))
+    .then(() => true)
+    .catch(() => false);
+  if (hasPartialsInRepo) {
+    result.alreadyHasPartialsInRepo = true;
     return result;
   }
 
@@ -195,6 +241,22 @@ async function migrateOneProject(project) {
     // the EXACT same functions every other code path uses is a safe,
     // byte-equivalent (visually) change: existing content, now marked.
     const marked = injectAnalyticsSnippet(injectSharedChrome(html, chrome, logoOptions), project.ga_measurement_id || null);
+
+    // Safety net, independent of the drift check above: strip the chrome/
+    // head regions from BOTH the original page and the migrated one (the
+    // exact same strip functions injectSharedChrome()/injectAnalyticsSnippet()
+    // themselves rely on for idempotency) and confirm what's left over is
+    // identical. The drift check only catches a chrome that disagrees with
+    // shared-chrome.json; this catches ANYTHING else that changed for any
+    // other reason — a hard failure for this page, not a soft "drift" flag,
+    // since there's no explanation for it to report.
+    const bodyBefore = normalizeHtmlForCompare(stripInjectedAnalytics(stripInjectedChrome(html)));
+    const bodyAfter = normalizeHtmlForCompare(stripInjectedAnalytics(stripInjectedChrome(marked)));
+    if (bodyBefore !== bodyAfter) {
+      result.unexpectedChangePages.push({ fileName, diff: diffWindow(bodyBefore, bodyAfter) });
+      continue;
+    }
+
     result.cleanPages.push({ fileName, filePath, newContent: marked });
   }
 
@@ -234,6 +296,10 @@ function printProjectReport(project, result) {
     console.log(`  CANNOT AUTO-MIGRATE — ${result.cannotMigrate}`);
     return;
   }
+  if (result.alreadyHasPartialsInRepo) {
+    console.log('  Already migrated — the repo already has partials/header.html. Nothing to do; shared-chrome.json was not even read.');
+    return;
+  }
   console.log(`  clean (safe to migrate): ${result.cleanPages.length} — ${result.cleanPages.map((p) => p.fileName).join(', ') || '(none)'}`);
   console.log(`  already migrated (markers present, skipped): ${result.alreadyMigratedPages.length} — ${result.alreadyMigratedPages.join(', ') || '(none)'}`);
   if (result.driftedPages.length) {
@@ -255,6 +321,14 @@ function printProjectReport(project, result) {
   if (result.structureNotFoundPages.length) {
     console.log(`  structure not found — left untouched: ${result.structureNotFoundPages.length}`);
     for (const s of result.structureNotFoundPages) console.log(`    - ${s.fileName}: ${s.reason}`);
+  }
+  if (result.unexpectedChangePages.length) {
+    console.log(`  SAFETY NET TRIPPED — left untouched, needs investigation: ${result.unexpectedChangePages.length}`);
+    for (const u of result.unexpectedChangePages) {
+      console.log(`    - ${u.fileName}: content outside the chrome/head regions would have changed (diverges at normalized char ${u.diff.charOffset})`);
+      console.log(`        before: ${u.diff.current}`);
+      console.log(`        after:  ${u.diff.canonical}`);
+    }
   }
   if (!result.cleanPages.length) {
     console.log('  Nothing safe to migrate for this project — no commit.');
@@ -283,7 +357,9 @@ async function main() {
   const cannotMigrateList = [];
   let totalCleanPages = 0;
   let totalDrifted = 0;
+  let totalUnexpectedChange = 0;
   let committedCount = 0;
+  let alreadyHasPartialsCount = 0;
 
   for (const project of projects) {
     let result;
@@ -294,15 +370,19 @@ async function main() {
     }
     printProjectReport(project, result);
     if (result.cannotMigrate) cannotMigrateList.push({ id: project.id, reason: result.cannotMigrate });
+    if (result.alreadyHasPartialsInRepo) alreadyHasPartialsCount++;
     totalCleanPages += result.cleanPages?.length || 0;
     totalDrifted += result.driftedPages?.length || 0;
+    totalUnexpectedChange += result.unexpectedChangePages?.length || 0;
     if (result.committed) committedCount++;
   }
 
   console.log('\n=== SUMMARY ===');
   console.log(`Projects checked: ${projects.length}`);
+  console.log(`Already migrated (partials/ already in repo, untouched): ${alreadyHasPartialsCount}`);
   console.log(`Pages safe to migrate (clean): ${totalCleanPages}`);
   console.log(`Pages flagged with drift (left untouched): ${totalDrifted}`);
+  console.log(`Pages that tripped the safety net (left untouched, needs investigation): ${totalUnexpectedChange}`);
   console.log(`Projects committed+pushed: ${committedCount}${DRY_RUN ? ' (dry run — always 0)' : ''}`);
   console.log(`Projects that cannot auto-migrate (no shared-chrome.json or load failure): ${cannotMigrateList.length}`);
   for (const c of cannotMigrateList) console.log(`  - ${c.id}: ${c.reason}`);

@@ -36,6 +36,52 @@ import genConfig from '../gen/config.js';
 //   arbitrary generated image asset. The Git Data API blob endpoint used
 //   here has no such practical ceiling.
 
+// Written every time this file writes runs/<projectId>/html-site/ (a fresh
+// rehydration below), and by lib/htmlSitePush.js right after a successful
+// push — the only two moments local content is actually KNOWN to match a
+// specific GitHub commit. Read back on the next call to decide whether the
+// fast path below is actually safe, instead of trusting "the file exists"
+// alone (confirmed as a real incident: a stale local copy from weeks
+// earlier was trusted as current and overwrote real GitHub-side edits —
+// see migrate-html-gen-partials.js's own investigation notes).
+const SYNC_MARKER_FILENAME = '.lpb-synced-commit';
+
+export async function writeSyncMarker(siteDir, sha) {
+  if (!sha) return;
+  try {
+    await fs.writeFile(path.join(siteDir, SYNC_MARKER_FILENAME), sha, 'utf8');
+  } catch (err) {
+    console.warn(`[siteFiles] failed to write sync marker at ${siteDir}: ${err.message}`);
+  }
+}
+
+async function readSyncMarker(siteDir) {
+  try {
+    return (await fs.readFile(path.join(siteDir, SYNC_MARKER_FILENAME), 'utf8')).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+// The repo's ACTUAL current main HEAD — deliberately not `ref` as passed by
+// a caller (often lpb_projects.last_pushed_commit), which only reflects
+// what THIS APP last pushed and is never updated by a push that happened
+// outside it (a dev's own commit, a migration script, anything using the
+// GitHub API directly) — main's own ref on GitHub is the one thing that
+// can't be stale. Returns null (never throws) on any failure, so callers
+// degrade to "can't verify, don't trust the cache blindly" rather than
+// crashing.
+async function getMainHeadSha(org, repoName) {
+  try {
+    const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/main`, { headers: githubHeaders() });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.object?.sha || null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchTreeWithShas(org, repoName, ref) {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/trees/${ref}?recursive=1`, {
     headers: githubHeaders(),
@@ -76,20 +122,45 @@ async function fetchBlobContent(org, repoName, sha) {
 export async function ensureSiteFilesOnDisk({ projectId, org, repoName, ref = 'main' }) {
   const siteDir = path.join(genConfig.runDir(projectId), 'html-site');
 
-  try {
-    await fs.access(path.join(siteDir, 'index.html'));
-    return siteDir;
-  } catch {
-    // fall through to rehydration below
-  }
+  const localExists = await fs
+    .access(path.join(siteDir, 'index.html'))
+    .then(() => true)
+    .catch(() => false);
 
   if (!org || !repoName) {
+    // Never published (github_repo not set yet) — there is nothing on
+    // GitHub to compare against at all; local is the only truth there is,
+    // same as before this fix (the normal first-publish case, right after
+    // generateSite() just wrote it).
     return siteDir;
   }
 
-  console.log(`[siteFiles] runs/${projectId}/html-site/ missing on disk — rehydrating from ${org}/${repoName}@${ref}`);
+  // Always resolve against the repo's ACTUAL current main HEAD — not the
+  // caller-supplied `ref` — to decide whether the cache is trustworthy.
+  // See getMainHeadSha()'s own comment for why `ref` alone isn't safe to
+  // trust here even when a caller does pass a specific commit SHA.
+  const currentHeadSha = await getMainHeadSha(org, repoName);
 
-  const entries = await fetchTreeWithShas(org, repoName, ref);
+  if (localExists) {
+    if (!currentHeadSha) {
+      // Couldn't verify at all (network hiccup, etc.) — same conservative
+      // principle as everywhere else in this codebase that doesn't trust a
+      // value it can't independently confirm: don't risk serving a cache
+      // that might be stale, re-fetch below instead of silently trusting it.
+      console.warn(`[siteFiles] runs/${projectId}/html-site/ exists locally but ${org}/${repoName}@main's HEAD could not be verified — re-fetching to be safe`);
+    } else {
+      const cachedSha = await readSyncMarker(siteDir);
+      if (cachedSha === currentHeadSha) {
+        return siteDir; // verified current — zero extra GitHub calls beyond the one HEAD lookup above
+      }
+      console.log(`[siteFiles] runs/${projectId}/html-site/ is stale (cached ${cachedSha || '(none recorded)'}, main HEAD is ${currentHeadSha}) — re-fetching from GitHub`);
+    }
+  } else {
+    console.log(`[siteFiles] runs/${projectId}/html-site/ missing on disk — rehydrating from ${org}/${repoName}@${currentHeadSha || ref}`);
+  }
+
+  const resolvedRef = currentHeadSha || ref;
+  const entries = await fetchTreeWithShas(org, repoName, resolvedRef);
   await fs.mkdir(siteDir, { recursive: true });
 
   let written = 0;
@@ -116,6 +187,16 @@ export async function ensureSiteFilesOnDisk({ projectId, org, repoName, ref = 'm
       await fs.writeFile(destPath, Buffer.from(base64, 'base64'));
     }
     written++;
+  }
+
+  // Record what this rehydration actually fetched, so the NEXT call can use
+  // the fast path safely. Only meaningful when we actually know the real
+  // HEAD sha (resolvedRef might be a branch NAME like 'main' when
+  // currentHeadSha itself couldn't be resolved, in which case there's
+  // nothing trustworthy to record — the next call will just re-verify
+  // again, same conservative behavior).
+  if (currentHeadSha) {
+    await writeSyncMarker(siteDir, currentHeadSha);
   }
 
   console.log(`[siteFiles] rehydrated ${written} file(s) into runs/${projectId}/html-site/`);

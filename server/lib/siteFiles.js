@@ -99,6 +99,48 @@ async function fetchBlobContent(org, repoName, sha) {
   return data.content; // base64 — GitHub always encodes blob content this way, text or binary alike
 }
 
+// Swaps tempDir in to replace finalDir, atomically (a plain fs.rename is a
+// metadata-only operation on the same volume — both live under the same
+// genConfig.runDir(projectId), so this never copies bytes and never leaves
+// a half-old-half-new directory visible at finalDir). Same rename-aside/
+// rename-in/cleanup shape as vps-deploy-service/distSnapshot.js's own
+// withRescuedDist() — this codebase's established pattern for a safe
+// directory swap, not a new idea introduced here.
+//
+// This is the actual fix for a real incident found in production: a prior
+// version of this file's rehydration only ever wrote/overwrote files from
+// the fetched tree, so a file the repo no longer has (e.g. partials/ from
+// a since-reverted commit) stayed behind on disk forever — confirmed when
+// a reverted migration left a stale runs/balaji-springs/html-site/partials/
+// on disk, which the migration script's own "already migrated" check then
+// read back as if it were real, AND which a later studio publish could
+// have pushed back into the repo as an orphaned, undead file. Building the
+// fresh copy in a temp dir and swapping it wholesale in means finalDir is
+// NEVER a union of old+new — it's always either the complete old tree or
+// the complete new one, so a deleted-upstream file is gone locally too.
+async function atomicReplaceDir(tempDir, finalDir) {
+  const trashDir = `${finalDir}.stale-${process.pid}-${Date.now()}`;
+  const finalExists = await fs
+    .access(finalDir)
+    .then(() => true)
+    .catch(() => false);
+  if (finalExists) {
+    await fs.rename(finalDir, trashDir);
+  }
+  try {
+    await fs.rename(tempDir, finalDir);
+  } catch (err) {
+    // Put the old content back rather than leaving finalDir missing —
+    // same "a failed swap must never leave the site worse off than before
+    // it started" principle as distSnapshot.js's own withDistSnapshot().
+    if (finalExists) await fs.rename(trashDir, finalDir).catch(() => {});
+    throw err;
+  }
+  if (finalExists) {
+    await fs.rm(trashDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // { projectId, org, repoName, ref? } — `ref` defaults to 'main' (this
 // pipeline is the sole writer of client-<projectId> repos, so the branch
 // tip and the row's own last_pushed_commit should always agree in
@@ -161,44 +203,60 @@ export async function ensureSiteFilesOnDisk({ projectId, org, repoName, ref = 'm
 
   const resolvedRef = currentHeadSha || ref;
   const entries = await fetchTreeWithShas(org, repoName, resolvedRef);
-  await fs.mkdir(siteDir, { recursive: true });
+
+  // Built entirely in a TEMP directory first, never touching siteDir until
+  // it's complete — see atomicReplaceDir()'s own comment for why (an exact
+  // mirror of the repo, with nothing left over from whatever siteDir used
+  // to contain, and no risk of a half-written siteDir if this throws
+  // partway through).
+  const tempDir = path.join(genConfig.runDir(projectId), `.html-site-tmp-${process.pid}-${Date.now()}`);
+  await fs.rm(tempDir, { recursive: true, force: true }); // paranoia — shouldn't exist, but never swap in leftovers from a prior crash
+  await fs.mkdir(tempDir, { recursive: true });
 
   let written = 0;
-  for (const entry of entries) {
-    const ext = path.extname(entry.path).toLowerCase();
-    const isText = TEXT_FILE_EXTENSIONS.has(ext);
-    const isBinary = BINARY_FILE_EXTENSIONS.has(ext);
-    if (!isText && !isBinary) continue; // same "anything else is silently skipped" rule as collectSiteFiles()
+  try {
+    for (const entry of entries) {
+      const ext = path.extname(entry.path).toLowerCase();
+      const isText = TEXT_FILE_EXTENSIONS.has(ext);
+      const isBinary = BINARY_FILE_EXTENSIONS.has(ext);
+      if (!isText && !isBinary) continue; // same "anything else is silently skipped" rule as collectSiteFiles()
 
-    const destPath = path.join(siteDir, entry.path);
-    await fs.mkdir(path.dirname(destPath), { recursive: true });
-    const base64 = await fetchBlobContent(org, repoName, entry.sha);
-    if (isText) {
-      // Mirrors collectSiteFiles()'s own read: html was pushed as a plain
-      // utf-8 string (createBlob(..., content, 'utf-8')), so decoding the
-      // base64 GitHub wraps it in back to a utf8 string round-trips exactly.
-      await fs.writeFile(destPath, Buffer.from(base64, 'base64').toString('utf8'), 'utf8');
-    } else {
-      // Mirrors collectSiteFiles()'s own read for binaries: the original
-      // file's raw bytes were base64-encoded before push (encoding:
-      // 'base64'), so decoding back to a Buffer and writing it raw
-      // reproduces the exact original bytes — no utf8 interpretation, which
-      // would corrupt binary data.
-      await fs.writeFile(destPath, Buffer.from(base64, 'base64'));
+      const destPath = path.join(tempDir, entry.path);
+      await fs.mkdir(path.dirname(destPath), { recursive: true });
+      const base64 = await fetchBlobContent(org, repoName, entry.sha);
+      if (isText) {
+        // Mirrors collectSiteFiles()'s own read: html was pushed as a plain
+        // utf-8 string (createBlob(..., content, 'utf-8')), so decoding the
+        // base64 GitHub wraps it in back to a utf8 string round-trips exactly.
+        await fs.writeFile(destPath, Buffer.from(base64, 'base64').toString('utf8'), 'utf8');
+      } else {
+        // Mirrors collectSiteFiles()'s own read for binaries: the original
+        // file's raw bytes were base64-encoded before push (encoding:
+        // 'base64'), so decoding back to a Buffer and writing it raw
+        // reproduces the exact original bytes — no utf8 interpretation, which
+        // would corrupt binary data.
+        await fs.writeFile(destPath, Buffer.from(base64, 'base64'));
+      }
+      written++;
     }
-    written++;
+
+    // Written into tempDir (not siteDir directly) so it swaps in as part of
+    // the same atomic operation, rather than as a separate write afterward
+    // that could itself be interrupted. Only meaningful when we actually
+    // know the real HEAD sha (resolvedRef might be a branch NAME like
+    // 'main' when currentHeadSha itself couldn't be resolved, in which case
+    // there's nothing trustworthy to record — the next call will just
+    // re-verify again, same conservative behavior).
+    if (currentHeadSha) {
+      await fs.writeFile(path.join(tempDir, SYNC_MARKER_FILENAME), currentHeadSha, 'utf8');
+    }
+
+    await atomicReplaceDir(tempDir, siteDir);
+  } catch (err) {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
   }
 
-  // Record what this rehydration actually fetched, so the NEXT call can use
-  // the fast path safely. Only meaningful when we actually know the real
-  // HEAD sha (resolvedRef might be a branch NAME like 'main' when
-  // currentHeadSha itself couldn't be resolved, in which case there's
-  // nothing trustworthy to record — the next call will just re-verify
-  // again, same conservative behavior).
-  if (currentHeadSha) {
-    await writeSyncMarker(siteDir, currentHeadSha);
-  }
-
-  console.log(`[siteFiles] rehydrated ${written} file(s) into runs/${projectId}/html-site/`);
+  console.log(`[siteFiles] rehydrated ${written} file(s) into runs/${projectId}/html-site/ — exact mirror of ${org}/${repoName}@${resolvedRef}, nothing left over from before`);
   return siteDir;
 }

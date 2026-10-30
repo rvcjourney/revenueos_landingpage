@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
-import { runExclusiveForProject, ensureRepo } from './githubSync.js';
+import { runExclusiveForProject, ensureRepo, GITHUB_API, githubHeaders } from './githubSync.js';
 import { runValidation } from './validate.js';
 import { commitFilesToRepo } from '../pseo/publishPage.js';
 import { writeSyncMarker } from './siteFiles.js';
@@ -63,6 +63,33 @@ export async function collectSiteFiles(dir, baseDir) {
   return files;
 }
 
+// Visibility, not a hard block, for an UPDATE push (the repo already has
+// prior content) — fetches the repo's current tree's path list and returns
+// it so the caller can log which about-to-be-pushed paths aren't in it yet.
+// A genuinely new file is completely normal here (a new page from an edit,
+// partials/*.html written by htmlAgent.js's writeSitePartials() or the
+// migration script) — this never rejects anything, it only makes "why is
+// this path here" answerable from the deploy log instead of invisible, the
+// same auditability gap that let a stale local file (runs/.../partials/
+// left over after a reverted migration) ride along silently in a push
+// without anyone noticing until it was already live. Returns null (not an
+// empty set) when the tree can't be fetched, so callers can tell "verified
+// nothing new" apart from "couldn't verify" and skip logging rather than
+// falsely reporting every path as new.
+// Exported only for a direct unit test of the comparison logic — every
+// real caller is inside this same file.
+export async function fetchRepoTreePaths(org, repoName) {
+  try {
+    const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/trees/main?recursive=1`, { headers: githubHeaders() });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!Array.isArray(data.tree)) return null;
+    return new Set(data.tree.filter((entry) => entry.type === 'blob').map((entry) => entry.path));
+  } catch {
+    return null;
+  }
+}
+
 // Pushes an already-on-disk html-site/ directory to GitHub and continues the
 // generator-agnostic downstream chain (validation -> image_verification ->
 // deployment -> live, all inside runValidation() itself, { static: true }).
@@ -101,6 +128,20 @@ export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir
     if (!ensured.ok) {
       await setStage(generationId, 'github_sync', 'failed', ensured.error);
       return;
+    }
+
+    // ensured.created === false means the repo already existed (a 422 —
+    // the normal update path) — only then is there an existing tree worth
+    // comparing against at all; a brand-new repo has nothing to compare to
+    // and every path in `files` is trivially "new" by definition.
+    if (!ensured.created) {
+      const existingPaths = await fetchRepoTreePaths(org, repoName);
+      if (existingPaths) {
+        const newPaths = files.map((f) => f.path).filter((p) => !existingPaths.has(p));
+        if (newPaths.length) {
+          console.log(`[gen:${generationId}:github_sync] pushing ${newPaths.length} path(s) not yet in the repo's current tree: ${newPaths.join(', ')}`);
+        }
+      }
     }
 
     let sha;

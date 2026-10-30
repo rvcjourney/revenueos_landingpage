@@ -35,6 +35,10 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
 // Restricted to the one org this service exists to deploy for — a leaked
 // token shouldn't be usable to clone-and-serve an arbitrary unrelated repo.
 const REPO_RE = new RegExp(`^${ALLOWED_ORG}/[\\w.-]+$`);
+// Bare domain, no protocol/path — the main app is the only caller, so this
+// is defense-in-depth against a malformed value reaching the Caddyfile, not
+// the primary trust boundary.
+const REDIRECT_DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 // '' (repo root, the default — backward-compatible with any repo shaped the
 // simple way) or a relative path of safe-charset segments, no `.`/`..`
@@ -394,7 +398,7 @@ const inFlight = new Set();
 app.post('/deploy', writeLimiter, async (req, res) => {
   if (!isAuthorized(req)) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
-  const { repo, slug, appDir: rawAppDir, static: rawStatic } = req.body || {};
+  const { repo, slug, appDir: rawAppDir, static: rawStatic, redirectTo: rawRedirectTo, noindex: rawNoindex } = req.body || {};
   if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
     return res.status(400).json({ ok: false, error: 'invalid slug' });
   }
@@ -413,6 +417,11 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   // other than the literal `true` means the existing clone->build->serve
   // path, unchanged.
   const isStatic = rawStatic === true;
+  const redirectTo = typeof rawRedirectTo === 'string' ? rawRedirectTo : null;
+  if (redirectTo && !REDIRECT_DOMAIN_RE.test(redirectTo)) {
+    return res.status(400).json({ ok: false, error: 'invalid redirectTo' });
+  }
+  const noindex = rawNoindex === true;
 
   const siteDir = siteDirFor(slug);
   if (!siteDir) return res.status(400).json({ ok: false, error: 'invalid slug path' });
@@ -429,7 +438,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   }
 
   inFlight.add(slug);
-  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'}${isStatic ? ', static' : ''})`);
+  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'}${isStatic ? ', static' : ''}${redirectTo ? `, redirectTo=${redirectTo}` : ''}${noindex ? ', noindex' : ''})`);
 
   // subdomain is always computed here from the validated slug — the request
   // body's own subdomain field (if any) is ignored entirely.
@@ -463,7 +472,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
     log(slug, 'writing caddy config and reloading');
-    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir, static: isStatic }));
+    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir, static: isStatic, redirectTo, noindex }));
     log(slug, `deploy succeeded, live at https://${subdomain}`);
 
     res.json({ ok: true, liveUrl: `https://${subdomain}` });

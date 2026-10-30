@@ -3,6 +3,7 @@ import { createRouter } from '../lib/asyncHandler.js';
 import { validateDomain } from '../lib/domain.js';
 import { verifyDomainDns } from '../lib/dnsVerify.js';
 import { updateDomainMapping, removeDomainMapping, reconcileAllMappings } from '../lib/customDomainMapping.js';
+import { triggerCaddyRegen } from '../lib/deploy.js';
 import { isAdminUser } from '../lib/admin.js';
 import { logger } from '../lib/logger.js';
 
@@ -80,6 +81,12 @@ export async function askHandler(req, res) {
         .eq('id', data.id);
       if (updateError) {
         logger.warn(`[domain:ask] approved ${domain} but failed to flip status to active:`, updateError.message);
+      } else {
+        // Fire-and-forget — a full redeploy, must not block this response
+        // (Caddy's TLS handshake is waiting on it). Regenerates the
+        // project's own subdomain Caddy snippet as a redirect to this
+        // domain; see CLAUDE.md's custom-domains section.
+        triggerCaddyRegen(data.project_id);
       }
     }
 
@@ -239,6 +246,7 @@ router.post('/:id/verify', async (req, res) => {
   const result = await verifyDomainDns(record);
   const now = new Date().toISOString();
   const updates = { last_checked_at: now };
+  const isNewlyVerified = result.verified && record.status === 'pending';
   if (result.verified) {
     updates.status = 'dns_verified';
     updates.verified_at = now;
@@ -263,6 +271,10 @@ router.post('/:id/verify', async (req, res) => {
     console.error('Supabase update to lpb_custom_domains failed:', updateError);
     return res.status(500).json({ error: updateError.message });
   }
+
+  // Fire-and-forget — only on a genuine pending->dns_verified transition, not
+  // a repeat check of an already-verified domain. See triggerCaddyRegen().
+  if (isNewlyVerified) triggerCaddyRegen(record.project_id);
 
   res.json({ domain: updated, dnsCheck: result });
 });

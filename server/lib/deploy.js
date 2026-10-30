@@ -16,6 +16,41 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Known duplicate/retry project slugs that share another, already-connected
+// project's custom domain but never got their own lpb_custom_domains row
+// (globalsdo-2/globalsdo-3 are abandoned re-attempts of globalsdo-4, which
+// IS connected to globalsdo.com) — 2026-10-30. A hardcoded map, not a
+// company_name lookup: company_name is free text with no uniqueness
+// constraint, so matching on it risks silently cross-wiring two unrelated
+// clients that happen to share a name. Checked only when the slug's own
+// domain lookup below comes back empty.
+const SLUG_REDIRECT_OVERRIDES = {
+  'globalsdo-2': 'globalsdo.com',
+  'globalsdo-3': 'globalsdo.com',
+};
+
+// Our own marketing site ranks on Google under its b2botix.ai subdomain —
+// never noindex it, custom domain or not. Hardcoded, not .env, per explicit
+// instruction (2026-10-30).
+const NOINDEX_EXEMPT_PREFIXES = ['motsb2b', 'company-motsb2b', 'motm-technologies'];
+function isNoindexExempt(slug) {
+  return NOINDEX_EXEMPT_PREFIXES.some((prefix) => slug.startsWith(prefix));
+}
+
+// Which domain (if any) this project's subdomain should redirect to instead
+// of serving files itself — an active/dns_verified row in lpb_custom_domains
+// for this project, falling back to SLUG_REDIRECT_OVERRIDES above. Prefers
+// `active` over `dns_verified` if a project somehow has both kinds connected.
+async function resolveRedirectTarget(projectId) {
+  const { data } = await supabase
+    .from('lpb_custom_domains')
+    .select('domain, status')
+    .eq('project_id', projectId)
+    .in('status', ['active', 'dns_verified']);
+  if (data?.length) return data.find((d) => d.status === 'active')?.domain || data[0].domain;
+  return SLUG_REDIRECT_OVERRIDES[projectId] || null;
+}
+
 // ==== Deploy providers ====
 // Swappable mechanism for actually landing the built site somewhere live.
 // Selected by DEPLOY_PROVIDER (env, optional, default 'vps_service'; see
@@ -40,13 +75,25 @@ function delay(ms) {
 // to build in the first place.
 export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir, static: isStatic }) {
   try {
+    const redirectTo = await resolveRedirectTarget(slug);
+    // Subdomain-only (no redirect target) sites shouldn't get indexed in
+    // their own right, except our own exempted marketing-site slugs above.
+    const noindex = !redirectTo && !isNoindexExempt(slug);
     const res = await fetch(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${process.env.DEPLOY_SERVICE_TOKEN}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ repo: repoFullName, slug, subdomain, appDir, ...(isStatic && { static: true }) }),
+      body: JSON.stringify({
+        repo: repoFullName,
+        slug,
+        subdomain,
+        appDir,
+        ...(isStatic && { static: true }),
+        ...(redirectTo ? { redirectTo } : {}),
+        ...(noindex ? { noindex: true } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) return { ok: true, liveUrl: data.liveUrl };
@@ -54,6 +101,32 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
   } catch (err) {
     return { ok: false, detail: `Deploy service request failed: ${err.message}` };
   }
+}
+
+// Regenerates a project's Caddy snippet without a full pipeline run — used
+// when a custom domain's status changes (routes/domains.js,
+// domainVerifyJob.js) so the subdomain switches from serving to redirecting
+// (or picks up a newly-connected domain) without waiting for the project's
+// next real deploy/edit. Goes through the exact same deployViaVpsService()
+// call as any other deploy (which re-resolves the redirect target itself),
+// fire-and-forget — same convention as routes/webhooks.js's own redeploy
+// trigger. Never throws; a failure here just means the snippet catches up on
+// the next real deploy instead.
+export async function triggerCaddyRegen(projectId) {
+  const { data: project, error } = await supabase
+    .from('lpb_projects')
+    .select('github_repo, app_dir, is_static')
+    .eq('id', projectId)
+    .single();
+  if (error || !project?.github_repo) return;
+  const result = await deployViaVpsService({
+    repoFullName: project.github_repo,
+    slug: projectId,
+    subdomain: `${projectId}.${DOMAIN_SUFFIX}`,
+    appDir: project.app_dir || '',
+    static: Boolean(project.is_static),
+  });
+  if (!result.ok) console.error(`[domain] Caddy regen failed for ${projectId}: ${result.detail}`);
 }
 
 // Placeholder, not built out — see CLAUDE.md §7 for how to switch

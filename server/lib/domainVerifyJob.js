@@ -1,5 +1,6 @@
 import { supabase } from './supabase.js';
 import { verifyDomainDns } from './dnsVerify.js';
+import { triggerCaddyRegen } from './deploy.js';
 import { logger } from './logger.js';
 
 const LOG = '[domains:sweep]';
@@ -29,6 +30,7 @@ async function checkOneDomain(row) {
   const result = await verifyDomainDns(row);
   const now = new Date().toISOString();
   const updates = { last_checked_at: now };
+  const isNewlyVerified = result.verified && row.status === 'pending';
   if (result.verified) {
     updates.status = 'dns_verified';
     updates.verified_at = now;
@@ -37,6 +39,11 @@ async function checkOneDomain(row) {
   const { error } = await supabase.from('lpb_custom_domains').update(updates).eq('id', row.id);
   if (error) {
     logger.error(`${LOG} domain=${row.domain} — failed to save check result: ${error.message}`);
+  } else if (isNewlyVerified) {
+    // Fire-and-forget, same convention as routes/domains.js's own trigger —
+    // a domain auto-verified by this background sweep (nobody watching the
+    // dashboard) still gets its Caddy redirect regenerated promptly.
+    triggerCaddyRegen(row.project_id);
   }
   return result.verified;
 }

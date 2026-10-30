@@ -24,8 +24,16 @@ const TLS_MODE = process.env.CADDY_TLS_MODE || 'http01';
 // matching file on disk falls through to index.html. Must come before
 // file_server — try_files is what may rewrite the request URI, and
 // file_server then serves whatever URI it was left with.
-function http01SiteConfig({ subdomain, distDir }) {
-  return `${subdomain} {\n\troot * ${distDir}\n\ttry_files {path} /index.html\n\tfile_server\n\tencode gzip\n}\n`;
+// Subdomain-only sites with no custom domain connected shouldn't get
+// indexed by Google in their own right (they're previews, not the client's
+// real URL) — see CLAUDE.md's custom-domains section. Once a domain
+// connects, redirectSiteConfig() below takes over instead.
+function noindexHeader(noindex) {
+  return noindex ? '\theader X-Robots-Tag "noindex"\n' : '';
+}
+
+function http01SiteConfig({ subdomain, distDir, noindex }) {
+  return `${subdomain} {\n\troot * ${distDir}\n${noindexHeader(noindex)}\ttry_files {path} /index.html\n\tfile_server\n\tencode gzip\n}\n`;
 }
 
 // Static multi-page HTML sites (server/gen's HTML pipeline, USE_HTML_GEN) —
@@ -41,8 +49,16 @@ function http01SiteConfig({ subdomain, distDir }) {
 // types/bookmarks a clean URL like /services (without the .html a real link
 // on the site never omits) still resolve correctly; neither matching falls
 // through to a plain 404, never to an unrelated page.
-function staticHttp01SiteConfig({ subdomain, distDir }) {
-  return `${subdomain} {\n\troot * ${distDir}\n\ttry_files {path} {path}.html\n\tfile_server\n\tencode gzip\n}\n`;
+function staticHttp01SiteConfig({ subdomain, distDir, noindex }) {
+  return `${subdomain} {\n\troot * ${distDir}\n${noindexHeader(noindex)}\ttry_files {path} {path}.html\n\tfile_server\n\tencode gzip\n}\n`;
+}
+
+// A project whose custom domain is active/dns_verified: the subdomain stops
+// serving files and just forwards instead, path + query preserved via
+// {uri}. Regenerated on every deploy (not a one-off manual Caddy edit), so a
+// redeploy/republish/edit can never silently undo it — see CLAUDE.md.
+function redirectSiteConfig({ subdomain, redirectTo }) {
+  return `${subdomain} {\n\tredir https://${redirectTo}{uri} permanent\n}\n`;
 }
 
 // Not implemented — the migration target. Once b2botix.ai's DNS moves to a
@@ -62,14 +78,16 @@ const GENERATORS = { http01: http01SiteConfig, wildcard: wildcardSiteConfig };
 // stub regardless of `static`.
 const STATIC_GENERATORS = { http01: staticHttp01SiteConfig, wildcard: wildcardSiteConfig };
 
-// { slug, subdomain, distDir, static } -> the exact text to write to
-// CADDY_SITES_DIR/<slug>.caddy. Callers never need to know which TLS mode is
-// active — that's the point of the seam. `static` (optional, default
-// falsy — every existing caller passes nothing) selects the static-site
-// generator instead of the SPA one; omitted, this is byte-for-byte the same
-// selection as before.
-export function buildSiteConfig({ slug, subdomain, distDir, static: isStatic }) {
+// { slug, subdomain, distDir, static, redirectTo, noindex } -> the exact
+// text to write to CADDY_SITES_DIR/<slug>.caddy. Callers never need to know
+// which TLS mode is active — that's the point of the seam. `static`/
+// `redirectTo`/`noindex` are all optional (default falsy/absent — every
+// pre-existing caller passes none of them, so behavior is byte-for-byte
+// unchanged for them). `redirectTo`, if present, wins outright — distDir/
+// static/noindex are irrelevant for a pure redirect block.
+export function buildSiteConfig({ slug, subdomain, distDir, static: isStatic, redirectTo, noindex }) {
+  if (redirectTo) return redirectSiteConfig({ subdomain, redirectTo });
   const generator = (isStatic ? STATIC_GENERATORS : GENERATORS)[TLS_MODE];
   if (!generator) throw new Error(`Unknown CADDY_TLS_MODE: ${TLS_MODE}`);
-  return generator({ slug, subdomain, distDir });
+  return generator({ slug, subdomain, distDir, noindex });
 }

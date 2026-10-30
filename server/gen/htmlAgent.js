@@ -19,6 +19,8 @@
 // hangs once the response gets long enough, and a complete HTML document
 // plus a large skill-context prompt is a response of exactly that size.
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import * as cheerio from 'cheerio';
 import { loadSkillText, extractFencedBlocks } from './designAgent.js';
@@ -798,10 +800,76 @@ export async function buildSharedChrome({ plan, projectId, logoUrl, config, sing
 // rather than the outer one, leaving a small stray fragment behind rather
 // than a clean strip. Not a crash or data-loss risk either way — worth
 // flagging, not worth a full HTML parser for.
+// ==== client-repo partials (Phase 1: HTML-gen multi-page static sites
+// only) — markers a developer can see and a reason to never hand-edit the
+// block between them. shared-chrome.json (the real source today) only
+// ever lives on THIS server's local disk (runs/<projectId>/, never pushed
+// — lib/htmlSitePush.js's .html-only push filter), so a developer cloning
+// the client repo has no visibility into it at all; promoting the content
+// to partials/*.html in the repo itself (writeSitePartials() below) is
+// what actually fixes that. vps-deploy-service/stampPartials.js re-fills
+// these exact marker regions from partials/*.html on every STATIC deploy —
+// it keeps its OWN copy of these strings (a separate deployed
+// service/process), same cross-boundary duplication convention as
+// DOMAIN_SUFFIX in lib/deploy.js/pseo/publishPage.js/routes/webhooks.js.
+export const CHROME_MARKER = {
+  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block -->', end: '<!-- lpb-head:end -->' },
+  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block -->', end: '<!-- lpb-header:end -->' },
+  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block -->', end: '<!-- lpb-footer:end -->' },
+};
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function markerBlockRegex(marker) {
+  return new RegExp(`\\s*${escapeRegExp(marker.start)}[\\s\\S]*?${escapeRegExp(marker.end)}\\s*`, 'i');
+}
+
+function wrapInMarker(marker, content) {
+  return `${marker.start}\n${content}\n${marker.end}`;
+}
+
+// True once a page carries the partials markers (freshly generated under
+// this feature, or migrated by server/migrate-html-gen-partials.js) — used
+// by that migration script to skip a page it's already touched, so
+// re-running it is a safe no-op rather than double-wrapping.
+export function hasChromeMarkers(pageHtml) {
+  return typeof pageHtml === 'string' && pageHtml.includes(CHROME_MARKER.header.start) && pageHtml.includes(CHROME_MARKER.footer.start);
+}
+
 function stripInjectedChrome(pageHtml) {
-  let result = pageHtml.replace(/(<body[^>]*>)\s*<nav[^>]*\bid=["']nav["'][^>]*>[\s\S]*?<\/nav>\s*/i, '$1');
+  // New marker-wrapped form first (idempotent re-stamp of an
+  // already-migrated/newly-generated page) — replaced with '' (not '\n'):
+  // the insertion side below ALWAYS adds its own fresh '\n' on each side,
+  // so the strip side must remove ALL surrounding whitespace it matched,
+  // not leave one behind, or repeated stamp/strip cycles accumulate a
+  // blank line each time. Same symmetry the original (pre-marker) strip
+  // below already relied on for its own idempotency.
+  let result = pageHtml.replace(markerBlockRegex(CHROME_MARKER.header), '');
+  result = result.replace(markerBlockRegex(CHROME_MARKER.footer), '');
+  // ... then the OLD unmarked, position-anchored form, kept so re-editing a
+  // page that predates this feature (not yet migrated) stays idempotent
+  // too — exactly the strip this function always did before markers existed.
+  result = result.replace(/(<body[^>]*>)\s*<nav[^>]*\bid=["']nav["'][^>]*>[\s\S]*?<\/nav>\s*/i, '$1');
   result = result.replace(/\s*<footer[^>]*\bid=["']footer["'][^>]*>[\s\S]*?<\/footer>\s*(<\/body>)/i, '$1');
   return result;
+}
+
+// Captures whatever currently sits at the chrome injection points — used
+// ONLY by the migration script's drift check (server/migrate-html-gen-
+// partials.js); the live edit/theme/logo paths below always re-stamp
+// unconditionally instead of inspecting what's there. Returns null for a
+// fragment that isn't found in the expected position at all, rather than
+// guessing.
+export function extractCurrentChromeFragments(pageHtml) {
+  const headerMatch = pageHtml.match(/<body[^>]*>\s*(<nav[^>]*\bid=["']nav["'][^>]*>[\s\S]*?<\/nav>)/i);
+  const footerMatch = pageHtml.match(/(<footer[^>]*\bid=["']footer["'][^>]*>[\s\S]*?<\/footer>)\s*<\/body>/i);
+  return { header: headerMatch ? headerMatch[1] : null, footer: footerMatch ? footerMatch[1] : null };
+}
+
+export function normalizeHtmlForCompare(html) {
+  return (html || '').replace(/\s+/g, ' ').trim();
 }
 
 // ==== deterministic logo rendering (never left to the model, see
@@ -899,20 +967,36 @@ export function injectSharedChrome(pageHtml, chrome, logoOptions = {}) {
 
   const navFragment = applyLogoMarkup(chrome.navFragment, { ...logoOptions, maxHeight: NAV_LOGO_MAX_HEIGHT });
   const footerFragment = applyLogoMarkup(chrome.footerFragment, { ...logoOptions, maxHeight: FOOTER_LOGO_MAX_HEIGHT });
+  const headerBlock = wrapInMarker(CHROME_MARKER.header, navFragment);
+  const footerBlock = wrapInMarker(CHROME_MARKER.footer, footerFragment);
 
   let result = stripInjectedChrome(pageHtml);
 
   const hasBodyOpen = /<body([^>]*)>/i.test(result);
   result = hasBodyOpen
-    ? result.replace(/<body([^>]*)>/i, (m) => `${m}\n${navFragment}\n`)
-    : `${navFragment}\n${result}`;
+    ? result.replace(/<body([^>]*)>/i, (m) => `${m}\n${headerBlock}\n`)
+    : `${headerBlock}\n${result}`;
 
   const hasBodyClose = /<\/body>/i.test(result);
   result = hasBodyClose
-    ? result.replace(/<\/body>/i, `${footerFragment}\n</body>`)
-    : `${result}\n${footerFragment}`;
+    ? result.replace(/<\/body>/i, `${footerBlock}\n</body>`)
+    : `${result}\n${footerBlock}`;
 
   return result;
+}
+
+// What partials/header.html and footer.html SHOULD contain right now, for
+// a given chrome + logo — the exact same fragment text injectSharedChrome()
+// stamps into every page, just without the page-level marker wrapper (a
+// partial file IS the content; it doesn't need to mark its own
+// boundaries). Shared by writeSitePartials() below and the migration
+// script's drift check.
+export function buildChromePartialContent(chrome, logoOptions = {}) {
+  if (!chrome?.navFragment || !chrome?.footerFragment) return null;
+  return {
+    header: applyLogoMarkup(chrome.navFragment, { ...logoOptions, maxHeight: NAV_LOGO_MAX_HEIGHT }),
+    footer: applyLogoMarkup(chrome.footerFragment, { ...logoOptions, maxHeight: FOOTER_LOGO_MAX_HEIGHT }),
+  };
 }
 
 // ==== base style reset (Fix A — deterministic, code-injected, never left
@@ -980,34 +1064,100 @@ export function injectBaseStyleReset(pageHtml) {
 // plannerAgent.js's hard entry cap on an otherwise-trusted model/DB value).
 const GA_ID_RE = /^G-[A-Z0-9]+$/;
 
-function buildAnalyticsSnippet(gaId) {
-  return `<!-- lpb-ga:start -->\n<script async src="https://www.googletagmanager.com/gtag/js?id=${gaId}"></script>\n<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${gaId}');</script>\n<!-- lpb-ga:end -->`;
+export function buildAnalyticsSnippet(gaId) {
+  return `<script async src="https://www.googletagmanager.com/gtag/js?id=${gaId}"></script>\n<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${gaId}');</script>`;
 }
 
-// Strips any PREVIOUSLY injected snippet before re-inserting — matched by
-// the fixed wrapper comment, not the gaId itself, so a re-edit after a
-// project's gaId CHANGES still cleanly replaces the old one rather than
-// stacking a second copy alongside it.
+// Inner marker WITHIN partials/head.html itself (not within a live page —
+// see CHROME_MARKER.head for that) — scopes the GA snippet to its own
+// sub-region of head.html so a developer's own additions alongside it
+// (GSC verification meta, pixels, anything else — head.html is otherwise
+// free-form) are never clobbered when buildHeadPartialContent() below
+// updates just the GA portion.
+const GA_PARTIAL_MARKER = {
+  start: "<!-- lpb-ga:start — managed by this project's GA setting in studio; edit the GA field there, not this block -->",
+  end: '<!-- lpb-ga:end -->',
+};
+
+// Merges the current GA snippet into an existing partials/head.html's text
+// without disturbing anything a developer added around it. Only the
+// GA_PARTIAL_MARKER region is ever replaced/removed — a null/invalid gaId
+// removes that region entirely (so clearing GA in studio doesn't leave a
+// stale snippet), never leaves the rest of the file untouched. Missing/
+// empty existingText just means "no developer additions yet."
+export function buildHeadPartialContent(existingText, gaId) {
+  const withoutGa = (existingText || '').replace(markerBlockRegex(GA_PARTIAL_MARKER), '\n').trim();
+  if (!gaId || !GA_ID_RE.test(gaId)) return withoutGa ? `${withoutGa}\n` : '';
+  const gaBlock = wrapInMarker(GA_PARTIAL_MARKER, buildAnalyticsSnippet(gaId));
+  return withoutGa ? `${gaBlock}\n${withoutGa}\n` : `${gaBlock}\n`;
+}
+
+// Strips any PREVIOUSLY injected head content before re-inserting — the
+// NEW generic lpb-head marker first (idempotent re-stamp of an
+// already-migrated/newly-generated page), then the OLD page-level lpb-ga
+// marker this function used to write directly (kept so re-editing a page
+// that predates this feature stays idempotent too).
 function stripInjectedAnalytics(pageHtml) {
-  return pageHtml.replace(/\s*<!-- lpb-ga:start -->[\s\S]*?<!-- lpb-ga:end -->\s*/gi, '\n');
+  let result = pageHtml.replace(markerBlockRegex(CHROME_MARKER.head), '');
+  result = result.replace(/\s*<!-- lpb-ga:start -->[\s\S]*?<!-- lpb-ga:end -->\s*/gi, '\n');
+  return result;
 }
 
-// Pure, deterministic. The strip runs UNCONDITIONALLY, before the gaId
-// check — so clearing a project's GA id (gaId now falsy/invalid) still
-// retroactively removes any snippet a page already carries on its next
-// edit, rather than leaving it stale. Only the INSERT half is skipped for a
-// falsy/malformed gaId; a page that never had a snippet and has no valid
-// gaId now stays byte-identical (strip is a no-op on text with nothing to
-// strip).
+// Pure, deterministic. The strip runs UNCONDITIONALLY, then the generic
+// CHROME_MARKER.head block is ALWAYS re-inserted — empty when there's no
+// valid gaId, carrying the GA snippet when there is. The marker itself is
+// unconditional (not gated on gaId) so every page always has an
+// lpb-head region for a deploy-time stamp to fill from partials/head.html
+// later, even for a project that has never set GA at all — a page with no
+// GA and never touched by partials stamping just carries one empty,
+// invisible comment pair in <head>, same net visual effect as before this
+// marker scheme existed. GA's own sub-marker lives inside the PARTIAL
+// file itself (buildHeadPartialContent() above), never duplicated in a page.
 export function injectAnalyticsSnippet(pageHtml, gaId) {
   const stripped = stripInjectedAnalytics(pageHtml);
-  if (!gaId || !GA_ID_RE.test(gaId)) return stripped;
-
-  const snippet = buildAnalyticsSnippet(gaId);
+  const content = gaId && GA_ID_RE.test(gaId) ? buildAnalyticsSnippet(gaId) : '';
+  const block = wrapInMarker(CHROME_MARKER.head, content);
   const hasHead = /<head[^>]*>/i.test(stripped);
   return hasHead
-    ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${snippet}\n`)
-    : `${snippet}\n${stripped}`;
+    ? stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${block}\n`)
+    : `${block}\n${stripped}`;
+}
+
+// Writes/updates partials/header.html, footer.html, head.html inside a
+// generated site's directory — the ACTUAL repo-visible source of truth a
+// developer can open and edit, now that shared-chrome.json itself only
+// ever lives on this server's local disk (lib/htmlSitePush.js's .html-only
+// push filter never ships that JSON file). Called from every code path
+// that already touches chrome/logo/GA for an HTML-gen project (initial
+// build, per-page edit, theme re-render, logo replace) — each just passes
+// whatever chrome/logoUrl/companyName/gaId it already has in scope,
+// deliberately NOT a page-by-page call (one write per project per touch,
+// not per page). Never throws — a failure here is logged and otherwise
+// ignored, same "a side-channel write failure shouldn't fail the whole
+// request" convention as this file's own hero-style.json write.
+export async function writeSitePartials(siteDir, { chrome, logoUrl, companyName, gaId } = {}) {
+  const partialsDir = path.join(siteDir, 'partials');
+  try {
+    await fs.mkdir(partialsDir, { recursive: true });
+
+    const chromeContent = buildChromePartialContent(chrome, { logoUrl, companyName });
+    if (chromeContent) {
+      await fs.writeFile(path.join(partialsDir, 'header.html'), chromeContent.header + '\n', 'utf8');
+      await fs.writeFile(path.join(partialsDir, 'footer.html'), chromeContent.footer + '\n', 'utf8');
+    }
+
+    const headPath = path.join(partialsDir, 'head.html');
+    let existingHead = '';
+    try {
+      existingHead = await fs.readFile(headPath, 'utf8');
+    } catch {
+      // no existing head.html yet — buildHeadPartialContent() treats
+      // missing/empty the same way, nothing special to do here
+    }
+    await fs.writeFile(headPath, buildHeadPartialContent(existingHead, gaId), 'utf8');
+  } catch (err) {
+    console.error(`[partials] failed to write partials/ at ${siteDir}: ${err.message}`);
+  }
 }
 
 // ==== hero lock (home-decides, subpages-inherit — deterministic, code-

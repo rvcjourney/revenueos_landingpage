@@ -27,7 +27,7 @@ import { crawlSite } from './crawler.js';
 import { compileUserData } from './dataAgent.js';
 import { planSite } from './plannerAgent.js';
 import { writePageContent, validatePageContent } from './contentAgent.js';
-import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav, extractHeroStyle, hasHeroSkeleton, injectHeroLock, buildHeroStructureRetryNote, injectSplitBandFix } from './htmlAgent.js';
+import { buildHtmlPage, buildSharedChrome, injectSharedChrome, injectBaseStyleReset, extractSectionIds, buildSinglePageAnchorNav, extractHeroStyle, hasHeroSkeleton, injectHeroLock, buildHeroStructureRetryNote, injectSplitBandFix, writeSitePartials } from './htmlAgent.js';
 import { generateImages } from './imageAgent.js';
 import { verifyHtmlImages } from './run-html.js';
 
@@ -659,6 +659,23 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     } catch (err) {
       console.error(`[gen:${runName}:single-page-nav] failed, keeping the original chrome: ${err.message}`);
     }
+  }
+
+  // ---- stage 5.6: partials/ (header.html, footer.html, head.html) — the
+  // client-repo-visible copy of shared-chrome.json, which itself never
+  // leaves this server's local disk (lib/htmlSitePush.js only pushes
+  // .html files). Re-reads shared-chrome.json fresh rather than reusing
+  // the in-memory `chrome` var, so this always reflects whichever chrome
+  // is truly final — including the single-page-nav correction just above,
+  // which writes a NEW chrome to disk but never reassigns `chrome` itself.
+  // gaId is null here: GA isn't set until after creation, via studio — the
+  // edit/theme/logo paths (routes/generations.js) are what keep head.html
+  // in sync with it from then on.
+  try {
+    const finalChrome = JSON.parse(await fs.readFile(sharedChromePath, 'utf8'));
+    await writeSitePartials(htmlSiteDir, { chrome: finalChrome, logoUrl, companyName, gaId: null });
+  } catch (err) {
+    console.error(`[gen:${runName}:partials] failed to write partials/: ${err.message}`);
   }
 
   // Merged the same way content.json is above — entries for pages NOT part

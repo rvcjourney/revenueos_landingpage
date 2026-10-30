@@ -12,7 +12,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix, injectAnalyticsSnippet, chromeSupportsLogoReplace } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix, injectAnalyticsSnippet, chromeSupportsLogoReplace, writeSitePartials } from '../gen/htmlAgent.js';
 import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -242,6 +242,11 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while saving the new header/footer: ${err.message}` });
     return { status: 500, body: { error: `Theme change failed while saving the new header/footer: ${err.message}` } };
   }
+
+  // Keep partials/header.html + footer.html (the client-repo-visible copy
+  // of the chrome just regenerated above) in sync — one write per theme
+  // edit, not per page.
+  await writeSitePartials(siteDir, { chrome: newChrome, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null });
 
   // (d) re-render every page with the new tokens, re-stamping the new
   // chrome onto each — see applyThemeToPage()'s own comment for why it's a
@@ -664,7 +669,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
 
   const { data: project } = await supabase
     .from('lpb_projects')
-    .select('logo_url, company_name, github_repo, last_pushed_commit')
+    .select('logo_url, company_name, github_repo, last_pushed_commit, ga_measurement_id')
     .eq('id', gen.project_id)
     .single();
 
@@ -756,6 +761,10 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   if (htmlFiles.length && restampErrors.length === htmlFiles.length) {
     return res.status(500).json({ error: `Logo saved, but re-stamping every page failed: ${restampErrors.join('; ')}` });
   }
+
+  // Keep partials/header.html + footer.html (the resolved logo markup is
+  // baked into them, same as every page) in sync with the new logo.
+  await writeSitePartials(siteDir, { chrome, logoUrl, companyName, gaId: project?.ga_measurement_id || null });
 
   // Same "normal deploy path" as POST /:id/publish above, reused directly —
   // so the redirectTo/noindex logic in server/lib/deploy.js still applies
@@ -1052,6 +1061,11 @@ router.post('/:id/edit', async (req, res) => {
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });
   }
 
+  // Keep partials/*.html in sync — chrome/logo/GA didn't necessarily
+  // change from this one edit, but this is cheap and keeps the client
+  // repo's visible source of truth from ever silently drifting behind it.
+  await writeSitePartials(siteDir, { chrome, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null });
+
   await setEditStatus(generationId, gen.stage, 'done');
 
   // Marks this project's live site (if any) as out of sync with what's now
@@ -1098,6 +1112,10 @@ router.post('/:id/edit', async (req, res) => {
       await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null, config: genConfig, chrome, heroStyle })
     );
   }
+
+  // One partials/ write for the whole batch, not per page — chrome/logo/GA
+  // are site-wide, not per-page values.
+  await writeSitePartials(siteDir, { chrome, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null });
 
   const succeeded = results.filter((r) => r.ok);
   const failed = results.filter((r) => !r.ok);

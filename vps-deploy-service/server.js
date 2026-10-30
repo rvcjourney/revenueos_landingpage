@@ -9,6 +9,7 @@ import rateLimit from 'express-rate-limit';
 import { buildSiteConfig } from './caddyConfig.js';
 import { pathExists, fileExists, detectServeDir, withDistSnapshot, withRescuedDist } from './distSnapshot.js';
 import { writeSiteConfigAndReload as writeSiteConfigAndReloadImpl, reloadCaddy as reloadCaddyImpl } from './caddyReload.js';
+import { stampPartials } from './stampPartials.js';
 
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
 
@@ -468,6 +469,23 @@ app.post('/deploy', writeLimiter, async (req, res) => {
       log(slug, `static passthrough — serving directly from ${serveDir}, no build step`);
     } else {
       serveDir = await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
+    }
+
+    // Common-chrome Phase 1: re-fill each page's lpb-head/header/footer
+    // marker region from partials/*.html in the just-cloned repo — static
+    // deploys only (a built/bundled site has no raw per-page HTML left to
+    // stamp). No-ops cleanly (old behavior, byte-identical) when the repo
+    // has no partials/ directory at all. Never commits anything back to
+    // git; runs strictly before the Caddy config write below, and never
+    // touches redirectTo/noindex, which stay entirely in buildSiteConfig().
+    if (isStatic) {
+      const stampResult = await stampPartials(serveDir, (msg) => log(slug, msg));
+      log(
+        slug,
+        stampResult.skipped
+          ? `partials stamping skipped (${stampResult.reason})`
+          : `partials stamping: ${stampResult.stamped}/${stampResult.pagesChecked} page(s) updated from partials/`
+      );
     }
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });

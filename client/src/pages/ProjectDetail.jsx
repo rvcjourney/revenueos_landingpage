@@ -639,23 +639,29 @@ export default function ProjectDetail() {
           {publishError && <p className="text-sm text-red-600">{publishError}</p>}
           {previewOpenError && <p className="text-sm text-red-600">{previewOpenError}</p>}
 
-          {/* HTML-gen only — server/routes/generations.js's POST /:id/logo
-              500s with a clear "not supported" message for a project with
-              no shared-chrome.json (an old run, or a Replit-path project
-              progress?.isHtmlGen already excludes), so this control is kept
-              simple rather than trying to predict that case client-side. */}
+          {/* HTML-gen only. logoReplaceSupported (server/routes/
+              generations.js's GET /:id) is true only for a project whose
+              shared-chrome.json was built with the new logo-placeholder
+              scheme (htmlAgent.js's chromeSupportsLogoReplace()) — every
+              pre-existing project gets false, and the button is disabled
+              with a plain explanation rather than attempting a call that
+              POST /:id/logo would 400 on anyway. */}
           {progress?.isHtmlGen && (
             <Card>
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="font-semibold text-slate-900 text-sm">Company logo</h2>
-                  <p className="text-xs text-slate-500">Replace the logo everywhere it appears — nav and footer, every page.</p>
+                  <p className="text-xs text-slate-500">
+                    {progress?.logoReplaceSupported
+                      ? 'Replace the logo everywhere it appears — nav and footer, every page.'
+                      : 'Not available for this site.'}
+                  </p>
                 </div>
                 <Button
                   variant="secondary"
                   className="shrink-0"
                   loading={replacingLogo || busy}
-                  disabled={replacingLogo || busy}
+                  disabled={!progress?.logoReplaceSupported || replacingLogo || busy}
                   onClick={() => logoInputRef.current?.click()}
                 >
                   Replace logo

@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import { supabase } from '../lib/supabase.js';
@@ -13,7 +12,7 @@ import { runDeployment } from '../lib/deploy.js';
 import { ensureImagesPresent } from '../lib/imageVerify.js';
 import { pushHtmlSiteAndContinue } from '../lib/htmlSitePush.js';
 import { ensureSiteFilesOnDisk } from '../lib/siteFiles.js';
-import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix, injectAnalyticsSnippet } from '../gen/htmlAgent.js';
+import { editHtmlPage, resolveEditScope, injectSharedChrome, resolveThemeEdit, applyThemeToPage, buildSharedChrome, injectBaseStyleReset, injectHeroLock, injectSplitBandFix, injectAnalyticsSnippet, chromeSupportsLogoReplace } from '../gen/htmlAgent.js';
 import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -385,6 +384,23 @@ router.get('/:id', async (req, res) => {
     hasUnpublishedEdits = Boolean(editFlagRow?.has_unpublished_edits);
   }
 
+  // Drives the "Replace logo" button's enabled/disabled state (ProjectDetail.jsx)
+  // — true only for a project whose shared-chrome.json was built under the
+  // new placeholder scheme (chromeSupportsLogoReplace(), htmlAgent.js). Every
+  // pre-existing project (no placeholder) gets false here, same as a project
+  // with no shared-chrome.json at all — POST /:id/logo re-checks this exact
+  // same condition server-side regardless, this is purely so the UI doesn't
+  // need to guess or attempt the call just to find out.
+  let logoReplaceSupported = false;
+  if (data.project_id) {
+    try {
+      const stored = JSON.parse(await fs.readFile(path.join(genConfig.runDir(data.project_id), 'shared-chrome.json'), 'utf8'));
+      logoReplaceSupported = chromeSupportsLogoReplace(stored);
+    } catch {
+      logoReplaceSupported = false;
+    }
+  }
+
   // Non-admins get `stage`/`stage_status`/`liveUrl`/timestamps only — enough
   // to drive the friendly SimpleStatus view — never repo names, replId/
   // replUrl, validation internals, or raw bridge/deploy payloads. This is
@@ -419,6 +435,7 @@ router.get('/:id', async (req, res) => {
     // indicator. See supabase/schema.sql's own comment on this column for
     // why nothing existing could answer this question.
     hasUnpublishedEdits,
+    logoReplaceSupported,
     // Same non-sensitive treatment again — unresolved content-fabrication/
     // quality warnings from the HTML-gen content pipeline (server/gen/
     // generateSite.js + contentAgent.js's validatePageContent(), see
@@ -668,16 +685,23 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   }
 
   const sharedChromePath = path.join(genConfig.runDir(gen.project_id), 'shared-chrome.json');
-  if (!existsSync(sharedChromePath)) {
-    return res.status(400).json({
-      error: "Replacing the logo isn't supported for this site yet — this feature only applies to sites built with the current HTML pipeline (no shared header/footer file was found).",
-    });
-  }
   let stored;
   try {
     stored = JSON.parse(await fs.readFile(sharedChromePath, 'utf8'));
   } catch (err) {
-    return res.status(500).json({ error: `Could not read the site's header/footer: ${err.message}` });
+    return res.status(400).json({
+      error: 'Replacing the logo is not available for this site.',
+    });
+  }
+  // Gated on the SAME chromeSupportsLogoReplace() check GET /:id surfaces as
+  // logoReplaceSupported (so the button is already disabled before this
+  // ever fires) — re-checked here too, server-side, never trusting the
+  // client alone. A chrome built before the placeholder scheme existed must
+  // never be touched: no fallback injection, exactly as before this feature.
+  if (!chromeSupportsLogoReplace(stored)) {
+    return res.status(400).json({
+      error: 'Replacing the logo is not available for this site.',
+    });
   }
 
   const warnings = [];

@@ -829,21 +829,34 @@ function resolveLogoMarkup({ logoUrl, companyName, maxHeight }) {
   return `<span style="font-weight:700;font-size:1.1rem;line-height:1;">${escapeHtmlAttr(name)}</span>`;
 }
 
+function hasLogoPlaceholder(fragment) {
+  return typeof fragment === 'string' && fragment.includes('data-lpb-logo');
+}
+
+// True only for a project whose shared-chrome.json was built under the NEW
+// placeholder scheme (both nav and footer carry it) — i.e. a genuinely new
+// site, not one generated before this feature existed. Exported so
+// routes/generations.js can gate the "Replace logo" endpoint/UI on it: this
+// is deliberately all-or-nothing, never a per-project new/old mix.
+export function chromeSupportsLogoReplace(chrome) {
+  return hasLogoPlaceholder(chrome?.navFragment) && hasLogoPlaceholder(chrome?.footerFragment);
+}
+
 // Replaces every `data-lpb-logo` placeholder (buildLogoBlock()'s own
 // instruction to the model) inside `fragment` with the real, deterministic
-// logo/wordmark markup. If the model ignored the instruction and the
-// placeholder is missing — including every pre-existing run generated before
-// this placeholder scheme existed — the real logo/wordmark is still
-// guaranteed to appear: injected right after the fragment's own landmark
-// opening tag (`landmarkRe`, matching <nav id="nav" ...> or <footer
-// id="footer" ...>), so a real logoUrl is never silently left out in favor
-// of whatever the model invented on its own.
-function applyLogoMarkup(fragment, landmarkRe, logoOptions) {
+// logo/wordmark markup. Deliberately a STRICT no-op — returns `fragment`
+// completely unchanged — when the placeholder isn't present, rather than
+// falling back to injecting the logo some other way: every site generated
+// before this placeholder scheme existed has no placeholder at all, and
+// must keep behaving exactly as it always has, byte-for-byte, not gain a
+// new logo it was never asked for. This is what makes injectSharedChrome()
+// below a true no-op for every pre-existing run — only a chrome that
+// genuinely opted into the new scheme (chromeSupportsLogoReplace() above)
+// is ever touched.
+function applyLogoMarkup(fragment, logoOptions) {
+  if (!hasLogoPlaceholder(fragment)) return fragment;
   const markup = resolveLogoMarkup(logoOptions);
-  if (fragment.includes('data-lpb-logo')) {
-    return fragment.replace(/<[a-z][a-z0-9]*[^>]*\bdata-lpb-logo\b[^>]*>(?:\s*<\/[a-z][a-z0-9]*>)?/gi, markup);
-  }
-  return fragment.replace(landmarkRe, (m) => `${m}${markup}`);
+  return fragment.replace(/<[a-z][a-z0-9]*[^>]*\bdata-lpb-logo\b[^>]*>(?:\s*<\/[a-z][a-z0-9]*>)?/gi, markup);
 }
 
 // Pure, deterministic — the actual reliability guarantee this whole feature
@@ -867,27 +880,25 @@ function applyLogoMarkup(fragment, landmarkRe, logoOptions) {
 // dropping it — "still gets the chrome, in a slightly wrong document
 // position" is a far better failure than "silently missing the chrome
 // entirely" for something this deterministic.
-// `logoOptions` ({ logoUrl, companyName }, optional — every pre-existing
-// caller that passes nothing gets `resolveLogoMarkup()`'s own null-logoUrl
-// wordmark fallback with a generic "Company" name, never a crash) drives
-// applyLogoMarkup() above, applied to navFragment/footerFragment BEFORE
-// insertion — so the stored shared-chrome.json fragments can keep the
-// placeholder forever, and which project/logo they render for is resolved
-// fresh on every single call. This is also what makes a logo REPLACEMENT
-// (a new logo_url) free of any Claude call: re-running injectSharedChrome()
-// with the new logoUrl on every existing page re-stamps the real markup
-// without ever touching navFragment/footerFragment's own stored text.
+// `logoOptions` ({ logoUrl, companyName }, optional) drives applyLogoMarkup()
+// above, applied to navFragment/footerFragment BEFORE insertion — but only
+// ever has any effect on a chrome built under the new placeholder scheme
+// (chromeSupportsLogoReplace()); any other chrome (every project generated
+// before this feature existed) passes through applyLogoMarkup() completely
+// unchanged, so this whole mechanism is a true no-op for them, byte-for-
+// byte identical to injectSharedChrome()'s own pre-logo-feature behavior.
+// For a chrome that DOES support it, which project/logo it renders for is
+// resolved fresh on every single call — the stored shared-chrome.json
+// fragments keep the placeholder forever. This is also what makes a logo
+// REPLACEMENT (a new logo_url) free of any Claude call: re-running
+// injectSharedChrome() with the new logoUrl on every existing page
+// re-stamps the real markup without ever touching navFragment/
+// footerFragment's own stored text.
 export function injectSharedChrome(pageHtml, chrome, logoOptions = {}) {
   if (!chrome || !chrome.navFragment || !chrome.footerFragment) return pageHtml;
 
-  const navFragment = applyLogoMarkup(chrome.navFragment, /<nav[^>]*\bid=["']nav["'][^>]*>/i, {
-    ...logoOptions,
-    maxHeight: NAV_LOGO_MAX_HEIGHT,
-  });
-  const footerFragment = applyLogoMarkup(chrome.footerFragment, /<footer[^>]*\bid=["']footer["'][^>]*>/i, {
-    ...logoOptions,
-    maxHeight: FOOTER_LOGO_MAX_HEIGHT,
-  });
+  const navFragment = applyLogoMarkup(chrome.navFragment, { ...logoOptions, maxHeight: NAV_LOGO_MAX_HEIGHT });
+  const footerFragment = applyLogoMarkup(chrome.footerFragment, { ...logoOptions, maxHeight: FOOTER_LOGO_MAX_HEIGHT });
 
   let result = stripInjectedChrome(pageHtml);
 

@@ -7,6 +7,8 @@ import replitAppsRouter from './routes/replitApps.js';
 import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
 import adminRouter from './routes/admin.js';
+import creditsRouter from './routes/credits.js';
+import { getPlansHandler } from './routes/plans.js';
 import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
 import previewTokenRouter, { servePreviewFile } from './routes/preview.js';
@@ -157,6 +159,12 @@ app.get('/api/domains/ask', askHandler);
 app.get('/api/preview/:projectId/:token', servePreviewFile);
 app.get('/api/preview/:projectId/:token/*', servePreviewFile);
 
+// Public plan catalog (server/routes/plans.js) — read by the logged-out
+// marketing page's pricing section as well as the signed-in Billing page,
+// so it has to work without a session. Same registration-order-not-path
+// pattern as the two public routes above.
+app.get('/api/plans', getPlansHandler);
+
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.
 app.use('/api', requireAuth);
@@ -167,6 +175,7 @@ app.use('/api/replit-apps', replitAppsRouter);
 app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/credits', creditsRouter);
 app.use('/api/pseo', pseoRouter);
 app.use('/api/domains', domainsRouter);
 app.use('/api/preview-token', previewTokenRouter);

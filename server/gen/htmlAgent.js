@@ -77,9 +77,29 @@ SPLIT BAND SKELETON — MANDATORY STRUCTURE FOR THIS ONE PATTERN: whenever a sec
 
 LAYOUT BALANCE: more broadly, whenever any section places two sibling columns or panels side by side, avoid leaving a visibly shorter one looking stranded against a taller partner — either give the shorter side genuine content to fill the space, size it deliberately (a fixed aspect-ratio, a background treatment), or reconsider the layout rather than leaving dead white space.`;
 
+// Returns the system prompt as a one-block content array with a
+// cache_control breakpoint on that block, instead of a plain string — this
+// is the ENTIRE static prefix (skillText is module-cached, OPERATING_MODE_
+// BLOCK has zero interpolation, see both above), byte-identical on every
+// call from every one of this file's 4 callers (buildHtmlPage,
+// buildSharedChrome, editHtmlPage, applyThemeToPage — each already just
+// passes this return value straight through to `system` in its own
+// anthropic.messages.stream() call, unmodified), so a single cached prefix
+// is reused across all four, not just within one. No SDK beta header
+// needed — cache_control on a system content block is GA on the live API;
+// the installed @anthropic-ai/sdk's own TS types not yet modeling it on the
+// non-beta surface is a type-declaration gap only, irrelevant to this
+// plain-JS codebase, which sends whatever object shape it's given over
+// HTTP regardless of what the SDK's .d.ts file declares.
 async function buildSystemPrompt() {
   const skillText = await loadSkillText();
-  return `${skillText}\n\n${OPERATING_MODE_BLOCK}`;
+  return [
+    {
+      type: 'text',
+      text: `${skillText}\n\n${OPERATING_MODE_BLOCK}`,
+      cache_control: { type: 'ephemeral' },
+    },
+  ];
 }
 
 // ==== user message ====

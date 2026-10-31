@@ -15,6 +15,7 @@ import { createRouter } from '../lib/asyncHandler.js';
 import { generateSite } from '../gen/generateSite.js';
 import genConfig from '../gen/config.js';
 import { recordUsage } from '../lib/usage.js';
+import { reserveCredits, useCredits, returnCredits } from '../lib/credits.js';
 
 const router = createRouter();
 // Two distinct file fields in one multipart request — 'files' (company
@@ -407,7 +408,7 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
+async function runHtmlGenBuild({ generationId, projectId, userId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail, creditHandle }) {
   try {
     const result = await generateSite({
       runName: projectId,
@@ -438,6 +439,7 @@ async function runHtmlGenBuild({ generationId, projectId, userId, userData, webs
 
     if (!result.ok) {
       await setStage(generationId, 'site_building', 'failed', `[${result.stage}] ${result.error}`);
+      await returnCredits(creditHandle, { reason: `[${result.stage}] ${result.error}` });
       return;
     }
     if (result.errors.length) {
@@ -472,9 +474,11 @@ async function runHtmlGenBuild({ generationId, projectId, userId, userData, webs
     // this function's own comment above and stages.js's comment on
     // preview_ready itself.
     await setStage(generationId, 'preview_ready', 'done');
+    await useCredits(creditHandle);
   } catch (err) {
     console.error(`[gen:${generationId}] HTML-pipeline build failed:`, err);
     await setStage(generationId, 'site_building', 'failed', err.message);
+    await returnCredits(creditHandle, { reason: err.message });
   }
 }
 
@@ -545,6 +549,15 @@ router.post('/', uploadFields, async (req, res) => {
     if (!logoCheck.ok) return res.status(400).json({ error: logoCheck.error });
   }
 
+  // Computed early (moved up from further below, where this used to only
+  // gate which pipeline branch to run) — the credit reservation below needs
+  // to know, before any paid AI call happens, whether this request is even
+  // going to take the chargeable HTML-gen path. Values are unchanged either
+  // way: a plain env-var read and a `mode` comparison, neither depends on
+  // anything computed later in this handler.
+  const useHtmlGen = process.env.USE_HTML_GEN === 'true';
+  const isFreshBuild = mode !== 'update';
+
   let existingProject = null;
   if (mode === 'update') {
     // Scoped to the caller's own project — an id belonging to another user
@@ -591,6 +604,18 @@ router.post('/', uploadFields, async (req, res) => {
       generationId = data.id;
     }
   }
+
+  // Reserved here — right after generationId exists (the idempotency key
+  // needs it) and before any paid AI call below (the company-data compile
+  // Claude call is the first one, further down). Only for the chargeable
+  // new_site path: the legacy Replit path (mode='update', or this same
+  // fresh-build request when USE_HTML_GEN is off) is retired and never
+  // charged — see the comment at that branch further below. A no-op handle
+  // (never reserves/logs anything) when this isn't that path.
+  const newSiteCreditHandle =
+    useHtmlGen && isFreshBuild
+      ? await reserveCredits({ userId: req.user.id, generationId, action: 'new_site' })
+      : { mode: 'off' };
 
   const warnings = [];
   let scrapedText = '';
@@ -690,9 +715,6 @@ router.post('/', uploadFields, async (req, res) => {
   // non-update mode: the new pipeline only ever does a fresh full-site
   // build (see server/gen/generateSite.js), so an update request always
   // goes to Replit regardless of the flag.
-  const useHtmlGen = process.env.USE_HTML_GEN === 'true';
-  const isFreshBuild = mode !== 'update';
-
   if (useHtmlGen && isFreshBuild) {
     // Optional — same "no logo is a completely valid, unremarkable case"
     // convention the Replit path's own logo handling already established
@@ -759,6 +781,7 @@ router.post('/', uploadFields, async (req, res) => {
       siteType,
       logoUrl,
       companyName: project.company_name,
+      creditHandle: newSiteCreditHandle,
       // Explicit user overrides from the New Project form (theme/primary/
       // secondary/heading-font/body-font — see NewProject.jsx's Brand
       // section) — reconnects req.body's own fields into this pipeline's
@@ -799,6 +822,13 @@ router.post('/', uploadFields, async (req, res) => {
   }
 
   // Replit path — UNCHANGED, runs for: flag off, OR update mode.
+  //
+  // CREDITS: deliberately never charged. This whole path (both a fresh
+  // build here when USE_HTML_GEN is off, and every update-mode edit) is
+  // retired in favor of the HTML-gen pipeline above (new_site) and
+  // POST /api/generations/:id/edit (edit/theme) — see server/lib/
+  // credits.js's callers. Its own async completion (buildPoller.js) is
+  // likewise never charged.
   const bridgeResult = await callBridgeTool(toolName, toolArgs);
   const status = bridgeResult.ok ? 'success' : 'error';
   const replId = mode === 'update' ? existingProject.repl_id : findReplId(bridgeResult.data);

@@ -17,6 +17,7 @@ import { slugToHtmlFileName } from '../gen/generateSite.js';
 import { getStructuredContent } from '../lib/mcpBridge.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
+import { reserveCredits, useCredits, returnCredits, creditsForPages } from '../lib/credits.js';
 import genConfig from '../gen/config.js';
 
 const router = createRouter();
@@ -206,6 +207,12 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     ...(themeEdit.bodyFont ? { bodyFontOverride: themeEdit.bodyFont } : {}),
   };
 
+  // Reserved here, before the first paid call below (buildSharedChrome) —
+  // flat theme price, never multiplied by page count (unlike edit). A
+  // theme edit is always ONE charge for the whole request, regardless of
+  // how many pages get re-rendered — see the per-return settlement below.
+  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'theme' });
+
   await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Applying the new theme…' });
 
   // (b) persist plan.json
@@ -214,6 +221,7 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     await fs.writeFile(planPath, JSON.stringify(plan, null, 2) + '\n');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Could not save the updated theme: ${err.message}` });
+    await returnCredits(creditHandle, { reason: err.message });
     return { status: 500, body: { error: `Could not save the updated theme: ${err.message}` } };
   }
 
@@ -229,10 +237,12 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     }
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while regenerating the header/footer: ${err.message}` });
+    await returnCredits(creditHandle, { reason: err.message });
     return { status: 502, body: { error: `Theme change failed while regenerating the header/footer: ${err.message}` } };
   }
   if (!newChrome.ok) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while regenerating the header/footer: ${newChrome.error}` });
+    await returnCredits(creditHandle, { reason: newChrome.error });
     return { status: 502, body: { error: `Theme change failed while regenerating the header/footer: ${newChrome.error}` } };
   }
   const sharedChromePath = path.join(genConfig.runDir(gen.project_id), 'shared-chrome.json');
@@ -240,6 +250,7 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     await fs.writeFile(sharedChromePath, JSON.stringify({ navFragment: newChrome.navFragment, footerFragment: newChrome.footerFragment }, null, 2) + '\n');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while saving the new header/footer: ${err.message}` });
+    await returnCredits(creditHandle, { reason: err.message });
     return { status: 500, body: { error: `Theme change failed while saving the new header/footer: ${err.message}` } };
   }
 
@@ -300,6 +311,7 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
   if (!succeeded.length) {
     const summary = failed.map((r) => `${r.slug}: ${r.error}`).join('; ');
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: summary });
+    await returnCredits(creditHandle, { reason: summary });
     return { status: 502, body: { error: `Theme change failed for all ${failed.length} page(s): ${summary}`, results } };
   }
 
@@ -315,6 +327,11 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
     .update({ has_unpublished_edits: true })
     .eq('id', gen.project_id);
   if (themeFlagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', themeFlagError);
+
+  // Flat theme price, charged in full once at least one page re-rendered —
+  // same "partial success still counts" convention as the content-edit
+  // branch below, never scaled by how many pages actually succeeded.
+  await useCredits(creditHandle);
 
   return { status: 200, body: { ok: true, results, themeEdit: true } };
 }
@@ -709,9 +726,17 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
     });
   }
 
+  // Reserved here — every "this request was always going to be rejected"
+  // check above has already run, so a 400 for an unsupported chrome/
+  // missing file is never charged. Logo replace makes no AI call at all
+  // (pure Storage upload + deterministic re-stamp below) — its price is
+  // flat and nominal, not cost recovery.
+  const creditHandle = await reserveCredits({ userId: req.user.id, projectId: gen.project_id, generationId, action: 'logo' });
+
   const warnings = [];
   const uploadedUrl = await uploadLogo(file, gen.project_id, warnings);
   if (!uploadedUrl) {
+    await returnCredits(creditHandle, { reason: warnings[0] || 'Logo upload failed' });
     return res.status(502).json({ error: warnings[0] || 'Logo upload failed' });
   }
 
@@ -731,6 +756,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   const { error: logoUpdateError } = await supabase.from('lpb_projects').update({ logo_url: logoUrl }).eq('id', gen.project_id);
   if (logoUpdateError) {
     console.error('Supabase update to lpb_projects (logo_url) failed:', logoUpdateError);
+    await returnCredits(creditHandle, { reason: logoUpdateError.message });
     return res.status(500).json({ error: `Logo uploaded but could not save it: ${logoUpdateError.message}` });
   }
 
@@ -745,6 +771,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   try {
     htmlFiles = (await fs.readdir(siteDir)).filter((f) => f.endsWith('.html'));
   } catch (err) {
+    await returnCredits(creditHandle, { reason: err.message });
     return res.status(500).json({ error: `Logo saved, but could not list the site's pages to re-stamp: ${err.message}` });
   }
 
@@ -759,6 +786,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
     }
   }
   if (htmlFiles.length && restampErrors.length === htmlFiles.length) {
+    await returnCredits(creditHandle, { reason: restampErrors.join('; ') });
     return res.status(500).json({ error: `Logo saved, but re-stamping every page failed: ${restampErrors.join('; ')}` });
   }
 
@@ -773,6 +801,8 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   pushHtmlSiteAndContinue({ generationId, projectId: gen.project_id, siteDir }).catch((err) =>
     console.error(`Logo replace: publish failed for generation ${generationId}:`, err)
   );
+
+  await useCredits(creditHandle);
 
   res.json({
     ok: true,
@@ -1005,6 +1035,12 @@ router.post('/:id/edit', async (req, res) => {
     });
   }
 
+  // Reserved here — after confirming the page actually exists (so a
+  // request that was always going to 400 above is never charged), before
+  // the paid editHtmlPage() call below. Single page = 1x the edit price,
+  // always (never multiplied for this branch).
+  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'edit' });
+
   // stage/stage_status handling: deliberately NOT "reuse preview_ready" as
   // literally suggested, and NOT a brand-new ordinal stage either — traced
   // through both and found each has a real problem. Reusing preview_ready
@@ -1042,11 +1078,13 @@ router.post('/:id/edit', async (req, res) => {
     });
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: err.message });
+    await returnCredits(creditHandle, { reason: err.message });
     return res.status(502).json({ error: `Edit failed: ${err.message}` });
   }
 
   if (!result.ok) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: result.error });
+    await returnCredits(creditHandle, { reason: result.error });
     return res.status(502).json({ error: `Edit failed: ${result.error}` });
   }
 
@@ -1063,6 +1101,7 @@ router.post('/:id/edit', async (req, res) => {
     await fs.writeFile(filePath, finalHtmlWithAnalytics, 'utf8');
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Edit succeeded but writing the file back failed: ${err.message}` });
+    await returnCredits(creditHandle, { reason: `write failed: ${err.message}` });
     return res.status(500).json({ error: `Edit succeeded but could not save it: ${err.message}` });
   }
 
@@ -1083,6 +1122,8 @@ router.post('/:id/edit', async (req, res) => {
     .update({ has_unpublished_edits: true })
     .eq('id', gen.project_id);
   if (flagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', flagError);
+
+  await useCredits(creditHandle);
 
   res.json({ ok: true, results: [{ slug: trimmedPage, fileName, ok: true }] });
   return;
@@ -1110,6 +1151,11 @@ router.post('/:id/edit', async (req, res) => {
 
   await setEditStatus(generationId, gen.stage, 'running', { subStage: `Applying your changes to ${scopedSlugs.length} page(s)…` });
 
+  // Reserved here — scope is now known, before the per-page edit loop
+  // below (the paid work). Provisional: pages = every resolved slug;
+  // settled down to however many actually succeeded once the loop finishes.
+  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'edit', pages: scopedSlugs.length });
+
   const results = [];
   for (const slug of scopedSlugs) {
     const fileName = pageInputToFileName(slug);
@@ -1128,6 +1174,7 @@ router.post('/:id/edit', async (req, res) => {
   if (!succeeded.length) {
     const summary = failed.map((r) => `${r.slug}: ${r.error}`).join('; ');
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: summary });
+    await returnCredits(creditHandle, { reason: summary });
     return res.status(502).json({ error: `Edit failed for all ${failed.length} page(s): ${summary}`, results });
   }
 
@@ -1147,6 +1194,10 @@ router.post('/:id/edit', async (req, res) => {
     .update({ has_unpublished_edits: true })
     .eq('id', gen.project_id);
   if (multiFlagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', multiFlagError);
+
+  // Settle for the pages that ACTUALLY succeeded, not every page resolved
+  // into scope above — e.g. 3 of 5 pages edited = charged for 3.
+  await useCredits(creditHandle, { finalPages: succeeded.length, finalCredits: creditsForPages(creditHandle, succeeded.length) });
 
   res.json({ ok: true, results });
 });

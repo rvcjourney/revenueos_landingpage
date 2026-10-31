@@ -326,3 +326,99 @@ create table if not exists lpb_usage_events (
 create index if not exists lpb_usage_events_project_idx on lpb_usage_events (project_id);
 create index if not exists lpb_usage_events_generation_idx on lpb_usage_events (generation_id);
 create index if not exists lpb_usage_events_user_idx on lpb_usage_events (user_id);
+
+-- ===================================================================
+-- LPB credit system (shares the credit wallet with QuickSEO — see the
+-- lpb_credit_accounts/lpb_credit_ledger/lpb_credit_reservations/
+-- lpb_credit_packs tables and the credit_reserve/credit_use/
+-- credit_return/credit_grant RPCs, all pre-existing, none of which are
+-- created or altered here).
+-- ===================================================================
+
+-- lpb_mode is LPB's OWN shadow/enforce/off switch, completely independent
+-- of the pre-existing `mode` column QuickSEO reads — switching one never
+-- affects the other. Deliberately NOT read by credit_reserve/credit_use
+-- themselves (they have no such parameter and never will); only LPB's own
+-- server/lib/credits.js reads this column, directly, to decide its own
+-- behavior. lpb_action_credits is the admin-editable price list for LPB's
+-- 4 actions — never hardcoded in server code.
+alter table lpb_credit_settings add column if not exists lpb_mode text not null default 'shadow';
+alter table lpb_credit_settings add column if not exists lpb_action_credits jsonb not null default
+  '{"new_site": 130, "edit": 12, "theme": 100, "logo": 2}'::jsonb;
+
+-- Shadow-mode-only record of what LPB WOULD have charged, written instead
+-- of ever calling the real (really-debiting) credit_reserve/credit_use
+-- RPCs while lpb_mode='shadow' — see server/lib/credits.js. `would_block`
+-- is computed locally from the account's own available balance
+-- (balance - reserved, read directly off lpb_credit_accounts), never from
+-- the shared RPCs' own would_block output, which is driven by QuickSEO's
+-- global `mode`, not LPB's. `pages` is the number of pages a single edit
+-- action actually touched (1 for a single-page edit, N for a multi-page
+-- edit, always 1 for new_site/theme/logo) — credits is already
+-- pages * lpb_action_credits.edit for an edit action, stored pre-
+-- multiplied so this table is a direct record of "what would have been
+-- charged," not something a reader has to re-derive. No foreign keys, same
+-- reasoning as lpb_usage_events above — a shadow log entry for a
+-- generation that never made it into lpb_generations must still be
+-- recorded. RLS enabled with no policies at all: only the service-role
+-- backend (which bypasses RLS) ever reads/writes this table.
+create table if not exists lpb_credit_shadow_log (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  user_id uuid,
+  project_id text,
+  generation_id uuid,
+  action text,
+  credits int,
+  pages int,
+  balance_at_time int,
+  would_block boolean,
+  outcome text,
+  meta jsonb
+);
+alter table lpb_credit_shadow_log enable row level security;
+create index if not exists lpb_credit_shadow_log_user_idx on lpb_credit_shadow_log (user_id);
+create index if not exists lpb_credit_shadow_log_project_idx on lpb_credit_shadow_log (project_id);
+create index if not exists lpb_credit_shadow_log_generation_idx on lpb_credit_shadow_log (generation_id);
+
+-- LPB's monthly plans. RLS enabled — the backend's service-role client
+-- bypasses it for every write/admin read; GET /api/plans (public, no auth)
+-- also uses the service-role client, not an anon-key client, so no public
+-- SELECT policy is needed either. No pricing is ever hardcoded in server
+-- code — this table is the single source of truth, same convention as
+-- lpb_credit_settings.lpb_action_credits above.
+create table if not exists lpb_plans (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique,
+  price_inr integer not null,
+  monthly_credits integer not null,
+  includes_seo boolean not null default false,
+  active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+alter table lpb_plans enable row level security;
+
+insert into lpb_plans (name, price_inr, monthly_credits, includes_seo, sort_order)
+values
+  ('Landing Pages', 2999, 300, false, 1),
+  ('Landing Pages + SEO', 5999, 650, true, 2)
+on conflict (name) do nothing;
+
+-- One row per plan assignment (not per user) — keeps history rather than
+-- overwriting in place; a user's CURRENT plan is the latest row by
+-- assigned_at. Assigning a plan is a real wallet change (an admin-granted
+-- lpb_user_plans insert is always paired with a real credit_grant call —
+-- see server/routes/admin.js) — never shadow-logged, regardless of
+-- lpb_mode.
+create table if not exists lpb_user_plans (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id),
+  plan_id uuid not null references lpb_plans(id),
+  status text not null default 'active',
+  assigned_at timestamptz not null default now(),
+  period_end timestamptz,
+  created_at timestamptz not null default now()
+);
+alter table lpb_user_plans enable row level security;
+create index if not exists lpb_user_plans_user_idx on lpb_user_plans (user_id);

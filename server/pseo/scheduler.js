@@ -86,7 +86,7 @@ async function runOneSchedule(schedule) {
   let failCount = 0;
   for (const entry of entries) {
     try {
-      await publishEntry({ project, entry, regenerate: false, logTag: LOG });
+      await publishEntry({ project, entry, regenerate: false, logTag: LOG, usageContext: { userId: project.user_id || null, projectId, action: 'pseo_page' } });
       successCount++;
     } catch (err) {
       failCount++;

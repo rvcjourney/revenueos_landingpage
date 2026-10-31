@@ -27,6 +27,7 @@
 
 import * as cheerio from 'cheerio';
 import Anthropic from '@anthropic-ai/sdk';
+import { recordUsage } from './usage.js';
 
 // Same client construction + model string as generate.js's callClaude().
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -359,7 +360,7 @@ export async function extractStructure(url) {
 // a caller wants a "nav" or "footer" entry back. Throws on any failure
 // (Claude error, non-JSON response, non-array response) — same
 // throwing-building-block contract as extractStructure() above.
-export async function classifySections(outlineText) {
+export async function classifySections(outlineText, usageContext = {}) {
   const prompt = `You are given an indented outline of a real webpage's DOM structure. Each line shows nesting depth (via indentation), the HTML tag, and that element's notable content — direct text in quotes, "[CTA] label" for links/buttons, or "[IMG alt="..."]" for images.
 
 OUTLINE:
@@ -376,11 +377,31 @@ Group this into logical page sections (e.g. nav, hero, features, testimonials, p
   "paragraphCount": <integer, paragraphs found in this section>
 }`;
 
-  const response = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 4096,
-    messages: [{ role: 'user', content: prompt }],
-  });
+  let response;
+  try {
+    response = await anthropic.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 4096,
+      messages: [{ role: 'user', content: prompt }],
+    });
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'new_site', step: 'site_structure', provider: 'anthropic', model: 'claude-sonnet-4-6', meta: { error: err.message } });
+    throw err;
+  }
+  {
+    const u = response.usage || {};
+    recordUsage({
+      ...usageContext,
+      action: usageContext.action || 'new_site',
+      step: 'site_structure',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
   const textBlock = response.content.find((b) => b.type === 'text');
   const raw = (textBlock ? textBlock.text : '')
     .trim()
@@ -412,7 +433,7 @@ Group this into logical page sections (e.g. nav, hero, features, testimonials, p
 // too little server HTML to meaningfully classify. Structure extraction is
 // a nice-to-have signal for a future prompt-enrichment step, not a pipeline
 // dependency — it must never be able to break a real generation.
-export async function getSiteStructure(url) {
+export async function getSiteStructure(url, usageContext = {}) {
   try {
     const extracted = await extractStructure(url);
 
@@ -421,7 +442,7 @@ export async function getSiteStructure(url) {
       return { sections: [], fonts: extracted.fonts, colors: extracted.colors, spaShellSuspected: true };
     }
 
-    const sections = await classifySections(extracted.outlineText);
+    const sections = await classifySections(extracted.outlineText, usageContext);
     return { sections, fonts: extracted.fonts, colors: extracted.colors, spaShellSuspected: false };
   } catch (err) {
     console.warn(`[siteStructure] getSiteStructure(${url}) failed: ${err.message}`);

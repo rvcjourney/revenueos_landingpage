@@ -26,6 +26,7 @@ import * as cheerio from 'cheerio';
 import { loadSkillText, extractFencedBlocks } from './designAgent.js';
 import { detectThemeFromCrawl, firstSaturatedColor, isUsableAccentColor } from './assembleSite.js';
 import { slugToHtmlFileName } from './generateSite.js';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -489,7 +490,7 @@ Build this page now, following SKILL.md/references above and OPERATING MODE. Out
 // can report one page's failure and continue with the rest. A setup
 // problem (missing config/arguments) still throws immediately — that is a
 // caller bug, not a model-response issue.
-export async function buildHtmlPage({ page, pageContent, plan, sharedContext, projectId, logoUrl, config, heroStructureNote }) {
+export async function buildHtmlPage({ page, pageContent, plan, sharedContext, projectId, logoUrl, config, heroStructureNote, usageContext = {} }) {
   if (!config?.models?.design) {
     throw new Error('buildHtmlPage: config.models.design is not set');
   }
@@ -516,8 +517,30 @@ export async function buildHtmlPage({ page, pageContent, plan, sharedContext, pr
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  const final = await stream.finalMessage();
+
+  let final;
+  try {
+    final = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, projectId, action: usageContext.action || 'new_site', step: 'html_page', provider: 'anthropic', model: config.models.design, meta: { error: err.message } });
+    throw err;
+  }
   const stopReason = final.stop_reason;
+  {
+    const u = final.usage || {};
+    recordUsage({
+      ...usageContext,
+      projectId,
+      action: usageContext.action || 'new_site',
+      step: 'html_page',
+      provider: 'anthropic',
+      model: config.models.design,
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
 
   const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
   const jsonBlock = blocks[0];
@@ -728,7 +751,7 @@ Build the shared header and footer now. Output EXACTLY two fenced \`\`\`html blo
 // before reporting ok:true — cheap, and the one thing that must never
 // silently slip through, since injectSharedChrome() below (and every page's
 // own CSS-scoping rules) depend on those exact ids existing.
-export async function buildSharedChrome({ plan, projectId, logoUrl, config, singlePageAnchorNav }) {
+export async function buildSharedChrome({ plan, projectId, logoUrl, config, singlePageAnchorNav, usageContext = {} }) {
   if (!config?.models?.design) {
     throw new Error('buildSharedChrome: config.models.design is not set');
   }
@@ -746,8 +769,30 @@ export async function buildSharedChrome({ plan, projectId, logoUrl, config, sing
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  const final = await stream.finalMessage();
+
+  let final;
+  try {
+    final = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, projectId, action: usageContext.action || 'new_site', step: 'shared_chrome', provider: 'anthropic', model: config.models.design, meta: { error: err.message } });
+    throw err;
+  }
   const stopReason = final.stop_reason;
+  {
+    const u = final.usage || {};
+    recordUsage({
+      ...usageContext,
+      projectId,
+      action: usageContext.action || 'new_site',
+      step: 'shared_chrome',
+      provider: 'anthropic',
+      model: config.models.design,
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
 
   const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
   const navBlock = blocks[0];
@@ -1481,7 +1526,7 @@ Apply the requested change now. Output EXACTLY one fenced block: \`\`\`html with
 // writes htmlSource back to disk on ok:true — see routes/generations.js).
 // A setup problem (missing config/arguments) still throws immediately —
 // that's a caller bug, not a model-response issue.
-export async function editHtmlPage({ existingHtml, editInstruction, plan, projectId, logoUrl, config }) {
+export async function editHtmlPage({ existingHtml, editInstruction, plan, projectId, logoUrl, config, usageContext = {} }) {
   if (!config?.models?.design) {
     throw new Error('editHtmlPage: config.models.design is not set');
   }
@@ -1508,8 +1553,30 @@ export async function editHtmlPage({ existingHtml, editInstruction, plan, projec
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  const final = await stream.finalMessage();
+
+  let final;
+  try {
+    final = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, projectId, action: usageContext.action || 'edit', step: 'edit_page', provider: 'anthropic', model: config.models.design, meta: { error: err.message } });
+    throw err;
+  }
   const stopReason = final.stop_reason;
+  {
+    const u = final.usage || {};
+    recordUsage({
+      ...usageContext,
+      projectId,
+      action: usageContext.action || 'edit',
+      step: 'edit_page',
+      provider: 'anthropic',
+      model: config.models.design,
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
 
   const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
   const htmlBlock = blocks.find((b) => b.lang === 'html') || blocks[0];
@@ -1593,7 +1660,7 @@ Apply the new theme now. Output EXACTLY one fenced block: \`\`\`html with the co
 // convention as editHtmlPage()/buildHtmlPage() — never throws for a bad/
 // malformed model response, degrades to { ok: false, error, rawText,
 // stopReason } instead. A setup problem still throws immediately.
-export async function applyThemeToPage({ existingHtml, plan, projectId, logoUrl, config }) {
+export async function applyThemeToPage({ existingHtml, plan, projectId, logoUrl, config, usageContext = {} }) {
   if (!config?.models?.design) {
     throw new Error('applyThemeToPage: config.models.design is not set');
   }
@@ -1617,8 +1684,30 @@ export async function applyThemeToPage({ existingHtml, plan, projectId, logoUrl,
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  const final = await stream.finalMessage();
+
+  let final;
+  try {
+    final = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, projectId, action: usageContext.action || 'theme', step: 'theme_page', provider: 'anthropic', model: config.models.design, meta: { error: err.message } });
+    throw err;
+  }
   const stopReason = final.stop_reason;
+  {
+    const u = final.usage || {};
+    recordUsage({
+      ...usageContext,
+      projectId,
+      action: usageContext.action || 'theme',
+      step: 'theme_page',
+      provider: 'anthropic',
+      model: config.models.design,
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
 
   const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
   const htmlBlock = blocks.find((b) => b.lang === 'html') || blocks[0];
@@ -1694,7 +1783,7 @@ Decide which page slug(s) this instruction applies to. Output ONLY the JSON arra
 // A setup problem (missing config, no instruction, no pages) still throws
 // immediately — that's a caller bug, not a model-response issue, same
 // distinction buildHtmlPage()/editHtmlPage() already draw.
-export async function resolveEditScope({ instruction, pages }, config) {
+export async function resolveEditScope({ instruction, pages }, config, usageContext = {}) {
   if (!config?.models?.planner) {
     throw new Error('resolveEditScope: config.models.planner is not set');
   }
@@ -1706,6 +1795,7 @@ export async function resolveEditScope({ instruction, pages }, config) {
   }
 
   const allSlugs = pages.map((p) => p.slug);
+  let usageTokens = null;
 
   try {
     const stream = anthropic.messages.stream({
@@ -1719,7 +1809,14 @@ export async function resolveEditScope({ instruction, pages }, config) {
     stream.on('text', (chunk) => {
       fullText += chunk;
     });
-    await stream.finalMessage();
+    const final = await stream.finalMessage();
+    const u = final.usage || {};
+    usageTokens = {
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    };
 
     const stripped = fullText
       .trim()
@@ -1742,9 +1839,11 @@ export async function resolveEditScope({ instruction, pages }, config) {
       throw new Error('response contained no slug matching a real page');
     }
 
+    recordUsage({ ...usageContext, ...usageTokens, action: usageContext.action || 'edit', step: 'scope_classify', provider: 'anthropic', model: config.models.planner });
     return resolved;
   } catch (err) {
     console.error(`[resolveEditScope] falling back to ALL ${allSlugs.length} page(s) after failure: ${err.message}`);
+    recordUsage({ ...usageContext, ...(usageTokens || {}), action: usageContext.action || 'edit', step: 'scope_classify', provider: 'anthropic', model: config.models.planner, meta: { error: err.message } });
     return allSlugs;
   }
 }
@@ -1799,7 +1898,7 @@ Decide whether this is a theme/palette/font edit and extract any target values. 
 // in this file draws. (routes/generations.js additionally wraps its own
 // call site in try/catch, so even a setup bug degrades to isThemeEdit:false
 // there rather than 500ing the request — see that file's own comment.)
-export async function resolveThemeEdit(instruction, config) {
+export async function resolveThemeEdit(instruction, config, usageContext = {}) {
   if (!config?.models?.planner) {
     throw new Error('resolveThemeEdit: config.models.planner is not set');
   }
@@ -1808,6 +1907,9 @@ export async function resolveThemeEdit(instruction, config) {
   }
 
   const fallback = { isThemeEdit: false, mode: null, accent: null, accent2: null, headingFont: null, bodyFont: null };
+  let usageTokens = null;
+  const recordThemeClassifyUsage = (extra = {}) =>
+    recordUsage({ ...usageContext, ...(usageTokens || {}), action: usageContext.action || 'edit', step: 'theme_classify', provider: 'anthropic', model: config.models.planner, ...extra });
 
   try {
     const stream = anthropic.messages.stream({
@@ -1821,7 +1923,14 @@ export async function resolveThemeEdit(instruction, config) {
     stream.on('text', (chunk) => {
       fullText += chunk;
     });
-    await stream.finalMessage();
+    const final = await stream.finalMessage();
+    const u = final.usage || {};
+    usageTokens = {
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    };
 
     const stripped = fullText
       .trim()
@@ -1833,7 +1942,10 @@ export async function resolveThemeEdit(instruction, config) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('response was not a JSON object');
     }
-    if (!parsed.isThemeEdit) return fallback;
+    if (!parsed.isThemeEdit) {
+      recordThemeClassifyUsage();
+      return fallback;
+    }
 
     const mode = parsed.mode === 'light' || parsed.mode === 'dark' ? parsed.mode : null;
     const accent = isValidHexColor(parsed.accent) ? parsed.accent.trim().toLowerCase() : null;
@@ -1846,12 +1958,15 @@ export async function resolveThemeEdit(instruction, config) {
     // true with nothing to actually apply is a degenerate response, not a
     // real theme edit.
     if (!mode && !accent && !accent2 && !headingFont && !bodyFont) {
+      recordThemeClassifyUsage();
       return fallback;
     }
 
+    recordThemeClassifyUsage();
     return { isThemeEdit: true, mode, accent, accent2, headingFont, bodyFont };
   } catch (err) {
     console.error(`[resolveThemeEdit] falling back to isThemeEdit:false after failure: ${err.message}`);
+    recordThemeClassifyUsage({ meta: { error: err.message } });
     return fallback;
   }
 }

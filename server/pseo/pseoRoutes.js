@@ -117,7 +117,8 @@ router.post('/plans', async (req, res) => {
           scraped_text: latestGeneration?.scraped_text || null,
         },
         monthIndex,
-        existingKeywords
+        existingKeywords,
+        { userId: req.user.id, projectId, action: 'pseo_plan' }
       );
       console.log(`[pseo:plans] generatePlan returned — entryCount=${entries.length}`);
     } catch (err) {
@@ -540,6 +541,7 @@ router.post('/plan-page', async (req, res) => {
       companyData: latestGeneration?.company_data || null,
       siteProfile,
       competitorInsights,
+      usageContext: { userId: req.user.id, projectId, action: 'pseo_page' },
     });
     res.json({ siteProfile, competitorInsights, blueprint });
   } catch (err) {
@@ -596,6 +598,7 @@ router.post('/write-content', async (req, res) => {
       entry,
       regenerate: Boolean(regenerate),
       logTag: '[pseo:content-writer]',
+      usageContext: { userId: req.user.id, projectId, action: 'pseo_page' },
     });
     res.json({ blueprint, content, usedSavedContent });
   } catch (err) {
@@ -648,6 +651,7 @@ router.post('/render-page', async (req, res) => {
       entry,
       regenerate: Boolean(regenerate),
       logTag: '[pseo:render-page]',
+      usageContext: { userId: req.user.id, projectId, action: 'pseo_page' },
     });
     const rendered = renderPageTsx({
       content,
@@ -708,7 +712,7 @@ router.post('/publish', async (req, res) => {
   }
 
   try {
-    const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish]' });
+    const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish]', usageContext: { userId: req.user.id, projectId, action: 'pseo_page' } });
     res.json(result);
   } catch (err) {
     // publishPage() throws a step-tagged error message (e.g. "[deploy] ...")
@@ -784,7 +788,7 @@ router.post('/publish-batch', async (req, res) => {
     }
 
     try {
-      const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish-batch]' });
+      const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish-batch]', usageContext: { userId: req.user.id, projectId, action: 'pseo_page' } });
       console.log(`[pseo:publish-batch] ${progress} done — entryId=${entryId} liveUrl=${result.liveUrl}`);
       results.push({ entryId, ok: true, liveUrl: result.liveUrl });
       successCount++;
@@ -1089,6 +1093,7 @@ router.post('/regenerate-section', async (req, res) => {
       blueprint: entry.page_blueprint,
       companyData,
       siteProfile,
+      usageContext: { userId: req.user.id, projectId: project.id, action: 'pseo_page' },
     });
 
     const updatedContent = { ...content };

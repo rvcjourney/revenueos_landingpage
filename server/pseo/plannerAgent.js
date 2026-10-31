@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -83,7 +84,7 @@ function parsePlanJson(text) {
 // separation-of-concerns convention as buildCompanyDataPrompt()/callClaude()
 // in server/routes/generate.js (prompt-building/Claude-calling stays
 // separate from the route's own DB writes).
-export async function generatePlan(project, monthIndex, existingKeywords = []) {
+export async function generatePlan(project, monthIndex, existingKeywords = [], usageContext = {}) {
   // DIAGNOSTIC: confirms the key actually loaded into this process — never
   // logs the key itself, just whether it's present.
   console.log(`[pseo:planner] ANTHROPIC_API_KEY present: ${!!process.env.ANTHROPIC_API_KEY}`);
@@ -116,8 +117,22 @@ export async function generatePlan(project, monthIndex, existingKeywords = []) {
       }
     }
     console.log(`[pseo:planner] Claude stream completed — fullText.length=${fullText.length}`);
+    const final = await stream.finalMessage();
+    const u = final?.usage || {};
+    recordUsage({
+      ...usageContext,
+      action: usageContext.action || 'pseo_plan',
+      step: 'plan',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
   } catch (err) {
     console.error('[pseo:planner] Claude call failed:', err);
+    recordUsage({ ...usageContext, action: usageContext.action || 'pseo_plan', step: 'plan', provider: 'anthropic', model: 'claude-sonnet-4-6', meta: { error: err.message } });
     throw err;
   }
 

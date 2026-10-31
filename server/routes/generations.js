@@ -78,7 +78,7 @@ async function setEditStatus(generationId, stage, status, { subStage = null, err
 // returning ok:false, the write-back failing) resolves to
 // { slug, fileName, ok: false, error }, so the loop below never needs its
 // own try/catch around a call to this.
-async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, companyName, gaId, config, chrome, heroStyle }) {
+async function editOnePage({ siteDir, slug, fileName, instruction, plan, projectId, logoUrl, companyName, gaId, config, chrome, heroStyle, usageContext = {} }) {
   const filePath = path.join(siteDir, fileName);
 
   let existingHtml;
@@ -98,7 +98,7 @@ async function editOnePage({ siteDir, slug, fileName, instruction, plan, project
 
   let result;
   try {
-    result = await editHtmlPage({ existingHtml, editInstruction: instruction, plan, projectId, logoUrl, config });
+    result = await editHtmlPage({ existingHtml, editInstruction: instruction, plan, projectId, logoUrl, config, usageContext });
   } catch (err) {
     return { slug, fileName, ok: false, error: `Edit failed: ${err.message}` };
   }
@@ -193,7 +193,7 @@ function mightBeThemeEdit(instruction) {
 // is reachable), regenerates shared-chrome.json via a standalone
 // buildSharedChrome() call, then re-renders every page via
 // applyThemeToPage() (htmlAgent.js) and re-stamps the new chrome onto each.
-async function applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit, heroStyle }) {
+async function applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit, heroStyle, usageContext = {} }) {
   // (a) mutate plan.brand — only the fields the classifier resolved; every
   // other existing field (colors, fonts.detected, logo, any override not
   // mentioned by this instruction) passes through untouched via the spread.
@@ -222,10 +222,10 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
   await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Redesigning the header and footer for the new theme…' });
   let newChrome;
   try {
-    newChrome = await buildSharedChrome({ plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig });
+    newChrome = await buildSharedChrome({ plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, usageContext });
     if (!newChrome.ok) {
       console.error(`[theme-edit] chrome regeneration failed for generation ${generationId}, retrying once: ${newChrome.error}`);
-      newChrome = await buildSharedChrome({ plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig });
+      newChrome = await buildSharedChrome({ plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, usageContext: { ...usageContext, attempt: 2, retryReason: `first chrome regen attempt failed: ${newChrome.error}` } });
     }
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: `Theme change failed while regenerating the header/footer: ${err.message}` });
@@ -269,7 +269,7 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
 
     let result;
     try {
-      result = await applyThemeToPage({ existingHtml, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig });
+      result = await applyThemeToPage({ existingHtml, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, config: genConfig, usageContext });
     } catch (err) {
       results.push({ slug: page.slug, fileName: htmlFileName, ok: false, error: `Theme re-render failed: ${err.message}` });
       continue;
@@ -329,9 +329,9 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
 // errors (it doesn't throw for a model-response problem — see its own
 // comment — only for a setup/argument bug), so callers keep their existing
 // try/catch around this exactly as before.
-async function resolveScopeSlugs(plan, instruction) {
+async function resolveScopeSlugs(plan, instruction, usageContext = {}) {
   const scopePages = Array.isArray(plan?.pages) && plan.pages.length ? plan.pages : [{ slug: '/', title: 'Home', navLabel: 'Home' }];
-  const scopedSlugs = await resolveEditScope({ instruction, pages: scopePages }, genConfig);
+  const scopedSlugs = await resolveEditScope({ instruction, pages: scopePages }, genConfig, usageContext);
   return { scopePages, scopedSlugs };
 }
 
@@ -821,6 +821,8 @@ router.post('/:id/edit/scope', async (req, res) => {
     return res.status(400).json({ error: 'This generation has no project_id — cannot resolve scope' });
   }
 
+  const usageContext = { userId: req.user.id, projectId: gen.project_id, generationId, action: 'edit' };
+
   let plan = null;
   try {
     plan = JSON.parse(await fs.readFile(path.join(genConfig.runDir(gen.project_id), 'plan.json'), 'utf8'));
@@ -839,7 +841,7 @@ router.post('/:id/edit/scope', async (req, res) => {
   if (mightBeThemeEdit(instruction)) {
     let themeEdit = { isThemeEdit: false };
     try {
-      themeEdit = await resolveThemeEdit(instruction, genConfig);
+      themeEdit = await resolveThemeEdit(instruction, genConfig, usageContext);
     } catch (err) {
       console.error(`[theme-edit] scope-preview classification failed for generation ${generationId}: ${err.message}`);
     }
@@ -852,7 +854,7 @@ router.post('/:id/edit/scope', async (req, res) => {
   let scopePages;
   let scopedSlugs;
   try {
-    ({ scopePages, scopedSlugs } = await resolveScopeSlugs(plan, instruction));
+    ({ scopePages, scopedSlugs } = await resolveScopeSlugs(plan, instruction, usageContext));
   } catch (err) {
     return res.status(502).json({ error: `Could not determine which page(s) this applies to: ${err.message}` });
   }
@@ -903,6 +905,8 @@ router.post('/:id/edit', async (req, res) => {
   if (!gen.project_id) {
     return res.status(400).json({ error: 'This generation has no project_id — cannot edit' });
   }
+
+  const usageContext = { userId: req.user.id, projectId: gen.project_id, generationId, action: 'edit' };
 
   const { data: project } = await supabase
     .from('lpb_projects')
@@ -963,14 +967,14 @@ router.post('/:id/edit', async (req, res) => {
   let themeEdit = { isThemeEdit: false, mode: null, accent: null, accent2: null, headingFont: null, bodyFont: null };
   if (mightBeThemeEdit(instruction)) {
     try {
-      themeEdit = await resolveThemeEdit(instruction, genConfig);
+      themeEdit = await resolveThemeEdit(instruction, genConfig, usageContext);
     } catch (err) {
       console.error(`[theme-edit] classification failed for generation ${generationId}, falling through to content edit: ${err.message}`);
     }
   }
 
   if (themeEdit.isThemeEdit) {
-    const { status, body } = await applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit, heroStyle });
+    const { status, body } = await applyThemeEdit({ generationId, gen, project, plan, siteDir, themeEdit, heroStyle, usageContext });
     return res.status(status).json(body);
   }
 
@@ -1034,6 +1038,7 @@ router.post('/:id/edit', async (req, res) => {
       projectId: gen.project_id,
       logoUrl: project?.logo_url || null,
       config: genConfig,
+      usageContext,
     });
   } catch (err) {
     await setEditStatus(generationId, gen.stage, 'failed', { errorMessage: err.message });
@@ -1094,7 +1099,7 @@ router.post('/:id/edit', async (req, res) => {
 
   let scopedSlugs;
   try {
-    ({ scopedSlugs } = await resolveScopeSlugs(plan, instruction));
+    ({ scopedSlugs } = await resolveScopeSlugs(plan, instruction, usageContext));
   } catch (err) {
     // Only a setup/argument bug (missing config, no instruction) reaches
     // here — resolveEditScope() itself never throws for a model-response
@@ -1109,7 +1114,7 @@ router.post('/:id/edit', async (req, res) => {
   for (const slug of scopedSlugs) {
     const fileName = pageInputToFileName(slug);
     results.push(
-      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null, config: genConfig, chrome, heroStyle })
+      await editOnePage({ siteDir, slug, fileName, instruction, plan, projectId: gen.project_id, logoUrl: project?.logo_url || null, companyName: project?.company_name || null, gaId: project?.ga_measurement_id || null, config: genConfig, chrome, heroStyle, usageContext })
     );
   }
 

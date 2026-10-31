@@ -41,7 +41,7 @@ export async function loadCompanyData(projectId) {
 // blogStructure/theme-token snapshot regardless of whether the written
 // content itself is being reused. `logTag` lets each caller's log lines read
 // naturally under its own existing tag rather than a generic new one.
-export async function getContentForEntry({ project, entry, regenerate, logTag }) {
+export async function getContentForEntry({ project, entry, regenerate, logTag, usageContext = {} }) {
   const siteProfile = await readSiteProfile(project);
 
   if (!regenerate && entry.generated_content) {
@@ -54,8 +54,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag })
   );
   const companyData = await loadCompanyData(project.id);
   const competitorInsights = await researchCompetitors(entry.keyword);
-  const blueprint = await planPage({ entry, companyData, siteProfile, competitorInsights });
-  const content = await writePageContent({ blueprint, companyData, siteProfile });
+  const blueprint = await planPage({ entry, companyData, siteProfile, competitorInsights, usageContext });
+  const content = await writePageContent({ blueprint, companyData, siteProfile, usageContext });
 
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')
@@ -80,12 +80,13 @@ export async function getContentForEntry({ project, entry, regenerate, logTag })
 // getContentForEntry()'s underlying planPage() throw) — callers decide how
 // to handle that: POST /publish surfaces it as a 502, POST /publish-batch's
 // and the scheduler's loops both catch it per-entry and continue.
-export async function publishEntry({ project, entry, regenerate, logTag }) {
+export async function publishEntry({ project, entry, regenerate, logTag, usageContext = {} }) {
   const { siteProfile, blueprint, content, usedSavedContent } = await getContentForEntry({
     project,
     entry,
     regenerate: Boolean(regenerate),
     logTag,
+    usageContext,
   });
   const rendered = renderPageTsx({
     content,

@@ -10,6 +10,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { validate as validateIntent } from './intentSchema.js';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -211,7 +212,7 @@ function resolveBrand(crawl) {
 // (not imported directly) so a caller can override the model without
 // editing config.js, same convention dataAgent.js's config import already
 // implies is fine to deviate from when a caller wants to.
-export async function planSite({ companyData, crawl, intent, config }) {
+export async function planSite({ companyData, crawl, intent, config, usageContext = {} }) {
   const { ok, errors } = validateIntent(intent);
   if (!ok) {
     throw new Error(`planSite: invalid intent — ${errors.join('; ')}`);
@@ -222,7 +223,7 @@ export async function planSite({ companyData, crawl, intent, config }) {
 
   const crawlShapeSignal = summarizeCrawlShape(crawl);
 
-  let parsed = await runPlannerAttempt({ companyData, crawlShapeSignal, intent, config });
+  let parsed = await runPlannerAttempt({ companyData, crawlShapeSignal, intent, config, usageContext });
 
   // Hard, code-level backstop for an explicit siteType==='single' request —
   // the prompt-level instructions above (rule 2 + the page-count paragraph)
@@ -237,7 +238,13 @@ export async function planSite({ companyData, crawl, intent, config }) {
     console.warn(
       `[plannerAgent] siteType=single but got ${parsed.pages.length} page(s) on the first attempt — retrying once`
     );
-    parsed = await runPlannerAttempt({ companyData, crawlShapeSignal, intent, config });
+    parsed = await runPlannerAttempt({
+      companyData,
+      crawlShapeSignal,
+      intent,
+      config,
+      usageContext: { ...usageContext, attempt: 2, retryReason: 'siteType=single but got >1 page on the first attempt' },
+    });
     if (parsed.pages.length !== 1) {
       throw new Error(
         `planSite: intent.siteType is "single" but the planner still returned ${parsed.pages.length} page(s) after one retry — refusing to produce a plan that violates an explicit single-page request`
@@ -267,7 +274,7 @@ export async function planSite({ companyData, crawl, intent, config }) {
 // out of planSite() so the siteType==='single' backstop above can call it
 // a second time (bounded to exactly one retry) without duplicating the
 // streaming/parsing logic.
-async function runPlannerAttempt({ companyData, crawlShapeSignal, intent, config }) {
+async function runPlannerAttempt({ companyData, crawlShapeSignal, intent, config, usageContext = {} }) {
   const stream = anthropic.messages.stream({
     model: config.models.planner,
     max_tokens: 16000,
@@ -279,7 +286,26 @@ async function runPlannerAttempt({ companyData, crawlShapeSignal, intent, config
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  await stream.finalMessage();
+
+  let finalMessage;
+  try {
+    finalMessage = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'new_site', step: 'site_plan', provider: 'anthropic', model: config.models.planner, meta: { error: err.message } });
+    throw err;
+  }
+  const u = finalMessage?.usage || {};
+  recordUsage({
+    ...usageContext,
+    action: usageContext.action || 'new_site',
+    step: 'site_plan',
+    provider: 'anthropic',
+    model: config.models.planner,
+    inputTokens: u.input_tokens ?? null,
+    outputTokens: u.output_tokens ?? null,
+    cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+    cacheReadTokens: u.cache_read_input_tokens ?? null,
+  });
 
   const stripped = fullText
     .trim()

@@ -11,6 +11,7 @@ import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { recordUsage } from '../lib/usage.js';
 
 // Gemini's imageConfig.aspectRatio only accepts this fixed enum — a
 // manifest entry's free-text "aspect" field can fall outside it, and Gemini
@@ -113,8 +114,19 @@ async function resizeAndEncode(buffer, width, height, format) {
 // the rest of the run. Never throws — a missing GEMINI_API_KEY degrades
 // every entry to a clearly-labeled failure instead, same "optional,
 // degrade gracefully" convention as the live pipeline.
-export async function generateImages(manifest, outDir, config) {
+export async function generateImages(manifest, outDir, config, usageContext = {}) {
   if (!process.env.GEMINI_API_KEY) {
+    for (const entry of manifest) {
+      recordUsage({
+        ...usageContext,
+        action: usageContext.action || 'new_site',
+        step: 'image',
+        provider: 'google',
+        model: config?.images?.model || 'gemini-2.5-flash-image',
+        images: 0,
+        meta: { manifest_id: entry.id, page: entry.page, error: 'GEMINI_API_KEY not set — image generation skipped' },
+      });
+    }
     return manifest.map((entry) => ({
       id: entry.id,
       filename: entry.filename,
@@ -146,7 +158,17 @@ export async function generateImages(manifest, outDir, config) {
     }
 
     if (!buffer) {
-      results.push({ id: entry.id, filename: entry.filename, status: 'failed', error: extractErrorMessage(lastError) });
+      const errMsg = extractErrorMessage(lastError);
+      results.push({ id: entry.id, filename: entry.filename, status: 'failed', error: errMsg });
+      recordUsage({
+        ...usageContext,
+        action: usageContext.action || 'new_site',
+        step: 'image',
+        provider: 'google',
+        model,
+        images: 0,
+        meta: { manifest_id: entry.id, page: entry.page, error: errMsg },
+      });
       await delay(IMAGE_DELAY_MS);
       continue;
     }
@@ -156,8 +178,27 @@ export async function generateImages(manifest, outDir, config) {
       const optimized = await resizeAndEncode(buffer, entry.width, entry.height, format);
       await fs.writeFile(path.join(outDir, entry.filename), optimized);
       results.push({ id: entry.id, filename: entry.filename, status: 'generated' });
+      recordUsage({
+        ...usageContext,
+        action: usageContext.action || 'new_site',
+        step: 'image',
+        provider: 'google',
+        model,
+        images: 1,
+        meta: { manifest_id: entry.id, page: entry.page },
+      });
     } catch (err) {
-      results.push({ id: entry.id, filename: entry.filename, status: 'failed', error: extractErrorMessage(err) });
+      const errMsg = extractErrorMessage(err);
+      results.push({ id: entry.id, filename: entry.filename, status: 'failed', error: errMsg });
+      recordUsage({
+        ...usageContext,
+        action: usageContext.action || 'new_site',
+        step: 'image',
+        provider: 'google',
+        model,
+        images: 0,
+        meta: { manifest_id: entry.id, page: entry.page, error: errMsg },
+      });
     }
 
     await delay(IMAGE_DELAY_MS);

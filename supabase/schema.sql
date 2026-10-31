@@ -290,3 +290,39 @@ alter table lpb_projects add column if not exists ga_measurement_id text;
 -- QuickSEO API/UI path — this column only ever changes from LPB's own
 -- backend.
 alter table lpb_projects add column if not exists is_lpb_project boolean not null default false;
+
+-- One row per Claude/Gemini API call (including retries — a retry still
+-- costs money) across the whole app: new-site generation, edits, theme
+-- re-renders, and PSEO. Written by server/lib/usage.js's recordUsage(),
+-- fire-and-forget from every call site, so a failure to insert here never
+-- affects the pipeline itself. `action` is one of new_site/edit/theme/
+-- logo/pseo_plan/pseo_page/other; `step` identifies which call within
+-- that action (company_data, site_plan, page_content, shared_chrome,
+-- html_page, edit_page, image, ...). A failed API call still gets a row
+-- (token columns null, cost_usd 0, meta.error set) so failures are visible
+-- in the same place as successes, not silently missing. No foreign keys to
+-- lpb_projects/lpb_generations/auth.users on purpose — a usage event for a
+-- project/generation that failed to even get created (a rare but real
+-- case, e.g. the Supabase insert itself failing) must still be recorded,
+-- not silently dropped by a constraint violation.
+create table if not exists lpb_usage_events (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  user_id uuid,
+  project_id text,
+  generation_id uuid,
+  action text,
+  step text,
+  provider text,
+  model text,
+  input_tokens int,
+  output_tokens int,
+  cache_write_tokens int,
+  cache_read_tokens int,
+  images int,
+  cost_usd numeric(10, 5),
+  meta jsonb
+);
+create index if not exists lpb_usage_events_project_idx on lpb_usage_events (project_id);
+create index if not exists lpb_usage_events_generation_idx on lpb_usage_events (generation_id);
+create index if not exists lpb_usage_events_user_idx on lpb_usage_events (user_id);

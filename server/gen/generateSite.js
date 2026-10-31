@@ -247,7 +247,7 @@ export function resolveContactEmail(planContact, leadEmail) {
   };
 }
 
-export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter }) {
+export async function generateSite({ runName, projectId, intent, websiteUrl, userData, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail, config: cfg, onProgress, skip, pages: pageFilter, usageContext = {} }) {
   const conf = cfg || config;
   const runDir = conf.runDir(runName);
   await fs.mkdir(runDir, { recursive: true });
@@ -293,7 +293,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
 
     await reportProgress(onProgress, 'company-data', { intent: intentObj });
     try {
-      companyData = await compileUserData(userData, intentObj);
+      companyData = await compileUserData(userData, intentObj, usageContext);
       await fs.writeFile(path.join(runDir, 'company-data.json'), JSON.stringify(companyData, null, 2) + '\n');
       await fs.writeFile(path.join(runDir, 'intent.json'), JSON.stringify(intentObj, null, 2) + '\n');
     } catch (err) {
@@ -317,7 +317,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
   } else {
     await reportProgress(onProgress, 'plan', {});
     try {
-      plan = await planSite({ companyData, crawl, intent: intentObj, config: conf });
+      plan = await planSite({ companyData, crawl, intent: intentObj, config: conf, usageContext });
       await fs.writeFile(path.join(runDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n');
     } catch (err) {
       return { ok: false, stage: 'plan', error: err.message, runName };
@@ -413,13 +413,14 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     for (const page of pages) {
       await reportProgress(onProgress, 'content', { slug: page.slug });
       try {
-        let pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf });
-        let validation = await validatePageContent({ pageContent, companyData, plan, config: conf });
+        let pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf, usageContext });
+        let validation = await validatePageContent({ pageContent, companyData, plan, config: conf, usageContext });
 
         if (validation.verdict === 'revise') {
           const revisionNotes = buildRevisionNotes(validation);
-          pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf, revisionNotes });
-          validation = await validatePageContent({ pageContent, companyData, plan, config: conf });
+          const retryUsageContext = { ...usageContext, attempt: 2, retryReason: 'content validation returned verdict=revise' };
+          pageContent = await writePageContent({ page, companyData, plan, sharedContext: sharedContentContext, config: conf, revisionNotes, usageContext: retryUsageContext });
+          validation = await validatePageContent({ pageContent, companyData, plan, config: conf, usageContext: retryUsageContext });
 
           // The one automatic rewrite above fixes most real violations. If
           // the SAME page still comes back 'revise' after that, the model
@@ -512,10 +513,10 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
   } else {
     await reportProgress(onProgress, 'chrome', {});
     try {
-      chrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf });
+      chrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, usageContext });
       if (!chrome.ok) {
         console.error(`[gen:${runName}:chrome] first attempt failed: ${chrome.error} — retrying once`);
-        chrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf });
+        chrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, usageContext: { ...usageContext, attempt: 2, retryReason: `first chrome attempt failed: ${chrome.error}` } });
       }
     } catch (err) {
       return { ok: false, stage: 'chrome', error: err.message, runName };
@@ -543,7 +544,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
 
     let result;
     try {
-      result = await buildHtmlPage({ page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, logoUrl, config: conf });
+      result = await buildHtmlPage({ page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, logoUrl, config: conf, usageContext });
     } catch (err) {
       result = { ok: false, slug: page.slug, error: err.message, rawText: '' };
     }
@@ -567,6 +568,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
         retryResult = await buildHtmlPage({
           page, pageContent, plan, sharedContext: sharedHtmlContext, projectId, logoUrl, config: conf,
           heroStructureNote: buildHeroStructureRetryNote(sharedHtmlContext.heroStyle),
+          usageContext: { ...usageContext, attempt: 2, retryReason: 'missing mandated hero skeleton on first attempt' },
         });
       } catch (err) {
         retryResult = null;
@@ -633,10 +635,10 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
       const anchorEntries = buildSinglePageAnchorNav(onlyPage.sections, sectionIds);
 
       if (anchorEntries.length) {
-        let correctedChrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, singlePageAnchorNav: anchorEntries });
+        let correctedChrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, singlePageAnchorNav: anchorEntries, usageContext: { ...usageContext, step: 'single_page_nav_chrome' } });
         if (!correctedChrome.ok) {
           console.error(`[gen:${runName}:single-page-nav] chrome regeneration failed, retrying once: ${correctedChrome.error}`);
-          correctedChrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, singlePageAnchorNav: anchorEntries });
+          correctedChrome = await buildSharedChrome({ plan, projectId, logoUrl, config: conf, singlePageAnchorNav: anchorEntries, usageContext: { ...usageContext, step: 'single_page_nav_chrome', attempt: 2, retryReason: `first attempt failed: ${correctedChrome.error}` } });
         }
         if (correctedChrome.ok) {
           await fs.writeFile(sharedChromePath, JSON.stringify({ navFragment: correctedChrome.navFragment, footerFragment: correctedChrome.footerFragment }, null, 2) + '\n');
@@ -720,7 +722,7 @@ export async function generateSite({ runName, projectId, intent, websiteUrl, use
     const assetsDir = path.join(htmlSiteDir, 'assets');
     try {
       await fs.mkdir(assetsDir, { recursive: true });
-      imageResults = await generateImages(manifestEntries, assetsDir, conf);
+      imageResults = await generateImages(manifestEntries, assetsDir, conf, usageContext);
     } catch (err) {
       // generateImages() itself never throws (see imageAgent.js) — this
       // catch exists only as a last-resort net around a truly unexpected

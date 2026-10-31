@@ -9,6 +9,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import config from './config.js';
 import { validate as validateIntent } from './intentSchema.js';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -47,7 +48,13 @@ ${rawMarkdown || '(none provided)'}`;
 // what it's handed). intent: { preset, freeText }, validated against
 // intentSchema.js before the call is made — a caller passing an invalid
 // intent gets a clear thrown error immediately, not a wasted Claude call.
-export async function compileUserData(rawMarkdown, intent) {
+// `usageContext` ({ projectId, generationId, userId, action, attempt,
+// retryReason }, all optional) — this function has no projectId/
+// generationId of its own, only what its caller (generateSite.js) passes
+// through. `action` defaults to 'new_site' (this call's only real caller
+// today) but stays overridable, same reasoning as every other usageContext
+// parameter in this pipeline.
+export async function compileUserData(rawMarkdown, intent, usageContext = {}) {
   const { ok, errors } = validateIntent(intent);
   if (!ok) {
     throw new Error(`compileUserData: invalid intent — ${errors.join('; ')}`);
@@ -63,7 +70,26 @@ export async function compileUserData(rawMarkdown, intent) {
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  await stream.finalMessage();
+
+  let finalMessage;
+  try {
+    finalMessage = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'new_site', step: 'company_data', provider: 'anthropic', model: config.models.data, meta: { error: err.message } });
+    throw err;
+  }
+  const u = finalMessage?.usage || {};
+  recordUsage({
+    ...usageContext,
+    action: usageContext.action || 'new_site',
+    step: 'company_data',
+    provider: 'anthropic',
+    model: config.models.data,
+    inputTokens: u.input_tokens ?? null,
+    outputTokens: u.output_tokens ?? null,
+    cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+    cacheReadTokens: u.cache_read_input_tokens ?? null,
+  });
 
   const stripped = fullText
     .trim()

@@ -14,6 +14,7 @@ import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import { generateSite } from '../gen/generateSite.js';
 import genConfig from '../gen/config.js';
+import { recordUsage } from '../lib/usage.js';
 
 const router = createRouter();
 // Two distinct file fields in one multipart request — 'files' (company
@@ -28,12 +29,30 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 // bloat the Claude compile input unbounded.
 const MAX_UPLOADED_TEXT_CHARS = 40000;
 
-export async function callClaude(prompt) {
-  const response = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 8192,
-    messages: [{ role: 'user', content: prompt }],
-  });
+export async function callClaude(prompt, usageContext = {}) {
+  let response;
+  try {
+    response = await anthropic.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 8192,
+      messages: [{ role: 'user', content: prompt }],
+    });
+  } catch (err) {
+    recordUsage({ ...usageContext, provider: 'anthropic', model: 'claude-sonnet-4-6', meta: { error: err.message } });
+    throw err;
+  }
+  {
+    const u = response.usage || {};
+    recordUsage({
+      ...usageContext,
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
   const textBlock = response.content.find((b) => b.type === 'text');
   return textBlock ? textBlock.text : '';
 }
@@ -388,11 +407,12 @@ function writeSubStage(generationId, text) {
 // try/catch) — every failure path is a setStage(..., 'failed', ...) call
 // instead, since this always runs fire-and-forget (see the call site below)
 // and an unhandled rejection here would otherwise be invisible.
-async function runHtmlGenBuild({ generationId, projectId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
+async function runHtmlGenBuild({ generationId, projectId, userId, userData, websiteUrl, intent, intentFreeText, siteType, logoUrl, companyName, themeOverride, primaryOverride, secondaryOverride, headingFontOverride, bodyFontOverride, leadEmail }) {
   try {
     const result = await generateSite({
       runName: projectId,
       projectId,
+      usageContext: { userId, projectId, generationId, action: 'new_site' },
       // siteType is passed through raw (undefined if not sent) — never
       // defaulted here. An absent value must reach normalizeIntent()/
       // validateIntent() as genuinely absent, not silently defaulted to
@@ -597,7 +617,13 @@ router.post('/', uploadFields, async (req, res) => {
   try {
     if (mode === 'update') {
       await setStage(generationId, 'prompt_compilation', 'running');
-      instruction = await callClaude(buildUpdateInstructionPrompt({ prompt, companyData }));
+      instruction = await callClaude(buildUpdateInstructionPrompt({ prompt, companyData }), {
+        userId: req.user.id,
+        projectId: existingProject?.id || null,
+        generationId,
+        action: 'edit',
+        step: 'update_instruction',
+      });
       await setStage(generationId, 'prompt_compilation', 'done');
     } else {
       if (websiteUrl) {
@@ -617,7 +643,7 @@ router.post('/', uploadFields, async (req, res) => {
         // failure mode — so it runs regardless of whether the scrape itself
         // succeeded. getSiteStructure() never throws (see lib/siteStructure.js),
         // so no try/catch is needed here.
-        siteStructure = await getSiteStructure(websiteUrl);
+        siteStructure = await getSiteStructure(websiteUrl, { userId: req.user.id, generationId, action: 'new_site' });
         console.log(
           `[siteStructure] ${siteStructure.sections.length} section(s) found: ${siteStructure.sections.map((s) => s.sectionType).join(', ')}`
         );
@@ -625,7 +651,8 @@ router.post('/', uploadFields, async (req, res) => {
       const uploadedFilesText = await extractUploadedFilesText(req.files?.files, warnings);
       await setStage(generationId, 'prompt_compilation', 'running');
       companyDataBlock = await callClaude(
-        buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
+        buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText }),
+        { userId: req.user.id, generationId, action: 'new_site', step: 'company_data' }
       );
       const userPreferences = buildUserPreferences(theme, detectedFonts, detectedColors);
       // Computed here, BEFORE the fill() call, specifically so {{PROJECT_ID}}
@@ -724,6 +751,7 @@ router.post('/', uploadFields, async (req, res) => {
     runHtmlGenBuild({
       generationId,
       projectId: project.id,
+      userId: req.user.id,
       userData: companyDataBlock,
       websiteUrl,
       intent,

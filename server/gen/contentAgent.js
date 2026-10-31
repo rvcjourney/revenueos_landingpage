@@ -7,6 +7,7 @@
 // call hangs once the response gets long enough.
 
 import Anthropic from '@anthropic-ai/sdk';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -84,7 +85,7 @@ ${revisionNotes}`;
 // { page, companyData, plan, sharedContext, config, revisionNotes? } —
 // revisionNotes is optional, passed by run-content.js on the one allowed
 // re-write after a "revise" verdict from validatePageContent() below.
-export async function writePageContent({ page, companyData, plan, sharedContext, config, revisionNotes }) {
+export async function writePageContent({ page, companyData, plan, sharedContext, config, revisionNotes, usageContext = {} }) {
   if (!config?.models?.content) {
     throw new Error('writePageContent: config.models.content is not set');
   }
@@ -103,7 +104,26 @@ export async function writePageContent({ page, companyData, plan, sharedContext,
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  await stream.finalMessage();
+
+  let finalMessage;
+  try {
+    finalMessage = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'new_site', step: 'page_content', provider: 'anthropic', model: config.models.content, meta: { error: err.message } });
+    throw err;
+  }
+  const u = finalMessage?.usage || {};
+  recordUsage({
+    ...usageContext,
+    action: usageContext.action || 'new_site',
+    step: 'page_content',
+    provider: 'anthropic',
+    model: config.models.content,
+    inputTokens: u.input_tokens ?? null,
+    outputTokens: u.output_tokens ?? null,
+    cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+    cacheReadTokens: u.cache_read_input_tokens ?? null,
+  });
 
   const stripped = fullText
     .trim()
@@ -176,7 +196,7 @@ const VALID_VERDICTS = new Set(['pass', 'revise']);
 // silently treating a broken validator response as "pass" would defeat the
 // entire point of validating, same "throw on a bad structural output"
 // convention plannerAgent.js's planSite() already applies.
-export async function validatePageContent({ pageContent, companyData, plan, config }) {
+export async function validatePageContent({ pageContent, companyData, plan, config, usageContext = {} }) {
   if (!config?.models?.content) {
     throw new Error('validatePageContent: config.models.content is not set');
   }
@@ -195,7 +215,26 @@ export async function validatePageContent({ pageContent, companyData, plan, conf
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  await stream.finalMessage();
+
+  let finalMessage;
+  try {
+    finalMessage = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'new_site', step: 'content_validation', provider: 'anthropic', model: config.models.content, meta: { error: err.message } });
+    throw err;
+  }
+  const u = finalMessage?.usage || {};
+  recordUsage({
+    ...usageContext,
+    action: usageContext.action || 'new_site',
+    step: 'content_validation',
+    provider: 'anthropic',
+    model: config.models.content,
+    inputTokens: u.input_tokens ?? null,
+    outputTokens: u.output_tokens ?? null,
+    cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+    cacheReadTokens: u.cache_read_input_tokens ?? null,
+  });
 
   const stripped = fullText
     .trim()

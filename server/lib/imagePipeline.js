@@ -9,6 +9,7 @@ import { supabase } from './supabase.js';
 import { callBridgeTool, normalizeManifest } from './mcpBridge.js';
 import { setStage } from './stages.js';
 import { runGithubSync } from './githubSync.js';
+import { recordUsage } from './usage.js';
 
 const require = createRequire(import.meta.url);
 
@@ -206,12 +207,15 @@ async function generateImages(generationId, manifest, tempDir) {
       }
     }
     if (!buffer) {
-      results.push({ id: entry.id, section: entry.section, path: entry.path, storage_url: null, status: 'failed', error: extractErrorMessage(lastError) });
+      const errMsg = extractErrorMessage(lastError);
+      results.push({ id: entry.id, section: entry.section, path: entry.path, storage_url: null, status: 'failed', error: errMsg });
+      recordUsage({ generationId, action: 'new_site', step: 'image', provider: 'google', model: GEMINI_MODEL, images: 0, meta: { manifest_id: entry.id, page: entry.section, error: errMsg } });
     } else {
       const webpPath = entry.path.replace(/\.\w+$/, '.webp');
       const optimized = await resizeAndOptimizeImage(buffer, entry.width, entry.height);
       await fs.writeFile(path.join(tempDir, `${entry.id}.webp`), optimized);
       results.push({ id: entry.id, section: entry.section, path: webpPath, storage_url: null, status: 'generated' });
+      recordUsage({ generationId, action: 'new_site', step: 'image', provider: 'google', model: GEMINI_MODEL, images: 1, meta: { manifest_id: entry.id, page: entry.section } });
     }
     await supabase.from('lpb_generations').update({ generated_images: results }).eq('id', generationId);
     await delay(IMAGE_DELAY_MS);

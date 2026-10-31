@@ -12,6 +12,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordUsage } from '../lib/usage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -201,7 +202,14 @@ export function extractFencedBlocks(text) {
 // exact class of large, structurally fragile response. A setup problem
 // (missing config/arguments) still throws immediately — that is a caller
 // bug, not a model-response issue.
-export async function designPage({ page, pageContent, plan, sharedDesign, config }) {
+//
+// DEV-ONLY: this function is NOT reachable from the live web app —
+// generateSite.js never imports designPage, only loadSkillText/
+// extractFencedBlocks from this same file. It's only ever called from the
+// standalone CLI tool run-design.js. Still wired for usage/cost logging
+// (per the usage-logging task's own rule to include it) since it does spend
+// real Anthropic tokens whenever it's run.
+export async function designPage({ page, pageContent, plan, sharedDesign, config, usageContext = {} }) {
   if (!config?.models?.design) {
     throw new Error('designPage: config.models.design is not set');
   }
@@ -225,8 +233,29 @@ export async function designPage({ page, pageContent, plan, sharedDesign, config
   stream.on('text', (chunk) => {
     fullText += chunk;
   });
-  const final = await stream.finalMessage();
+
+  let final;
+  try {
+    final = await stream.finalMessage();
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'other', step: 'design_page', provider: 'anthropic', model: config.models.design, meta: { error: err.message } });
+    throw err;
+  }
   const stopReason = final.stop_reason;
+  {
+    const u = final.usage || {};
+    recordUsage({
+      ...usageContext,
+      action: usageContext.action || 'other',
+      step: 'design_page',
+      provider: 'anthropic',
+      model: config.models.design,
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  }
 
   const { blocks, trailingUnclosed } = extractFencedBlocks(fullText);
   const jsonBlock = blocks[0];

@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -96,17 +97,35 @@ function stripEmDashes(text) {
     .replace(/\s*,\s*,\s*/g, ', '); // collapses a double-comma if two dash-like runs landed back to back
 }
 
-async function streamClaudeText(prompt) {
+async function streamClaudeText(prompt, usageContext = {}) {
   let fullText = '';
-  const stream = await anthropic.messages.stream({
-    model: 'claude-sonnet-4-6',
-    max_tokens: MAX_TOKENS,
-    messages: [{ role: 'user', content: prompt }],
-  });
-  for await (const event of stream) {
-    if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-      fullText += event.delta.text;
+  let stream;
+  try {
+    stream = await anthropic.messages.stream({
+      model: 'claude-sonnet-4-6',
+      max_tokens: MAX_TOKENS,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    for await (const event of stream) {
+      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+        fullText += event.delta.text;
+      }
     }
+    const final = await stream.finalMessage();
+    const u = final?.usage || {};
+    recordUsage({
+      ...usageContext,
+      action: usageContext.action || 'pseo_page',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
+  } catch (err) {
+    recordUsage({ ...usageContext, action: usageContext.action || 'pseo_page', provider: 'anthropic', model: 'claude-sonnet-4-6', meta: { error: err.message } });
+    throw err;
   }
   return fullText;
 }
@@ -114,11 +133,14 @@ async function streamClaudeText(prompt) {
 // One retry, never throws — the caller decides what to do with a failure
 // (an error marker + continue, per this step's resilience requirement,
 // unlike pagePlanner.js which deliberately throws on a bad blueprint).
+// `fn` is called with the 1-based attempt number, so a caller building a
+// streamClaudeText() usageContext can record attempt/retryReason correctly
+// without this function needing to know anything about usage logging itself.
 async function callWithRetry(label, fn) {
   for (let attempt = 0; attempt <= SECTION_RETRIES; attempt++) {
     try {
       if (attempt > 0) console.log(`${LOG} retrying ${label} (attempt ${attempt + 1}/${SECTION_RETRIES + 1})`);
-      const text = await fn();
+      const text = await fn(attempt + 1);
       return { text, error: null };
     } catch (err) {
       const willRetry = attempt < SECTION_RETRIES;
@@ -290,7 +312,7 @@ Output ONLY the HTML for this answer — no prose commentary, no code fences, no
 // marker for just that piece; a FAQ answer retries once and then is
 // dropped entirely rather than degraded, since a missing FAQ item is
 // harmless but a visibly broken one (in prose AND structured data) isn't.
-export async function writePageContent({ blueprint, companyData, siteProfile }) {
+export async function writePageContent({ blueprint, companyData, siteProfile, usageContext = {} }) {
   console.log(`${LOG} starting — pageType="${blueprint?.pageType}" primaryKeyword="${blueprint?.primaryKeyword}"`);
 
   const { min: targetMin, max: targetMax } = pickTargetRange(blueprint?.pageType);
@@ -302,8 +324,11 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
   const internalLinks = validInternalLinks(blueprint?.internalLinks, validPaths);
 
   console.log(`${LOG} writing answer-first block`);
-  const answerFirstAttempt = await callWithRetry('answer-first block', () =>
-    streamClaudeText(buildAnswerFirstPrompt({ blueprint, companyData }))
+  const answerFirstAttempt = await callWithRetry('answer-first block', (attempt) =>
+    streamClaudeText(
+      buildAnswerFirstPrompt({ blueprint, companyData }),
+      { ...usageContext, step: 'page_content_answer_first', attempt, ...(attempt > 1 ? { retryReason: 'answer-first block: first attempt failed' } : {}) }
+    )
   );
   const answerFirst = answerFirstAttempt.error
     ? `<p><em>[Answer-first generation failed: ${answerFirstAttempt.error}]</em></p>`
@@ -340,9 +365,10 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
     console.log(
       `${LOG} writing section ${i + 1}/${outline.length}: "${section?.heading}" (budget ~${wordBudget} words${ceilingBound ? ', ceiling-bound' : ''})`
     );
-    const attempt = await callWithRetry(`section "${section?.heading}"`, () =>
+    const attempt = await callWithRetry(`section "${section?.heading}"`, (attemptNum) =>
       streamClaudeText(
-        buildSectionPrompt({ section, blueprint, companyData, internalLinks, priorSummary: priorSummaryLines.join('\n'), wordBudget, targetRange })
+        buildSectionPrompt({ section, blueprint, companyData, internalLinks, priorSummary: priorSummaryLines.join('\n'), wordBudget, targetRange }),
+        { ...usageContext, step: 'page_content_section', attempt: attemptNum, meta: { section: section?.heading }, ...(attemptNum > 1 ? { retryReason: `section "${section?.heading}": first attempt failed` } : {}) }
       )
     );
 
@@ -367,8 +393,11 @@ export async function writePageContent({ blueprint, companyData, siteProfile }) 
     for (let i = 0; i < faqItems.length; i++) {
       const faqItem = faqItems[i];
       console.log(`${LOG} writing FAQ answer ${i + 1}/${faqItems.length}: "${faqItem?.question}"`);
-      const attempt = await callWithRetry(`FAQ answer "${faqItem?.question}"`, () =>
-        streamClaudeText(buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks }))
+      const attempt = await callWithRetry(`FAQ answer "${faqItem?.question}"`, (attemptNum) =>
+        streamClaudeText(
+          buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks }),
+          { ...usageContext, step: 'page_content_faq', attempt: attemptNum, meta: { question: faqItem?.question }, ...(attemptNum > 1 ? { retryReason: `FAQ answer "${faqItem?.question}": first attempt failed` } : {}) }
+        )
       );
       if (attempt.error) {
         // Never write a generation-error string into content — it would
@@ -551,7 +580,7 @@ function parseCtaResponse(text, existing) {
 // REGENERATION here should leave the user's existing, already-published
 // content completely untouched rather than silently overwriting it with an
 // error string.
-export async function regeneratePiece({ pieceType, existing, instruction, blueprint, companyData, siteProfile }) {
+export async function regeneratePiece({ pieceType, existing, instruction, blueprint, companyData, siteProfile, usageContext = {} }) {
   console.log(`${LOG} regenerating piece — type=${pieceType}`);
 
   const validPaths = buildValidPathSet(siteProfile);
@@ -559,16 +588,22 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
   const internalLinksBlock = formatInternalLinksBlock(internalLinks);
 
   if (pieceType === 'answerFirst') {
-    const attempt = await callWithRetry('answer-first regeneration', () =>
-      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }))
+    const attempt = await callWithRetry('answer-first regeneration', (attemptNum) =>
+      streamClaudeText(
+        buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }),
+        { ...usageContext, step: 'regenerate_answer_first', attempt: attemptNum }
+      )
     );
     if (attempt.error) throw new Error(attempt.error);
     return { html: stripEmDashes(stripCodeFence(attempt.text)) };
   }
 
   if (pieceType === 'cta') {
-    const attempt = await callWithRetry('CTA regeneration', () =>
-      streamClaudeText(buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }))
+    const attempt = await callWithRetry('CTA regeneration', (attemptNum) =>
+      streamClaudeText(
+        buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }),
+        { ...usageContext, step: 'regenerate_cta', attempt: attemptNum }
+      )
     );
     if (attempt.error) throw new Error(attempt.error);
     const parsed = parseCtaResponse(attempt.text, existing);
@@ -576,16 +611,22 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
   }
 
   if (pieceType === 'faq') {
-    const attempt = await callWithRetry('FAQ answer regeneration', () =>
-      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }))
+    const attempt = await callWithRetry('FAQ answer regeneration', (attemptNum) =>
+      streamClaudeText(
+        buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }),
+        { ...usageContext, step: 'regenerate_faq', attempt: attemptNum }
+      )
     );
     if (attempt.error) throw new Error(attempt.error);
     return { answerHtml: stripEmDashes(stripCodeFence(attempt.text)) };
   }
 
   if (pieceType === 'section') {
-    const attempt = await callWithRetry('section regeneration', () =>
-      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }))
+    const attempt = await callWithRetry('section regeneration', (attemptNum) =>
+      streamClaudeText(
+        buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }),
+        { ...usageContext, step: 'regenerate_section', attempt: attemptNum }
+      )
     );
     if (attempt.error) throw new Error(attempt.error);
     return { bodyHtml: stripEmDashes(stripCodeFence(attempt.text)) };

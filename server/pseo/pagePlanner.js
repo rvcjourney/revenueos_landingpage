@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { recordUsage } from '../lib/usage.js';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -139,7 +140,7 @@ function parseBlueprintJson(text) {
 // into a structured page blueprint — step 3 of the page-generation pipeline
 // (CLAUDE.md §14). Does NOT write to Supabase itself, same
 // separation-of-concerns convention as generatePlan()/readSiteProfile().
-export async function planPage({ entry, companyData, siteProfile, competitorInsights }) {
+export async function planPage({ entry, companyData, siteProfile, competitorInsights, usageContext = {} }) {
   console.log(`${LOG} starting — keyword="${entry?.keyword}"`);
 
   const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights });
@@ -161,8 +162,22 @@ export async function planPage({ entry, companyData, siteProfile, competitorInsi
       }
     }
     console.log(`${LOG} Claude stream completed — fullText.length=${fullText.length}`);
+    const final = await stream.finalMessage();
+    const u = final?.usage || {};
+    recordUsage({
+      ...usageContext,
+      action: usageContext.action || 'pseo_page',
+      step: 'page_plan',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      inputTokens: u.input_tokens ?? null,
+      outputTokens: u.output_tokens ?? null,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheReadTokens: u.cache_read_input_tokens ?? null,
+    });
   } catch (err) {
     console.error(`${LOG} Claude call failed:`, err);
+    recordUsage({ ...usageContext, action: usageContext.action || 'pseo_page', step: 'page_plan', provider: 'anthropic', model: 'claude-sonnet-4-6', meta: { error: err.message } });
     throw err;
   }
 

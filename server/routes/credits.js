@@ -62,4 +62,21 @@ router.get('/me', async (req, res) => {
   });
 });
 
+// GET /api/credits/packs — the shared top-up packs (lpb_credit_packs,
+// pre-existing, created by QuickSEO, never written to from here). No
+// payment gateway yet (CLAUDE.md's standing note) — the Billing page
+// shows these with a "Coming soon" button, this just needs the catalog.
+router.get('/packs', async (req, res) => {
+  const { data, error } = await supabase
+    .from('lpb_credit_packs')
+    .select('id, name, price_inr, bonus_credits, validity_months, sort_order')
+    .eq('active', true)
+    .order('sort_order', { ascending: true });
+  if (error) {
+    console.error('Supabase select from lpb_credit_packs failed:', error);
+    return res.status(500).json({ error: error.message });
+  }
+  res.json({ packs: data || [] });
+});
+
 export default router;

@@ -4,6 +4,7 @@ import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, R
 import {
   fetchProjects,
   fetchMe,
+  fetchMyCredits,
   generate,
   markGenerationComplete,
   resumeGeneration,
@@ -88,6 +89,11 @@ export default function ProjectDetail() {
   const [loadError, setLoadError] = useState('');
   const [activeGenerationId, setActiveGenerationId] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  // null until resolved — the SEO badges below only render once this is
+  // known, so they never flash a wrong value. Display-only: never gates
+  // the SEO/Content plan/All pages buttons themselves, which stay exactly
+  // as reachable as before this.
+  const [includesSeo, setIncludesSeo] = useState(null);
 
   const [changePrompt, setChangePrompt] = useState('');
   const [changeCompanyData, setChangeCompanyData] = useState('');
@@ -182,6 +188,9 @@ export default function ProjectDetail() {
     // SimpleStatus. Defaults to non-admin (the safe choice) if this fails.
     fetchMe()
       .then((me) => setIsAdmin(me.isAdmin))
+      .catch(() => {});
+    fetchMyCredits()
+      .then((res) => setIncludesSeo(Boolean(res.plan?.includes_seo)))
       .catch(() => {});
   }, [id]);
 
@@ -481,6 +490,9 @@ export default function ProjectDetail() {
                 <Search className="w-3.5 h-3.5" /> SEO
               </Button>
             )}
+            {includesSeo !== null && (
+              <Badge tone={includesSeo ? 'approved' : 'neutral'}>{includesSeo ? 'SEO included' : 'SEO not in plan'}</Badge>
+            )}
           </div>
           {liveUrl && (
             <a
@@ -777,6 +789,11 @@ export default function ProjectDetail() {
               </Button>
             )}
           </div>
+          {includesSeo !== null && (
+            <div className="flex sm:hidden mt-2">
+              <Badge tone={includesSeo ? 'approved' : 'neutral'}>{includesSeo ? 'SEO included' : 'SEO not in plan'}</Badge>
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-2 space-y-6">

@@ -1,17 +1,20 @@
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, FolderKanban, Settings as SettingsIcon, LifeBuoy, LogOut, X } from 'lucide-react';
+import { LayoutDashboard, FolderKanban, Settings as SettingsIcon, LifeBuoy, LogOut, X, Wallet } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 import { displayName, userInitials } from '../../lib/user.js';
+import { fetchMyCredits } from '../../api.js';
 import Logo from '../ui/Logo.jsx';
 
 // Only two primary destinations exist as real, backed pages today —
 // Dashboard (GET /api/projects) and Projects (the same endpoint, a
 // dedicated list view). Deliberately no Generated Websites / Analytics /
-// Templates / Keywords / Integrations / Billing / Notifications entries —
-// none of those are backed by anything in this codebase's API/DB (see the
-// inspection report). Settings and Help & Support are real, minimal pages
-// (Settings edits real Supabase Auth user_metadata; Help & Support is
-// static, truthful copy about what this product actually does) — not
+// Templates / Keywords / Integrations / Notifications entries — none of
+// those are backed by anything in this codebase's API/DB (see the
+// inspection report). Settings, Billing, and Help & Support are real,
+// minimal pages (Settings edits real Supabase Auth user_metadata; Billing
+// reads GET /api/credits/me + /api/plans; Help & Support is static,
+// truthful copy about what this product actually does) — not
 // placeholders kept only to resemble a reference design.
 const PRIMARY_NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -19,6 +22,7 @@ const PRIMARY_NAV = [
 ];
 
 const SECONDARY_NAV = [
+  { to: '/billing', label: 'Billing', icon: Wallet, end: true },
   { to: '/settings', label: 'Settings', icon: SettingsIcon, end: true },
   { to: '/help', label: 'Help & Support', icon: LifeBuoy, end: true },
 ];
@@ -36,6 +40,13 @@ function navLinkClass({ isActive }) {
 // affordance without the desktop rendering ever needing to know about it.
 export default function Sidebar({ onNavigate, showCloseButton = false, onClose }) {
   const { user, signOut } = useAuth();
+  const [available, setAvailable] = useState(null);
+
+  useEffect(() => {
+    fetchMyCredits()
+      .then((res) => setAvailable(res.available))
+      .catch(() => {}); // the badge is a convenience, not critical — fails silently
+  }, []);
 
   return (
     <div className="flex flex-col h-full">
@@ -72,6 +83,15 @@ export default function Sidebar({ onNavigate, showCloseButton = false, onClose }
       </div>
 
       <div className="px-3 py-3 border-t border-slate-100 shrink-0">
+        {available !== null && (
+          <NavLink
+            to="/billing"
+            onClick={onNavigate}
+            className="flex items-center gap-2 px-2 py-1.5 mb-2 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+          >
+            <Wallet className="w-3.5 h-3.5" /> {available} credits
+          </NavLink>
+        )}
         <div className="flex items-center gap-2.5 px-2 mb-2 min-w-0">
           <span className="w-8 h-8 rounded-full bg-accent-100 text-accent-700 text-xs font-semibold flex items-center justify-center shrink-0">
             {userInitials(user)}

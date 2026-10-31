@@ -395,6 +395,56 @@ export async function uploadPseoKeywords(projectId, file) {
   return data;
 }
 
+// Credits & plans (server/routes/plans.js, credits.js, admin.js). Plan
+// catalog is public (no session needed) — the request still sends
+// whatever auth header is available (harmless either way), same as every
+// other call in this file, so the one function works unchanged whether
+// it's called from the signed-out marketing page or the signed-in Billing
+// page.
+export async function fetchPlans() {
+  const res = await fetch('/api/plans', { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load plans');
+  return res.json();
+}
+
+// The caller's own balance/plan (GET /api/credits/me). Returns
+// { balance, reserved, available, plan: {...} | null, periodEnd }.
+export async function fetchMyCredits() {
+  const res = await fetch('/api/credits/me', { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load credits');
+  return res.json();
+}
+
+// The shared top-up packs, for the Billing page's "Coming soon" row.
+export async function fetchCreditPacks() {
+  const res = await fetch('/api/credits/packs', { headers: await authHeaders() });
+  if (!res.ok) throw new Error('Failed to load credit packs');
+  return res.json();
+}
+
+// Admin-only (server enforces isAdminUser() independently — these just
+// 403 for anyone else). Every plan, active or not, for the assign picker.
+export async function fetchAdminPlans() {
+  const res = await fetch('/api/admin/plans', { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load plans');
+  return data;
+}
+
+// Assigns a plan to a user by email + grants that plan's monthly credits
+// (server/routes/admin.js's POST /plans/assign). Returns { ok, userPlan,
+// grantedCredits }.
+export async function assignPlan(email, planId) {
+  const res = await fetch('/api/admin/plans/assign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ email, planId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to assign plan');
+  return data;
+}
+
 // Custom domains (server/routes/domains.js, CLAUDE.md §15) — connecting a
 // user's own domain (mycompany.com) to a generated site. All four are
 // project/user-scoped server-side same as everything else in this file.

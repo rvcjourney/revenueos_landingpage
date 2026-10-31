@@ -8,6 +8,7 @@ import Projects from './pages/Projects.jsx';
 import NewProject from './pages/NewProject.jsx';
 import ProjectDetail from './pages/ProjectDetail.jsx';
 import Settings from './pages/Settings.jsx';
+import Billing from './pages/Billing.jsx';
 import HelpSupport from './pages/HelpSupport.jsx';
 import PseoPlan from './pages/PseoPlan.jsx';
 import PseoPages from './pages/PseoPages.jsx';
@@ -115,6 +116,16 @@ export default function App() {
             <RequireAuth>
               <AppLayout>
                 <Settings />
+              </AppLayout>
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/billing"
+          element={
+            <RequireAuth>
+              <AppLayout>
+                <Billing />
               </AppLayout>
             </RequireAuth>
           }

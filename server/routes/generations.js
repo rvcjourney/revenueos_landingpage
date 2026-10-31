@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import multer from 'multer';
 import { supabase } from '../lib/supabase.js';
 import { validateLogoFile, uploadLogo } from '../lib/logo.js';
@@ -211,7 +212,11 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
   // flat theme price, never multiplied by page count (unlike edit). A
   // theme edit is always ONE charge for the whole request, regardless of
   // how many pages get re-rendered — see the per-return settlement below.
-  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'theme' });
+  // requestId: a fresh UUID per request, since generationId is reused
+  // across every future theme edit against this same generation — without
+  // it, every theme edit on a given generation would collide on the same
+  // idempotency key (see credits.js's own comment).
+  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'theme', requestId: randomUUID() });
 
   await setEditStatus(generationId, gen.stage, 'running', { subStage: 'Applying the new theme…' });
 
@@ -730,8 +735,10 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   // check above has already run, so a 400 for an unsupported chrome/
   // missing file is never charged. Logo replace makes no AI call at all
   // (pure Storage upload + deterministic re-stamp below) — its price is
-  // flat and nominal, not cost recovery.
-  const creditHandle = await reserveCredits({ userId: req.user.id, projectId: gen.project_id, generationId, action: 'logo' });
+  // flat and nominal, not cost recovery. requestId: a fresh UUID per
+  // request — generationId is reused across every future logo replace
+  // against this same generation, same reason as edit/theme above.
+  const creditHandle = await reserveCredits({ userId: req.user.id, projectId: gen.project_id, generationId, action: 'logo', requestId: randomUUID() });
 
   const warnings = [];
   const uploadedUrl = await uploadLogo(file, gen.project_id, warnings);
@@ -1038,8 +1045,11 @@ router.post('/:id/edit', async (req, res) => {
   // Reserved here — after confirming the page actually exists (so a
   // request that was always going to 400 above is never charged), before
   // the paid editHtmlPage() call below. Single page = 1x the edit price,
-  // always (never multiplied for this branch).
-  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'edit' });
+  // always (never multiplied for this branch). requestId: a fresh UUID
+  // per request — generationId is reused across every future edit against
+  // this same generation, so without this every edit would collide on the
+  // same idempotency key (see credits.js's own comment).
+  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'edit', requestId: randomUUID() });
 
   // stage/stage_status handling: deliberately NOT "reuse preview_ready" as
   // literally suggested, and NOT a brand-new ordinal stage either — traced
@@ -1154,7 +1164,9 @@ router.post('/:id/edit', async (req, res) => {
   // Reserved here — scope is now known, before the per-page edit loop
   // below (the paid work). Provisional: pages = every resolved slug;
   // settled down to however many actually succeeded once the loop finishes.
-  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'edit', pages: scopedSlugs.length });
+  // requestId: a fresh UUID per request, same reason as the single-page
+  // branch above — generationId alone is reused across every future edit.
+  const creditHandle = await reserveCredits({ userId: usageContext.userId, projectId: gen.project_id, generationId, action: 'edit', pages: scopedSlugs.length, requestId: randomUUID() });
 
   const results = [];
   for (const slug of scopedSlugs) {

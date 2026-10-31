@@ -71,16 +71,22 @@ function creditsForAction(actionCredits, action, pages) {
 // useCredits()/returnCredits() below — its shape is deliberately opaque to
 // callers (just pass it back unchanged).
 //
-// shortcut: idempotencyKey is `${generationId}:${action}` as specified, but
-// generationId in this codebase is the STABLE lpb_generations row id reused
-// across every future edit/theme/logo call against that same generation
-// (confirmed: POST /:id/edit never inserts a new row, only updates the
-// existing one's stage_status) — so this key collides across repeated
-// edits on the same generation. Harmless today (shadow mode never checks
-// the key), but will under-charge in enforce mode once a second edit
-// reuses the same key as the first. Revisit before switching lpb_mode to
-// 'enforce' — e.g. by appending a fresh UUID per call.
-export async function reserveCredits({ userId, projectId = null, generationId = null, action, pages = 1 }) {
+// Idempotency key: `${generationId}:${action}` for new_site (one
+// generationId is only ever reserved against once, at insert time, so
+// that pair is already unique per request) — but generationId for
+// edit/theme/logo is the STABLE lpb_generations row id reused across every
+// future edit/theme/logo call against that same generation (confirmed:
+// POST /:id/edit never inserts a new row, only updates the existing one's
+// stage_status), so those three actions take a `requestId` — a UUID the
+// caller generates ONCE at the start of that request and passes to this
+// single reserveCredits() call — appended as `${generationId}:${action}:
+// ${requestId}`, guaranteeing a fresh key every time regardless of how
+// many edits/theme-changes/logo-replaces already happened against this
+// generation. Never regenerate requestId between reserve and use/return
+// within the same request — there's only one reserve call per request, so
+// passing the same requestId in is automatically satisfied as long as
+// callers don't call reserveCredits() a second time for the same attempt.
+export async function reserveCredits({ userId, projectId = null, generationId = null, action, pages = 1, requestId = null }) {
   try {
     const settings = await getSettings();
     const mode = settings.lpb_mode || 'shadow';
@@ -89,7 +95,7 @@ export async function reserveCredits({ userId, projectId = null, generationId = 
     const credits = creditsForAction(settings.lpb_action_credits, action, pages);
 
     if (mode === 'enforce') {
-      const idempotencyKey = `${generationId}:${action}`;
+      const idempotencyKey = requestId ? `${generationId}:${action}:${requestId}` : `${generationId}:${action}`;
       const { data, error } = await supabase.rpc('credit_reserve', {
         p_user: userId,
         p_credits: credits,

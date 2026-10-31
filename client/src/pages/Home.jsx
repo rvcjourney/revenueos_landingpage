@@ -10,19 +10,23 @@ import {
   Wand2,
   Link2,
   CheckCircle2,
+  Check,
   Menu,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { fetchPlans } from '../api.js';
 
 // Public marketing homepage — rendered at "/" for a signed-out visitor
 // (see App.jsx's RootRoute). Every capability described below is real and
 // already shipped in this exact codebase (server/routes/generate.js,
 // lib/githubSync.js, lib/deploy.js, lib/imagePipeline.js, lib/domain.js —
 // see CLAUDE.md §6/§7/§15). Nothing here describes PSEO, analytics,
-// pricing, templates, integrations, or any other unbuilt feature beyond the
-// one plain external link below — those are deliberately left off per the
-// current product scope.
+// templates, integrations, or any other unbuilt feature beyond the one
+// plain external link below — those are deliberately left off per the
+// current product scope. Pricing (below) IS real as of the credit-system
+// work — it reads the live plan catalog from GET /api/plans
+// (server/routes/plans.js), never hardcoded here.
 //
 // "Optimize Existing Website" is a plain link to the separately-deployed
 // PSEO/QuickSEO product (pseo-agent, https://pseo.b2botix.ai/) for a visitor
@@ -121,6 +125,13 @@ function NavLink({ href, onClick, children }) {
 export default function Home() {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [plans, setPlans] = useState([]);
+
+  useEffect(() => {
+    fetchPlans()
+      .then((res) => setPlans(res.plans || []))
+      .catch(() => {}); // pricing section just renders empty if this fails — not worth a visible error on a marketing page
+  }, []);
 
   function scrollTo(e, id) {
     e.preventDefault();
@@ -144,6 +155,9 @@ export default function Home() {
             <NavLink href="#features">Features</NavLink>
             <NavLink href="#how-it-works" onClick={(e) => scrollTo(e, 'how-it-works')}>
               How It Works
+            </NavLink>
+            <NavLink href="#pricing" onClick={(e) => scrollTo(e, 'pricing')}>
+              Pricing
             </NavLink>
             <NavLink href="#workflow" onClick={(e) => scrollTo(e, 'workflow')}>
               Under the Hood
@@ -187,6 +201,9 @@ export default function Home() {
             </a>
             <a href="#how-it-works" onClick={(e) => scrollTo(e, 'how-it-works')} className="block text-sm font-medium text-gray-600">
               How It Works
+            </a>
+            <a href="#pricing" onClick={(e) => scrollTo(e, 'pricing')} className="block text-sm font-medium text-gray-600">
+              Pricing
             </a>
             <a href="#workflow" onClick={(e) => scrollTo(e, 'workflow')} className="block text-sm font-medium text-gray-600">
               Under the Hood
@@ -332,6 +349,53 @@ export default function Home() {
           </div>
         </div>
       </section>
+
+      {/* Pricing — reads the live plan catalog (GET /api/plans), never
+          hardcoded. Renders nothing if the fetch fails or is still
+          pending, rather than a loading skeleton — this is a marketing
+          page, not a product surface a visitor needs to wait on. */}
+      {plans.length > 0 && (
+        <section id="pricing" className="py-20 px-5 sm:px-6 bg-gray-50/60 border-y border-gray-100">
+          <div className="max-w-5xl mx-auto">
+            <div className="text-center mb-14 max-w-lg mx-auto">
+              <h2 className="font-['DM_Serif_Display',Georgia,serif] text-3xl sm:text-4xl text-gray-900 mb-3">
+                Simple, credit-based pricing
+              </h2>
+              <p className="text-gray-500">Pick a plan, get monthly credits, use them on sites, edits, and theme changes.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 max-w-2xl mx-auto">
+              {plans.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="p-6 border border-gray-200 rounded-[8px] bg-white hover:border-blue-200 hover:shadow-[0_1px_2px_0_rgb(15_23_42_/_0.04),0_1px_3px_0_rgb(15_23_42_/_0.06)] transition-all duration-150"
+                >
+                  <h3 className="font-semibold text-gray-900 mb-1">{plan.name}</h3>
+                  <p className="text-3xl font-semibold text-gray-900 mb-1">
+                    ₹{plan.price_inr.toLocaleString('en-IN')}
+                    <span className="text-sm font-normal text-gray-400">/mo</span>
+                  </p>
+                  <p className="text-sm text-gray-500 mb-5">{plan.monthly_credits} credits every month</p>
+                  <ul className="space-y-2 mb-6 text-sm text-gray-600">
+                    <li className="flex items-center gap-2">
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0" /> AI-built landing pages &amp; edits
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check className={`w-4 h-4 shrink-0 ${plan.includes_seo ? 'text-emerald-600' : 'text-gray-300'}`} />
+                      <span className={plan.includes_seo ? '' : 'text-gray-400'}>SEO content pipeline{plan.includes_seo ? '' : ' (not included)'}</span>
+                    </li>
+                  </ul>
+                  <button
+                    onClick={() => navigate('/login')}
+                    className="w-full px-4 py-2.5 bg-blue-600 text-white text-sm font-medium rounded-[6px] hover:bg-blue-700 active:bg-blue-800 transition-colors"
+                  >
+                    Get Started
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Under-the-hood pipeline — the real generation/deploy pipeline,
           presented as a simple horizontal step-track. Distinct from the

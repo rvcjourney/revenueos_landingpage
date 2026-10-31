@@ -8,14 +8,16 @@ import { supabase } from './supabase.js';
 // budgeting. Sourced from third-party pricing aggregators at the time this
 // was written (not Anthropic's/Google's own pricing page directly) — see
 // the investigation that preceded this file for the exact figures used:
-// Claude Sonnet 4.6 $3/$15 per 1M in/out, cache write 1.25x input, cache
-// read 0.1x input; Gemini 2.5 Flash Image ~$0.039/image.
+// Claude Sonnet 4.6 $3/$15 per 1M in/out, cache write 1.25x input for the
+// 5-minute TTL / 2x input for the 1-hour TTL, cache read 0.1x input;
+// Gemini 2.5 Flash Image ~$0.039/image.
 export const PRICING = {
   'claude-sonnet-4-6': {
     provider: 'anthropic',
     inputPerM: 3,
     outputPerM: 15,
-    cacheWritePerM: 3 * 1.25,
+    cacheWrite5mPerM: 3 * 1.25,
+    cacheWrite1hPerM: 3 * 2,
     cacheReadPerM: 3 * 0.1,
   },
   'gemini-2.5-flash-image': {
@@ -24,14 +26,29 @@ export const PRICING = {
   },
 };
 
-export function computeCostUsd(model, { inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens, images } = {}) {
+// `cacheWriteTokens` is the old, TTL-less aggregate (still how every call
+// site that doesn't use cache_control reports its — always-zero — cache
+// write figure, and how a caller without the real per-TTL breakdown falls
+// back). `cacheWrite5mTokens`/`cacheWrite1hTokens` are the real split, read
+// by the caller from the Anthropic response's `usage.cache_creation.
+// ephemeral_5m_input_tokens`/`ephemeral_1h_input_tokens` — when either is
+// non-null, the split is trusted and priced at each TTL's own rate;
+// `cacheWriteTokens` is then IGNORED for pricing (it's just the sum of the
+// two and would double-count). When neither is given, `cacheWriteTokens`
+// falls back to the 5-minute rate — the correct behavior for every call
+// site that predates the 1-hour TTL work and has no way to report a split.
+export function computeCostUsd(model, { inputTokens, outputTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens, cacheReadTokens, images } = {}) {
   const p = PRICING[model];
   if (!p) return 0;
   if (p.perImage != null) return (Number(images) || 0) * p.perImage;
+  const hasSplit = cacheWrite5mTokens != null || cacheWrite1hTokens != null;
+  const cacheWriteCost = hasSplit
+    ? ((Number(cacheWrite5mTokens) || 0) / 1e6) * (p.cacheWrite5mPerM || 0) + ((Number(cacheWrite1hTokens) || 0) / 1e6) * (p.cacheWrite1hPerM || 0)
+    : ((Number(cacheWriteTokens) || 0) / 1e6) * (p.cacheWrite5mPerM || 0);
   return (
     ((Number(inputTokens) || 0) / 1e6) * p.inputPerM +
     ((Number(outputTokens) || 0) / 1e6) * p.outputPerM +
-    ((Number(cacheWriteTokens) || 0) / 1e6) * (p.cacheWritePerM || 0) +
+    cacheWriteCost +
     ((Number(cacheReadTokens) || 0) / 1e6) * (p.cacheReadPerM || 0)
   );
 }
@@ -50,6 +67,18 @@ export function computeCostUsd(model, { inputTokens, outputTokens, cacheWriteTok
 // OTHER meta fields the caller also passed (e.g. `error`). `attempt`
 // defaults to 1 (every call is attempt 1 unless a caller says otherwise);
 // `retryReason` is only ever present from attempt 2 on.
+//
+// `cacheWrite5mTokens`/`cacheWrite1hTokens` (optional, both default null) —
+// the real per-TTL cache-write split, read by the caller straight off the
+// Anthropic response's `usage.cache_creation.ephemeral_5m_input_tokens`/
+// `ephemeral_1h_input_tokens` (only meaningful for a call that actually set
+// cache_control; every other call site simply never passes these, same as
+// not passing cacheWriteTokens itself). No new DB column for this — the
+// existing `cache_write_tokens` column keeps storing the plain total
+// (5m + 1h, same meaning it always had), and the split itself is folded
+// into `meta.cache_write_5m_tokens`/`meta.cache_write_1h_tokens` only when
+// actually provided, so a row with no cache_control stays exactly as
+// uncluttered as before this feature existed.
 export async function recordUsage({
   userId = null,
   projectId = null,
@@ -61,6 +90,8 @@ export async function recordUsage({
   inputTokens = null,
   outputTokens = null,
   cacheWriteTokens = null,
+  cacheWrite5mTokens = null,
+  cacheWrite1hTokens = null,
   cacheReadTokens = null,
   images = null,
   attempt = 1,
@@ -68,8 +99,15 @@ export async function recordUsage({
   meta = null,
 } = {}) {
   try {
-    const cost = computeCostUsd(model, { inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens, images });
-    const fullMeta = { attempt, ...(retryReason ? { retry_reason: retryReason } : {}), ...(meta || {}) };
+    const cost = computeCostUsd(model, { inputTokens, outputTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens, cacheReadTokens, images });
+    const hasSplit = cacheWrite5mTokens != null || cacheWrite1hTokens != null;
+    const totalCacheWriteTokens = hasSplit ? (Number(cacheWrite5mTokens) || 0) + (Number(cacheWrite1hTokens) || 0) : cacheWriteTokens;
+    const fullMeta = {
+      attempt,
+      ...(retryReason ? { retry_reason: retryReason } : {}),
+      ...(hasSplit ? { cache_write_5m_tokens: cacheWrite5mTokens, cache_write_1h_tokens: cacheWrite1hTokens } : {}),
+      ...(meta || {}),
+    };
     const { error } = await supabase.from('lpb_usage_events').insert({
       user_id: userId,
       project_id: projectId,
@@ -80,7 +118,7 @@ export async function recordUsage({
       model,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
-      cache_write_tokens: cacheWriteTokens,
+      cache_write_tokens: totalCacheWriteTokens,
       cache_read_tokens: cacheReadTokens,
       images,
       cost_usd: Number.isFinite(cost) ? Number(cost.toFixed(5)) : 0,

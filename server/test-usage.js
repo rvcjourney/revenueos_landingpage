@@ -21,10 +21,29 @@ function assertClose(actual, expected, label) {
   assertClose(cost, PRICING[MODEL].inputPerM + PRICING[MODEL].outputPerM, 'plain in/out (1M+1M tokens)');
 }
 
-// 2. with cache write
+// 2. with cache write — no split given, falls back to the 5m rate (the
+// pre-1h-TTL behavior, still exercised by every call site that doesn't
+// read usage.cache_creation)
 {
   const cost = computeCostUsd(MODEL, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1_000_000 });
-  assertClose(cost, PRICING[MODEL].cacheWritePerM, 'cache write (1M tokens)');
+  assertClose(cost, PRICING[MODEL].cacheWrite5mPerM, 'cache write, no split (1M tokens, falls back to 5m rate)');
+}
+
+// 2b. with the real 5m/1h split (e.g. one page build's cache write landing
+// partly in a fresh 1h entry, partly topping up an existing 5m one)
+{
+  const cost = computeCostUsd(MODEL, { inputTokens: 0, outputTokens: 0, cacheWrite5mTokens: 1_000_000, cacheWrite1hTokens: 0 });
+  assertClose(cost, PRICING[MODEL].cacheWrite5mPerM, 'cache write split, all 5m (1M tokens)');
+}
+{
+  const cost = computeCostUsd(MODEL, { inputTokens: 0, outputTokens: 0, cacheWrite5mTokens: 0, cacheWrite1hTokens: 1_000_000 });
+  assertClose(cost, PRICING[MODEL].cacheWrite1hPerM, 'cache write split, all 1h (1M tokens)');
+}
+{
+  // split present but cacheWriteTokens (the old aggregate) ALSO given —
+  // the split must win, never double-count by also adding the aggregate
+  const cost = computeCostUsd(MODEL, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 2_000_000, cacheWrite5mTokens: 1_000_000, cacheWrite1hTokens: 1_000_000 });
+  assertClose(cost, PRICING[MODEL].cacheWrite5mPerM + PRICING[MODEL].cacheWrite1hPerM, 'cache write split wins over aggregate, no double-counting');
 }
 
 // 3. with cache read

@@ -91,13 +91,23 @@ LAYOUT BALANCE: more broadly, whenever any section places two sibling columns or
 // non-beta surface is a type-declaration gap only, irrelevant to this
 // plain-JS codebase, which sends whatever object shape it's given over
 // HTTP regardless of what the SDK's .d.ts file declares.
+//
+// ttl: '1h' (also GA, same no-beta-header/no-SDK-upgrade reasoning) —
+// confirmed necessary from real production data: two edits on the same
+// project 5.5 minutes apart both showed cache_write>0/cache_read=0, i.e.
+// every real call is landing past the default 5-minute TTL, so the 5m
+// default was never actually being read back. The 1h write costs 2x input
+// (vs 1.25x for 5m) but pays for itself after just one read within the
+// hour, which is the overwhelmingly common case for both the generation
+// pipeline (many sequential pages, minutes apart) and "make changes"/theme
+// edits (user-paced, often >5 minutes between edits).
 async function buildSystemPrompt() {
   const skillText = await loadSkillText();
   return [
     {
       type: 'text',
       text: `${skillText}\n\n${OPERATING_MODE_BLOCK}`,
-      cache_control: { type: 'ephemeral' },
+      cache_control: { type: 'ephemeral', ttl: '1h' },
     },
   ];
 }
@@ -558,6 +568,8 @@ export async function buildHtmlPage({ page, pageContent, plan, sharedContext, pr
       inputTokens: u.input_tokens ?? null,
       outputTokens: u.output_tokens ?? null,
       cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheWrite5mTokens: u.cache_creation?.ephemeral_5m_input_tokens ?? null,
+      cacheWrite1hTokens: u.cache_creation?.ephemeral_1h_input_tokens ?? null,
       cacheReadTokens: u.cache_read_input_tokens ?? null,
     });
   }
@@ -810,6 +822,8 @@ export async function buildSharedChrome({ plan, projectId, logoUrl, config, sing
       inputTokens: u.input_tokens ?? null,
       outputTokens: u.output_tokens ?? null,
       cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheWrite5mTokens: u.cache_creation?.ephemeral_5m_input_tokens ?? null,
+      cacheWrite1hTokens: u.cache_creation?.ephemeral_1h_input_tokens ?? null,
       cacheReadTokens: u.cache_read_input_tokens ?? null,
     });
   }
@@ -1594,6 +1608,8 @@ export async function editHtmlPage({ existingHtml, editInstruction, plan, projec
       inputTokens: u.input_tokens ?? null,
       outputTokens: u.output_tokens ?? null,
       cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheWrite5mTokens: u.cache_creation?.ephemeral_5m_input_tokens ?? null,
+      cacheWrite1hTokens: u.cache_creation?.ephemeral_1h_input_tokens ?? null,
       cacheReadTokens: u.cache_read_input_tokens ?? null,
     });
   }
@@ -1725,6 +1741,8 @@ export async function applyThemeToPage({ existingHtml, plan, projectId, logoUrl,
       inputTokens: u.input_tokens ?? null,
       outputTokens: u.output_tokens ?? null,
       cacheWriteTokens: u.cache_creation_input_tokens ?? null,
+      cacheWrite5mTokens: u.cache_creation?.ephemeral_5m_input_tokens ?? null,
+      cacheWrite1hTokens: u.cache_creation?.ephemeral_1h_input_tokens ?? null,
       cacheReadTokens: u.cache_read_input_tokens ?? null,
     });
   }

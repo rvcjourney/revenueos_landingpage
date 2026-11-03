@@ -892,9 +892,9 @@ export async function buildSharedChrome({ plan, projectId, logoUrl, config, sing
 // service/process), same cross-boundary duplication convention as
 // DOMAIN_SUFFIX in lib/deploy.js/pseo/publishPage.js/routes/webhooks.js.
 export const CHROME_MARKER = {
-  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block -->', end: '<!-- lpb-head:end -->' },
-  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block -->', end: '<!-- lpb-header:end -->' },
-  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block -->', end: '<!-- lpb-footer:end -->' },
+  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-head:end -->' },
+  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-header:end -->' },
+  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-footer:end -->' },
 };
 
 function escapeRegExp(str) {

@@ -1,5 +1,11 @@
 # Editing header, footer, and head code directly in a client repo
 
+> **The code between `lpb-*` markers in a page file is never updated in the
+> repo.** On every deploy, `stampPartials` replaces it with `partials/*.html`
+> in the **LIVE copy only** (and wraps pages that have no markers, such as
+> QuickSEO pages). An old or missing block in a page file is expected —
+> always check the live site, not the file.
+
 This applies to **HTML-gen (static) sites only** — the flat, multi-page
 `.html` sites this app builds by default today (`client-<slug>` repos with
 `index.html`, `about.html`, etc. at the repo root or `appDir`, no `vite.config`,
@@ -13,16 +19,16 @@ Every page in the repo has three marked regions:
 
 ```html
 <head>
-  <!-- lpb-head:start — edit partials/head.html, not this block -->
+  <!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->
   ...
   <!-- lpb-head:end -->
 </head>
 <body>
-  <!-- lpb-header:start — edit partials/header.html, not this block -->
+  <!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->
   ...
   <!-- lpb-header:end -->
   <main>page content</main>
-  <!-- lpb-footer:start — edit partials/footer.html, not this block -->
+  <!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->
   ...
   <!-- lpb-footer:end -->
 </body>
@@ -79,18 +85,18 @@ the auto-detection edge cases below) if the page is already in this shape:
 <html>
 <head>
   <title>Page title</title>
-  <!-- lpb-head:start — edit partials/head.html, not this block -->
+  <!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->
   <!-- lpb-head:end -->
 </head>
 <body>
-  <!-- lpb-header:start — edit partials/header.html, not this block -->
+  <!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->
   <!-- lpb-header:end -->
 
   <main>
     <!-- your page's real content goes here — nothing else on this page is ever touched -->
   </main>
 
-  <!-- lpb-footer:start — edit partials/footer.html, not this block -->
+  <!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->
   <!-- lpb-footer:end -->
 </body>
 </html>

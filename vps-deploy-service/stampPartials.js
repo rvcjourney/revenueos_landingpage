@@ -22,21 +22,46 @@ import path from 'node:path';
 import { pathExists } from './distSnapshot.js';
 
 const CHROME_MARKER = {
-  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-head:end -->' },
-  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-header:end -->' },
-  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-footer:end -->' },
+  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block -->', end: '<!-- lpb-head:end -->' },
+  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block -->', end: '<!-- lpb-header:end -->' },
+  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block -->', end: '<!-- lpb-footer:end -->' },
 };
-
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function markerRegex(marker) {
-  return new RegExp(`${escapeRegExp(marker.start)}[\\s\\S]*?${escapeRegExp(marker.end)}`, 'i');
-}
 
 function wrapBlock(marker, content) {
   return `${marker.start}\n${content.trim()}\n${marker.end}`;
+}
+
+// Matches an lpb-<type> marker block by the TAG alone (lpb-head:start /
+// lpb-head:end, etc.), tolerant of ANY trailing comment text after the
+// tag — NOT the exact current CHROME_MARKER.start/.end strings. This is
+// the fix for a real production bug: when CHROME_MARKER's wording last
+// changed, this used to match the exact old string, so a page with the
+// now-stale wording was no longer recognized as "already marked" and got
+// a SECOND block auto-inserted alongside the first, unrecognized one
+// (duplicate header/footer live). Matching by tag only means a wording
+// change can never again break detection of an existing marker, no matter
+// how its trailing text is worded.
+//
+// Global, so a page that already carries more than one block of the same
+// type (from that exact bug, already live on some sites) has EVERY
+// occurrence found — see extractAndStripMarkerBlocks() below, which
+// strips them all and lets the caller reinsert exactly one fresh block,
+// collapsing any duplicate set back down to one.
+function markerRegex(type) {
+  return new RegExp(`<!--\\s*lpb-${type}:start\\b[^>]*-->[\\s\\S]*?<!--\\s*lpb-${type}:end\\b[^>]*-->`, 'gi');
+}
+
+// Finds every lpb-<type> marker block in pageHtml and strips them all,
+// reporting where the FIRST one started — so the caller can reinsert
+// exactly one fresh block at that same position regardless of how many
+// (1, or more from the duplication bug) were actually found. Returns null
+// if the page has no marker of this type at all (the normal "needs
+// auto-insert" case).
+function extractAndStripMarkerBlocks(pageHtml, type) {
+  const re = markerRegex(type);
+  const matches = [...pageHtml.matchAll(re)];
+  if (!matches.length) return null;
+  return { stripped: pageHtml.replace(re, ''), firstIndex: matches[0].index };
 }
 
 async function readPartial(partialsDir, fileName) {
@@ -173,8 +198,11 @@ function findHeadInsertionPoint(pageHtml) {
 // than through a temp-directory stampPartials() round trip.
 export function applyHead(pageHtml, headContent) {
   if (headContent === null) return { html: pageHtml, action: null };
-  if (markerRegex(CHROME_MARKER.head).test(pageHtml)) {
-    return { html: pageHtml.replace(markerRegex(CHROME_MARKER.head), wrapBlock(CHROME_MARKER.head, headContent)), action: 'head: stamped' };
+  const existing = extractAndStripMarkerBlocks(pageHtml, 'head');
+  if (existing) {
+    const block = wrapBlock(CHROME_MARKER.head, headContent);
+    const html = existing.stripped.slice(0, existing.firstIndex) + block + existing.stripped.slice(existing.firstIndex);
+    return { html, action: 'head: stamped' };
   }
   const { html: deduped, removedCount } = dedupeOwnHeadContent(pageHtml, headContent);
   const block = wrapBlock(CHROME_MARKER.head, headContent);
@@ -194,10 +222,13 @@ export function applyHead(pageHtml, headContent) {
 // </body> (for footer) is ever touched — never a <header>/<nav>/<footer>
 // nested deeper in the page's own content, which stays untouched along
 // with everything else in <body>.
-function applyHeaderOrFooter(pageHtml, content, { marker, tagNames, position }) {
+export function applyHeaderOrFooter(pageHtml, content, { marker, type, tagNames, position }) {
   if (content === null) return { html: pageHtml, action: null };
-  if (markerRegex(marker).test(pageHtml)) {
-    return { html: pageHtml.replace(markerRegex(marker), wrapBlock(marker, content)), action: `${position}: stamped` };
+  const existing = extractAndStripMarkerBlocks(pageHtml, type);
+  if (existing) {
+    const block = wrapBlock(marker, content);
+    const html = existing.stripped.slice(0, existing.firstIndex) + block + existing.stripped.slice(existing.firstIndex);
+    return { html, action: `${position}: stamped` };
   }
 
   const tagAlt = tagNames.join('|');
@@ -273,11 +304,11 @@ export async function stampPartials(serveDir, log = () => {}) {
       updated = headResult.html;
       if (headResult.action) actions.push(headResult.action);
 
-      const headerResult = applyHeaderOrFooter(updated, headerContent, { marker: CHROME_MARKER.header, tagNames: ['header', 'nav'], position: 'header' });
+      const headerResult = applyHeaderOrFooter(updated, headerContent, { marker: CHROME_MARKER.header, type: 'header', tagNames: ['header', 'nav'], position: 'header' });
       updated = headerResult.html;
       if (headerResult.action) actions.push(headerResult.action);
 
-      const footerResult = applyHeaderOrFooter(updated, footerContent, { marker: CHROME_MARKER.footer, tagNames: ['footer'], position: 'footer' });
+      const footerResult = applyHeaderOrFooter(updated, footerContent, { marker: CHROME_MARKER.footer, type: 'footer', tagNames: ['footer'], position: 'footer' });
       updated = footerResult.html;
       if (footerResult.action) actions.push(footerResult.action);
 

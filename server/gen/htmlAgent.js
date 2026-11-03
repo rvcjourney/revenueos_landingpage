@@ -892,17 +892,36 @@ export async function buildSharedChrome({ plan, projectId, logoUrl, config, sing
 // service/process), same cross-boundary duplication convention as
 // DOMAIN_SUFFIX in lib/deploy.js/pseo/publishPage.js/routes/webhooks.js.
 export const CHROME_MARKER = {
-  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-head:end -->' },
-  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-header:end -->' },
-  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->', end: '<!-- lpb-footer:end -->' },
+  head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block -->', end: '<!-- lpb-head:end -->' },
+  header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block -->', end: '<!-- lpb-header:end -->' },
+  footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block -->', end: '<!-- lpb-footer:end -->' },
 };
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// Exact-text matching — still used for GA_PARTIAL_MARKER below (a marker
+// INSIDE partials/head.html itself, never written into a live page, so
+// the wording-drift bug chromeMarkerBlockRegex() below exists to fix
+// doesn't apply to it).
 function markerBlockRegex(marker) {
   return new RegExp(`\\s*${escapeRegExp(marker.start)}[\\s\\S]*?${escapeRegExp(marker.end)}\\s*`, 'i');
+}
+
+// Matches an lpb-<type> marker block (type: 'head'/'header'/'footer') by
+// the TAG alone, tolerant of ANY trailing comment text — NOT the exact
+// current CHROME_MARKER.start/.end strings. Fixes a real production bug:
+// when CHROME_MARKER's wording last changed, exact-text matching no
+// longer recognized a page's existing (now-stale-worded) marker, so a
+// studio-side edit/theme/logo-replace re-stamp inserted a SECOND block
+// alongside the unrecognized first one — duplicate header/footer live.
+// Global, so a page already carrying more than one block of the same type
+// (from that bug) has every occurrence found; stripInjectedChrome()/
+// stripInjectedAnalytics() below strip them all before a fresh single
+// block is reinserted, collapsing any duplicate set back down to one.
+function chromeMarkerBlockRegex(type) {
+  return new RegExp(`\\s*<!--\\s*lpb-${type}:start\\b[^>]*-->[\\s\\S]*?<!--\\s*lpb-${type}:end\\b[^>]*-->\\s*`, 'gi');
 }
 
 function wrapInMarker(marker, content) {
@@ -912,9 +931,11 @@ function wrapInMarker(marker, content) {
 // True once a page carries the partials markers (freshly generated under
 // this feature, or migrated by server/migrate-html-gen-partials.js) — used
 // by that migration script to skip a page it's already touched, so
-// re-running it is a safe no-op rather than double-wrapping.
+// re-running it is a safe no-op rather than double-wrapping. Tag-only
+// matching (chromeMarkerBlockRegex(), see its own comment) — recognizes a
+// marker regardless of its exact trailing wording.
 export function hasChromeMarkers(pageHtml) {
-  return typeof pageHtml === 'string' && pageHtml.includes(CHROME_MARKER.header.start) && pageHtml.includes(CHROME_MARKER.footer.start);
+  return typeof pageHtml === 'string' && chromeMarkerBlockRegex('header').test(pageHtml) && chromeMarkerBlockRegex('footer').test(pageHtml);
 }
 
 // Exported for server/migrate-html-gen-partials.js's own safety-net check
@@ -929,8 +950,8 @@ export function stripInjectedChrome(pageHtml) {
   // not leave one behind, or repeated stamp/strip cycles accumulate a
   // blank line each time. Same symmetry the original (pre-marker) strip
   // below already relied on for its own idempotency.
-  let result = pageHtml.replace(markerBlockRegex(CHROME_MARKER.header), '');
-  result = result.replace(markerBlockRegex(CHROME_MARKER.footer), '');
+  let result = pageHtml.replace(chromeMarkerBlockRegex('header'), '');
+  result = result.replace(chromeMarkerBlockRegex('footer'), '');
   // ... then the OLD unmarked, position-anchored form, kept so re-editing a
   // page that predates this feature (not yet migrated) stays idempotent
   // too — exactly the strip this function always did before markers existed.
@@ -1182,7 +1203,7 @@ export function buildHeadPartialContent(existingText, gaId) {
 // that predates this feature stays idempotent too).
 // Exported for the same reason as stripInjectedChrome() above.
 export function stripInjectedAnalytics(pageHtml) {
-  let result = pageHtml.replace(markerBlockRegex(CHROME_MARKER.head), '');
+  let result = pageHtml.replace(chromeMarkerBlockRegex('head'), '');
   result = result.replace(/\s*<!-- lpb-ga:start -->[\s\S]*?<!-- lpb-ga:end -->\s*/gi, '\n');
   return result;
 }

@@ -19,16 +19,16 @@ Every page in the repo has three marked regions:
 
 ```html
 <head>
-  <!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->
+  <!-- lpb-head:start — edit partials/head.html, not this block -->
   ...
   <!-- lpb-head:end -->
 </head>
 <body>
-  <!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->
+  <!-- lpb-header:start — edit partials/header.html, not this block -->
   ...
   <!-- lpb-header:end -->
   <main>page content</main>
-  <!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->
+  <!-- lpb-footer:start — edit partials/footer.html, not this block -->
   ...
   <!-- lpb-footer:end -->
 </body>
@@ -85,18 +85,18 @@ the auto-detection edge cases below) if the page is already in this shape:
 <html>
 <head>
   <title>Page title</title>
-  <!-- lpb-head:start — edit partials/head.html, not this block — repo copy is not updated; live site is -->
+  <!-- lpb-head:start — edit partials/head.html, not this block -->
   <!-- lpb-head:end -->
 </head>
 <body>
-  <!-- lpb-header:start — edit partials/header.html, not this block — repo copy is not updated; live site is -->
+  <!-- lpb-header:start — edit partials/header.html, not this block -->
   <!-- lpb-header:end -->
 
   <main>
     <!-- your page's real content goes here — nothing else on this page is ever touched -->
   </main>
 
-  <!-- lpb-footer:start — edit partials/footer.html, not this block — repo copy is not updated; live site is -->
+  <!-- lpb-footer:start — edit partials/footer.html, not this block -->
   <!-- lpb-footer:end -->
 </body>
 </html>

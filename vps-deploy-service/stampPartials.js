@@ -135,19 +135,51 @@ function dedupeOwnHeadContent(pageHtml, headPartialContent) {
   return { html: pageHtml.slice(0, contentStart) + headInner + pageHtml.slice(closeIdx), removedCount };
 }
 
-// head.html is always inserted right after <head ...> (same anchor
+// Within the <head>...</head> region (if any), finds <meta charset> and
+// <base>, returning the absolute index right after whichever of the two
+// appears LAST in the markup — a charset declaration must stay within the
+// first 1024 bytes of the document per spec, and <base> must precede any
+// relative URL it's meant to apply to, so neither should ever end up
+// pushed down by head.html's own content getting inserted ahead of it.
+// Returns null if there's no <head ...> tag at all (caller prepends to the
+// whole document, same as before); returns the index right after
+// <head ...> itself if neither tag is present (the ORIGINAL, unconditional
+// insertion point — unchanged for that case).
+function findHeadInsertionPoint(pageHtml) {
+  const headOpen = pageHtml.match(/<head[^>]*>/i);
+  if (!headOpen) return null;
+  const afterHeadTag = headOpen.index + headOpen[0].length;
+  const headCloseIdx = pageHtml.search(/<\/head>/i);
+  const headInner = pageHtml.slice(afterHeadTag, headCloseIdx === -1 ? pageHtml.length : headCloseIdx);
+
+  let lastEnd = -1;
+  for (const re of [/<meta\b[^>]*\bcharset\s*=\s*[^>]*>/gi, /<base\b[^>]*>/gi]) {
+    let m;
+    while ((m = re.exec(headInner))) {
+      const end = m.index + m[0].length;
+      if (end > lastEnd) lastEnd = end;
+    }
+  }
+
+  return lastEnd === -1 ? afterHeadTag : afterHeadTag + lastEnd;
+}
+
+// head.html is inserted after <meta charset>/<base> (whichever comes
+// last), or right after <head ...> if neither is present (same anchor
 // server/gen/htmlAgent.js's own injectAnalyticsSnippet() uses) — dedup
 // first, so an outside tool's own duplicate GA/GSC tag never ends up
-// sitting alongside the partial's copy.
-function applyHead(pageHtml, headContent) {
+// sitting alongside the partial's copy. Exported for test-stampPartials.js
+// — a pure function, no filesystem I/O, so it's tested directly rather
+// than through a temp-directory stampPartials() round trip.
+export function applyHead(pageHtml, headContent) {
   if (headContent === null) return { html: pageHtml, action: null };
   if (markerRegex(CHROME_MARKER.head).test(pageHtml)) {
     return { html: pageHtml.replace(markerRegex(CHROME_MARKER.head), wrapBlock(CHROME_MARKER.head, headContent)), action: 'head: stamped' };
   }
   const { html: deduped, removedCount } = dedupeOwnHeadContent(pageHtml, headContent);
-  const hasHeadTag = /<head[^>]*>/i.test(deduped);
   const block = wrapBlock(CHROME_MARKER.head, headContent);
-  const inserted = hasHeadTag ? deduped.replace(/<head[^>]*>/i, (m) => `${m}\n${block}\n`) : `${block}\n${deduped}`;
+  const insertAt = findHeadInsertionPoint(deduped);
+  const inserted = insertAt === null ? `${block}\n${deduped}` : `${deduped.slice(0, insertAt)}\n${block}\n${deduped.slice(insertAt)}`;
   return {
     html: inserted,
     action: removedCount ? `head: auto-inserted (removed ${removedCount} duplicate GA/GSC tag(s))` : 'head: auto-inserted',

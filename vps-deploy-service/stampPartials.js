@@ -21,7 +21,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathExists } from './distSnapshot.js';
 
-const CHROME_MARKER = {
+// Exported so client-tools/preview-src.js (the local preview server) can
+// pass the exact same marker objects into applyHeaderOrFooter() — no
+// second copy of this text to drift out of sync (see CHROME_MARKER's own
+// sibling in server/gen/htmlAgent.js for why that already matters once).
+export const CHROME_MARKER = {
   head: { start: '<!-- lpb-head:start — edit partials/head.html, not this block -->', end: '<!-- lpb-head:end -->' },
   header: { start: '<!-- lpb-header:start — edit partials/header.html, not this block -->', end: '<!-- lpb-header:end -->' },
   footer: { start: '<!-- lpb-footer:start — edit partials/footer.html, not this block -->', end: '<!-- lpb-footer:end -->' },
@@ -64,7 +68,11 @@ function extractAndStripMarkerBlocks(pageHtml, type) {
   return { stripped: pageHtml.replace(re, ''), firstIndex: matches[0].index };
 }
 
-async function readPartial(partialsDir, fileName) {
+// Exported so client-tools/preview-src.js (the local preview server) reads
+// partials/*.html the exact same way this file does — no second copy of
+// this (trivial, but still a real behavior: missing-is-null, not an
+// error) logic to drift out of sync.
+export async function readPartial(partialsDir, fileName) {
   try {
     return await fs.readFile(path.join(partialsDir, fileName), 'utf8');
   } catch {

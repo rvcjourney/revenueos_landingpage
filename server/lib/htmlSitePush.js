@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
 import { runExclusiveForProject, ensureRepo, GITHUB_API, githubHeaders } from './githubSync.js';
@@ -90,6 +91,40 @@ export async function fetchRepoTreePaths(org, repoName) {
   }
 }
 
+// Absolute path to client-tools/shipped/ (the bundled local-preview tool —
+// see client-tools/build.js) regardless of this process's cwd.
+const SHIPPED_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'client-tools', 'shipped');
+
+// The local partials-preview tool, pushed into every HTML-gen client repo
+// alongside its own generated pages — reads client-tools/shipped/'s
+// already-built files directly (never re-bundles here; that only happens
+// via `npm run build:lpb-preview`, see client-tools/build.js) so this is
+// always byte-for-byte whatever was last built. Idempotent to call on
+// every push, not just a repo's very first one — re-pushing the same
+// unchanged content is harmless, and there's no cheap way to tell "is
+// this the very first push" from here without an extra GitHub API round
+// trip that isn't worth it for 2 small, rarely-changing files. Never
+// throws — a missing/unbuilt shipped/ directory (e.g. a dev checkout that
+// hasn't run the build yet) just means these 2 files are skipped for this
+// push, logged clearly, rather than failing the whole site push over a
+// developer-tooling file.
+async function localPreviewFiles(generationId) {
+  const entries = [
+    { from: 'preview.js', to: '.lpb/preview.js' },
+    { from: 'README-PREVIEW.md', to: 'README-PREVIEW.md' },
+  ];
+  const files = [];
+  for (const { from, to } of entries) {
+    try {
+      const content = await fs.readFile(path.join(SHIPPED_DIR, from), 'utf8');
+      files.push({ path: to, content });
+    } catch (err) {
+      console.error(`[gen:${generationId}:github_sync] could not read client-tools/shipped/${from} — skipping ${to} for this push: ${err.message}`);
+    }
+  }
+  return files;
+}
+
 // Pushes an already-on-disk html-site/ directory to GitHub and continues the
 // generator-agnostic downstream chain (validation -> image_verification ->
 // deployment -> live, all inside runValidation() itself, { static: true }).
@@ -99,7 +134,7 @@ export async function fetchRepoTreePaths(org, repoName) {
 // convention as generate.js's own runHtmlGenBuild().
 export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir }) {
   try {
-    const files = await collectSiteFiles(siteDir, siteDir);
+    const files = [...(await collectSiteFiles(siteDir, siteDir)), ...(await localPreviewFiles(generationId))];
     if (!files.some((f) => f.path.endsWith('.html'))) {
       await setStage(generationId, 'github_sync', 'failed', 'No HTML files were produced to push');
       return;

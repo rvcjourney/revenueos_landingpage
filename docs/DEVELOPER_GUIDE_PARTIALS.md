@@ -73,6 +73,31 @@ right before Caddy is told about the new build — so pushing to `main` (which
 triggers a redeploy automatically) is enough; there's no separate "re-stamp"
 step to run yourself.
 
+## Local preview
+
+You don't have to push and redeploy just to see what a `partials/*.html`
+change will look like. Every site repo with a `partials/` folder also has
+`.lpb/preview.js` and a `README-PREVIEW.md` at its root — a single-file,
+zero-dependency local server:
+
+```
+node .lpb/preview.js
+```
+
+Open the URL it prints (`http://localhost:5500` by default, or the next
+free port). Every `.html` request is read fresh from disk and stamped
+in memory on the spot, using the exact same stamping code the real deploy
+runs (bundled in, not a rewrite) — it **never writes to disk**, so editing
+`partials/head.html`/`header.html`/`footer.html` (or the page itself) and
+refreshing the browser always shows the latest version. Push to `main`
+once you're happy; the real deploy stamps the same way.
+
+If a repo doesn't have `.lpb/preview.js` yet (an older site, from before
+this existed), it hasn't been migrated — ask whoever runs
+`server/migrate-add-lpb-preview.js` to add it, or add a `partials/` folder
+through studio first (see "If a site has no `partials/` folder" below),
+which brings a new site up to date automatically.
+
 ## Pushing a page from an outside tool (e.g. PSEO)
 
 If a separate tool pushes `.html` pages directly into a client repo that

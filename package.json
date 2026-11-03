@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "dev": "concurrently -n server,client -c blue,green \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
-    "install:all": "npm install --prefix server && npm install --prefix client"
+    "install:all": "npm install --prefix server && npm install --prefix client",
+    "build:lpb-preview": "npm run build --prefix client-tools"
   },
   "devDependencies": {
     "concurrently": "^9.0.0"

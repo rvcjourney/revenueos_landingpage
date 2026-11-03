@@ -467,6 +467,17 @@ app.post('/deploy', writeLimiter, async (req, res) => {
       }
       serveDir = buildDir;
       log(slug, `static passthrough — serving directly from ${serveDir}, no build step`);
+
+      // Local-preview tooling (client-tools/ in the main app's repo,
+      // shipped as .lpb/preview.js) lives in the client repo for a
+      // DEVELOPER's own machine to run — never meant to be served
+      // publicly. Static passthrough serves the cloned repo
+      // directly (serveDir IS the repo), so this is the one spot that
+      // actually needs to strip it before Caddy is ever pointed at
+      // serveDir. A repo with no .lpb/ at all (not yet migrated, or an
+      // older site) is an unconditional no-op — fs.rm's force:true never
+      // errors on a path that doesn't exist.
+      await fs.rm(path.join(serveDir, '.lpb'), { recursive: true, force: true });
     } else {
       serveDir = await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
     }

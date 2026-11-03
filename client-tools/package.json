@@ -1,0 +1,12 @@
+{
+  "name": "lpb-client-tools",
+  "private": true,
+  "type": "module",
+  "description": "Build tooling for client-repo-facing developer tools — currently just the local partials preview server (preview-src.js, bundled by build.js into shipped/preview.js, which gets copied into each generated site's own repo at .lpb/preview.js). Not part of this app's own runtime.",
+  "scripts": {
+    "build": "node build.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

@@ -2,7 +2,7 @@ import { supabase } from '../lib/supabase.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import { validateDomain } from '../lib/domain.js';
 import { verifyDomainDns } from '../lib/dnsVerify.js';
-import { updateDomainMapping, removeDomainMapping, reconcileAllMappings } from '../lib/customDomainMapping.js';
+import { updateDomainMapping, removeDomainMapping, reconcileAllMappings, saveLastError } from '../lib/customDomainMapping.js';
 import { triggerCaddyRegen } from '../lib/deploy.js';
 import { isAdminUser } from '../lib/admin.js';
 import { logger } from '../lib/logger.js';
@@ -59,45 +59,70 @@ export async function askHandler(req, res) {
       return res.status(403).end();
     }
 
-    // Flip pending's terminal "verified but not yet serving" state to
-    // active on the first ask that passes — a later ask for an
-    // already-active domain (e.g. a renewal) is a no-op, not a repeated
-    // write every time. This is also the point where the Host->folder
-    // symlink mapping (server/lib/customDomainMapping.js) gets created —
-    // Caddy's real content-serving request for this hostname only happens
-    // AFTER this same ask call approves the TLS handshake, so creating the
-    // mapping synchronously here, before responding, guarantees it already
-    // exists by the time that follow-up request arrives. A failure in
-    // either the status-flip write or the mapping write is logged but does
-    // NOT turn an approved ask into a denial — the domain genuinely IS
-    // verified and about to be served either way; a bookkeeping/mapping
-    // failure here is a problem to fix, not a reason to break TLS for a
-    // legitimate domain (POST /reconcile-mappings below can always rebuild
-    // the mapping afterward).
-    if (data.status === 'dns_verified') {
-      const { error: updateError } = await supabase
-        .from('lpb_custom_domains')
-        .update({ status: 'active' })
-        .eq('id', data.id);
-      if (updateError) {
-        logger.warn(`[domain:ask] approved ${domain} but failed to flip status to active:`, updateError.message);
-      } else {
-        // Fire-and-forget — a full redeploy, must not block this response
-        // (Caddy's TLS handshake is waiting on it). Regenerates the
-        // project's own subdomain Caddy snippet as a redirect to this
-        // domain; see CLAUDE.md's custom-domains section.
-        triggerCaddyRegen(data.project_id);
-      }
-    }
-
+    // Mapping is attempted FIRST, before anything else — this is also the
+    // point where the Host->folder symlink mapping (server/lib/
+    // customDomainMapping.js) gets created — Caddy's real content-serving
+    // request for this hostname only happens AFTER this same ask call
+    // approves the TLS handshake, so creating the mapping synchronously
+    // here, before responding, guarantees it already exists by the time
+    // that follow-up request arrives.
+    //
+    // ORDERING FIX (real production incident, growthtorque.com/
+    // motm-technologies): the status flip to 'active' and the redirect
+    // regen (triggerCaddyRegen — rewrites the project's OWN subdomain
+    // snippet to a pure redirect, which also happens to remove the `root
+    // *` line getSlugServeDir() used to depend on) used to run BEFORE the
+    // mapping was even attempted. A failed mapping still flipped the
+    // domain to 'active' and still redirected real traffic into it — a
+    // 404, invisible to the ask endpoint (which only cares that the
+    // domain is verified, not that it's actually being served). Now:
+    // mapping success is a hard gate for both.
     const mappingResult = await updateDomainMapping(domain, data.project_id).catch((err) => ({
       ok: false,
       error: err?.message || String(err),
     }));
-    if (!mappingResult.ok) {
-      logger.warn(`[domain:ask] approved ${domain} but failed to update its file mapping:`, mappingResult.error);
+
+    if (mappingResult.ok) {
+      // Status flip is its OWN update call, deliberately never combined
+      // with last_error in one payload — see saveLastError()'s own comment
+      // below for why: this must succeed (and triggerCaddyRegen must
+      // fire) even if the last_error COLUMN doesn't exist yet on this
+      // Supabase project (schema.sql not yet applied).
+      const isNewlyVerified = data.status === 'dns_verified';
+      if (isNewlyVerified) {
+        const { error: statusError } = await supabase.from('lpb_custom_domains').update({ status: 'active' }).eq('id', data.id);
+        if (statusError) {
+          logger.warn(`[domain:ask] approved ${domain}, mapping ok, but failed to flip status to active:`, statusError.message);
+        } else {
+          // Fire-and-forget — a full redeploy, must not block this response
+          // (Caddy's TLS handshake is waiting on it). Regenerates the
+          // project's own subdomain Caddy snippet as a redirect to this
+          // domain; see CLAUDE.md's custom-domains section. Only on the
+          // genuine dns_verified -> active transition, not every renewal
+          // ask for an already-active domain.
+          triggerCaddyRegen(data.project_id);
+        }
+      }
+      await saveLastError(data.id, null);
+    } else {
+      // Mapping failed — NEVER flip to active, NEVER trigger the redirect.
+      // The domain stays exactly as it was (dns_verified stays
+      // dns_verified, never falsely promoted); the error is saved so the
+      // dashboard can show "Setup failed" instead of a silent, invisible
+      // 404. domainVerifyJob.js's background sweep retries this
+      // automatically every ~4 minutes until it succeeds.
+      logger.warn(`[domain:ask] approved ${domain} but mapping failed — NOT flipping status or triggering redirect:`, mappingResult.error);
+      await saveLastError(data.id, mappingResult.error);
     }
 
+    // Still a 200 regardless of mappingResult — the domain IS
+    // dns_verified/active per the DB (checked above), which is the ONLY
+    // thing Caddy's on_demand_tls cares about for issuing/RENEWING a
+    // certificate. A mapping hiccup must never turn into a 403 here, or
+    // every one of the existing working custom domains would stop
+    // renewing its cert the moment one transient mapping write failed.
+    // Mapping success only ever gates the status flip + the redirect
+    // regen above, never the cert itself.
     return res.status(200).end();
   } catch (err) {
     // Absolute last-resort safety net — see the function comment above for

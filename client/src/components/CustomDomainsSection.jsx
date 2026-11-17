@@ -119,7 +119,7 @@ function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRem
         )}
       </div>
 
-      {row.status === 'active' && (
+      {row.status === 'active' && !row.last_error && (
         <p className="text-sm text-emerald-600 mt-2">
           ✅ Your site is live at{' '}
           <a
@@ -140,7 +140,16 @@ function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRem
           DNS not detected yet — this can take time. We'll keep checking automatically.
         </p>
       )}
-      {row.status === 'dns_verified' && (
+      {/* A verified/active domain can still have a failed file mapping
+          (e.g. the site hasn't finished its first deploy yet) — last_error
+          being set means the normal "DNS looks good"/"live" message above
+          would be actively misleading, so this replaces it instead of
+          just appending to it. Self-heals automatically within a few
+          minutes (server/lib/domainVerifyJob.js); no action needed here. */}
+      {(row.status === 'dns_verified' || row.status === 'active') && row.last_error && (
+        <p className="text-xs text-amber-600 mt-1.5">Setup failed — retrying automatically: {row.last_error}</p>
+      )}
+      {row.status === 'dns_verified' && !row.last_error && (
         <p className="text-xs text-slate-400 mt-1.5">
           DNS looks good — your site will go live and get HTTPS automatically the next time it's visited.
         </p>

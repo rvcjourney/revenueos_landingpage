@@ -422,3 +422,13 @@ create table if not exists lpb_user_plans (
 );
 alter table lpb_user_plans enable row level security;
 create index if not exists lpb_user_plans_user_idx on lpb_user_plans (user_id);
+
+-- Set whenever the Host->folder symlink mapping (server/lib/
+-- customDomainMapping.js) fails for this domain — the askHandler
+-- (server/routes/domains.js) and the background self-heal sweep
+-- (server/lib/domainVerifyJob.js) both write here, and both clear it back
+-- to null the next time mapping succeeds. Lets the dashboard show
+-- "Setup failed — retrying" for a domain whose DNS is genuinely verified
+-- but whose file mapping isn't resolving yet, instead of a misleadingly
+-- plain "DNS Verified"/"Active" with no visible problem.
+alter table lpb_custom_domains add column if not exists last_error text;

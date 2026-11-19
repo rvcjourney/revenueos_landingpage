@@ -6,6 +6,33 @@
 
 const TLS_MODE = process.env.CADDY_TLS_MODE || 'http01';
 
+// Blocks direct access to non-site files that happen to be sitting in a
+// site's served directory — company source documents (a real incident:
+// https://allureswimmingpools.in/Allure_Swimming_Pools_SEO_PSEO_Landing_
+// Page_Content.docx downloaded directly), this app's own tooling files
+// (README.md, README-PREVIEW.md, package.json/package-lock.json — see
+// client-tools/, CLAUDE.md's local-preview section), and dotfiles/VCS/
+// dependency directories if a repo ever carries one. Caddy's file_server
+// has no concept of "this file isn't part of the site" — it serves
+// anything readable under `root`, so this has to be an explicit deny.
+// PDFs and images are deliberately NOT in this list — a site may
+// legitimately link a real brochure/PDF or image asset.
+// Caddy's path matcher has only one wildcard, `*` — there is no separate
+// `**` form, and a leading `*` already matches across `/` (it's a true
+// suffix match, any depth), so `*.docx` alone catches both a root-level
+// file and a nested one; no need to list each glob twice.
+// One shared constant so this snippet can never drift between the
+// per-slug subdomain configs below and the custom-domains catch-all
+// (vps-deploy-service/custom-domains.caddy, a plain text file this
+// module can't import into — if either copy ever changes, change both,
+// same cross-file-boundary convention as DOMAIN_SUFFIX/CHROME_MARKER
+// elsewhere in this codebase).
+const BLOCKED_FILES_SNIPPET =
+  '\t@blocked_files {\n' +
+  '\t\tpath *.docx *.doc *.md *.lock *.log *.bak *package.json *package-lock.json *.env* *.git/* *node_modules/*\n' +
+  '\t}\n' +
+  '\trespond @blocked_files 404\n';
+
 // Current default. Each site is its own standalone Caddy site block; Caddy
 // automatically issues + renews an individual certificate per hostname via
 // HTTP-01 the first time it's requested — no DNS plugin needed. This is
@@ -33,7 +60,7 @@ function noindexHeader(noindex) {
 }
 
 function http01SiteConfig({ subdomain, distDir, noindex }) {
-  return `${subdomain} {\n\troot * ${distDir}\n${noindexHeader(noindex)}\ttry_files {path} /index.html\n\tfile_server\n\tencode gzip\n}\n`;
+  return `${subdomain} {\n\troot * ${distDir}\n${noindexHeader(noindex)}${BLOCKED_FILES_SNIPPET}\ttry_files {path} /index.html\n\tfile_server\n\tencode gzip\n}\n`;
 }
 
 // Static multi-page HTML sites (server/gen's HTML pipeline, USE_HTML_GEN) —
@@ -50,7 +77,7 @@ function http01SiteConfig({ subdomain, distDir, noindex }) {
 // on the site never omits) still resolve correctly; neither matching falls
 // through to a plain 404, never to an unrelated page.
 function staticHttp01SiteConfig({ subdomain, distDir, noindex }) {
-  return `${subdomain} {\n\troot * ${distDir}\n${noindexHeader(noindex)}\ttry_files {path} {path}.html\n\tfile_server\n\tencode gzip\n}\n`;
+  return `${subdomain} {\n\troot * ${distDir}\n${noindexHeader(noindex)}${BLOCKED_FILES_SNIPPET}\ttry_files {path} {path}.html\n\tfile_server\n\tencode gzip\n}\n`;
 }
 
 // A project whose custom domain is active/dns_verified: the subdomain stops

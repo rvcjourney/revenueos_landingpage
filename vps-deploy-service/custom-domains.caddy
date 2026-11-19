@@ -90,8 +90,26 @@ https:// {
 	# applied to the per-slug subdomain sites (caddyConfig.js's
 	# http01SiteConfig()) — try_files must come before file_server, since
 	# it's what may rewrite the request URI that file_server then serves.
+	# Blocks direct access to non-site files sitting in a mapped project
+	# directory — a real incident: a company source .docx downloaded
+	# directly over a connected custom domain, same as README.md/README-
+	# PREVIEW.md/package.json/package-lock.json (this app's own local-
+	# preview tooling files, CLAUDE.md's local-preview section). PDFs and
+	# images are deliberately NOT blocked — a site may legitimately link
+	# a real brochure/PDF or image asset. Caddy's path matcher has only
+	# one wildcard, `*` — there is no separate `**` form, and a leading
+	# `*` already matches across `/` (a true suffix match, any depth), so
+	# each glob below is listed once. Kept as an EXACT duplicate of
+	# caddyConfig.js's BLOCKED_FILES_SNIPPET constant — this file is plain
+	# text, so that JS module can't be imported here; if either copy ever
+	# changes, change both.
+	@blocked_files {
+		path *.docx *.doc *.md *.lock *.log *.bak *package.json *package-lock.json *.env* *.git/* *node_modules/*
+	}
+
 	handle @custom_domains {
 		root * /var/www/custom-domains/{http.request.host}
+		respond @blocked_files 404
 		try_files {path} /index.html
 		file_server
 		encode gzip

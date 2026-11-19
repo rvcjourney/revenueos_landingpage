@@ -83,7 +83,7 @@ function DnsInstructions({ row }) {
   );
 }
 
-function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRemove, onStartRemove, onCancelRemove, rowError }) {
+function DomainRow({ row, hasOwnWww, onVerify, onRemove, verifying, removing, confirmingRemove, onStartRemove, onCancelRemove, rowError }) {
   const showInstructions = row.status === 'pending' || row.status === 'failed';
   const liveUrl = `https://${row.domain}`;
 
@@ -152,6 +152,21 @@ function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRem
       {row.status === 'dns_verified' && !row.last_error && (
         <p className="text-xs text-slate-400 mt-1.5">
           DNS looks good — your site will go live and get HTTPS automatically the next time it's visited.
+        </p>
+      )}
+      {/* www.<apex> already works automatically (it 301-redirects to the
+          apex, vps-deploy-service/custom-domains.caddy) — this is just
+          telling the user the ONE DNS record that makes it actually
+          resolve, same instructions shape as DnsInstructions above.
+          Suppressed once www is connected as its OWN domain (hasOwnWww) —
+          at that point it's serving its own site, not redirecting, and
+          this hint would be actively wrong. */}
+      {row.is_apex && (row.status === 'active' || row.status === 'dns_verified') && !hasOwnWww && (
+        <p className="text-xs text-slate-400 mt-1.5">
+          Want <span className="font-mono">www.{row.domain}</span> to work too? Add a{' '}
+          <strong>CNAME</strong> record: <span className="font-mono">www</span> → <span className="font-mono">{row.domain}</span> (or an{' '}
+          <strong>A</strong> record to <span className="font-mono">{row.dns_target}</span>). It'll redirect to{' '}
+          {row.domain} automatically.
         </p>
       )}
       {row.status === 'failed' && (
@@ -275,6 +290,7 @@ export default function CustomDomainsSection({ projectId }) {
             <DomainRow
               key={row.id}
               row={row}
+              hasOwnWww={domains.some((d) => d.domain === `www.${row.domain}`)}
               verifying={verifyingId === row.id}
               removing={removingId === row.id}
               confirmingRemove={confirmRemoveId === row.id}

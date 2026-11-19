@@ -107,6 +107,39 @@ https:// {
 		path *.docx *.doc *.md *.lock *.log *.bak *package.json *package-lock.json *.env* *.git/* *node_modules/*
 	}
 
+	# www.<apex> auto-redirect — a non-technical user who connects an
+	# apex domain (e.g. growthtorque.com) shouldn't also have to know to
+	# separately add www.growthtorque.com. The real gate is still the ask
+	# endpoint (server/routes/domains.js's isWwwOfVerifiedApex()) — Caddy
+	# never even gets a certificate for www.<x> unless <x> is already
+	# dns_verified/active, so this matcher only ever runs for a host
+	# that's genuinely allowed to be here.
+	#
+	# Caddy v2 has no `host_regexp` matcher — `header_regexp` against the
+	# Host header is the documented equivalent; a named one exposes its
+	# capture groups as {re.<name>.<n>} placeholders. This repo has no
+	# Caddy binary to check against — `caddy validate` on the VPS before
+	# reloading is the real syntax check, same as every other change to
+	# this file.
+	#
+	# EXCEPTION (handle blocks are mutually exclusive — first match wins):
+	# if www.<x> is ALSO registered as its own row (the user chose www as
+	# primary), server/lib/customDomainMapping.js has already created a
+	# real symlink/mapping for that EXACT host, so `not file` below is
+	# false, this whole matcher is false, and the request falls straight
+	# through to the unchanged `handle @custom_domains` below — served
+	# normally, never redirected.
+	@www_without_own_mapping {
+		header_regexp www Host ^www\.(.+)$
+		not file {
+			root /var/www/custom-domains
+			try_files {http.request.host}/index.html
+		}
+	}
+	handle @www_without_own_mapping {
+		redir https://{re.www.1}{uri} permanent
+	}
+
 	handle @custom_domains {
 		root * /var/www/custom-domains/{http.request.host}
 		respond @blocked_files 404

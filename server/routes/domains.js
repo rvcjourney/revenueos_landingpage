@@ -24,6 +24,30 @@ function withTimeout(promise, ms) {
   ]);
 }
 
+// Strips exactly ONE leading "www." — no other wildcard/pattern matching —
+// returning the apex, or null if `domain` doesn't start with it.
+function wwwApexOf(domain) {
+  const match = /^www\.(.+)$/.exec(domain);
+  return match ? match[1] : null;
+}
+
+// Fallback for a `www.<apex>` host with no row of its own (the common
+// case — a non-technical user connects an apex domain and expects `www`
+// to just work): approves cert issuance if-and-only-if the exact apex is
+// dns_verified/active. Never creates a mapping/symlink for the www host
+// itself — vps-deploy-service/custom-domains.caddy's own header_regexp-
+// based redirect serves it as a 301 to the apex, driven entirely by the
+// apex's own already-existing mapping. `client` defaults to the real
+// supabase singleton; overridable for server/test-www-redirect.js, which
+// exercises this against a fake client rather than real rows.
+export async function isWwwOfVerifiedApex(domain, client = supabase) {
+  const apex = wwwApexOf(domain);
+  if (!apex) return false;
+  const { data, error } = await withTimeout(client.from('lpb_custom_domains').select('status').eq('domain', apex).maybeSingle(), ASK_TIMEOUT_MS);
+  if (error || !data) return false;
+  return STATUSES_THAT_PASS_ASK.has(data.status);
+}
+
 // GET /api/domains/ask?domain=<domain> — Caddy's On-Demand TLS "ask"
 // callback (see server/index.js for why this is registered directly on
 // `app`, ahead of the requireAuth gate, rather than through this router:
@@ -56,6 +80,17 @@ export async function askHandler(req, res) {
       return res.status(403).end();
     }
     if (!data || !STATUSES_THAT_PASS_ASK.has(data.status)) {
+      // No row (or a wrong-status row) for this EXACT domain — the one
+      // remaining thing worth checking before denying is whether this is
+      // `www.<apex>` for an apex that IS verified (isWwwOfVerifiedApex
+      // above). Never reached when the exact lookup already passed, so
+      // an exact `www.<domain>` row registered on its own (the "serve it
+      // normally, don't redirect" exception) keeps going through the
+      // unchanged branch below exactly as any other domain always has.
+      if (await isWwwOfVerifiedApex(domain)) {
+        logger.info(`[domain:ask] approving ${domain} for cert issuance — its apex is verified (custom-domains.caddy redirects it, no mapping created for the www host itself)`);
+        return res.status(200).end();
+      }
       return res.status(403).end();
     }
 

@@ -28,6 +28,35 @@ const FETCH_TIMEOUT_MS = 10000;
 
 const ALERT_TO_ADDRESS = 'govinda@motm.tech';
 
+// Matches the `var PROJECT_ID = "...";` constant every generated site's
+// isolated contact-form script hardcodes (CLAUDE.md's lead-capture section).
+// Only the FIRST match is used — one page, one contact form, one id.
+const PROJECT_ID_RE = /PROJECT_ID\s*=\s*["']([^"']+)["']/;
+
+// Fetches the live page's HTML — following any redirect (e.g. to a
+// connected custom domain), so `res.url`'s origin reflects whatever a real
+// visitor's browser would actually see as the Origin, not just whatever
+// project.live_url happened to be — and extracts the PROJECT_ID the page's
+// OWN script sends. This is the fix for the real incident that motivated
+// it: the previous version of checkLeadPath() below built its dry-run probe
+// from the DB's own project.id, which can never catch a page that was
+// hand-edited to send a different (e.g. wrong-case) id — it was structurally
+// blind to exactly that failure. Never throws — a non-2xx response or a
+// network error both resolve to { ok: false, detail }, same convention as
+// every other check in this file.
+async function fetchLivePageProjectId(liveUrl) {
+  try {
+    const res = await fetch(liveUrl, { redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    if (!res.ok) return { ok: false, detail: `HTTP ${res.status} fetching live page` };
+    const html = await res.text();
+    const match = html.match(PROJECT_ID_RE);
+    if (!match) return { ok: false, detail: 'no PROJECT_ID found on the live page' };
+    return { ok: true, projectId: match[1], origin: new URL(res.url).origin };
+  } catch (err) {
+    return { ok: false, detail: `request failed: ${err?.message || err}` };
+  }
+}
+
 // Dedup window for sendAlert() below — 6 hours, per spec.
 const ALERT_DEDUP_WINDOW_MS = 6 * 60 * 60 * 1000;
 
@@ -57,16 +86,36 @@ function markAlertSent(projectId, failureType) {
 // Dry-run POST to this app's own /api/leads — exercises project lookup,
 // lead_email configuration, and Resend readiness (routes/leads.js's
 // handleLeadSubmission) without ever sending a real email, per the dryRun
-// mode built for exactly this. Never throws — every failure mode (a
-// non-200, an unexpected response shape, a network error/timeout) resolves
-// to { ok: false, detail }.
-async function checkLeadPath(project) {
+// mode built for exactly this.
+//
+// Tests what the live page ACTUALLY sends, not the DB's own project.id —
+// fetches the live page first (fetchLivePageProjectId(), above), and only
+// if that extraction succeeds AND exactly matches project.id does it run
+// the dry-run probe, using the page's own id and an Origin header set to
+// the page's own resolved origin (so a custom-domain CORS gap is exercised
+// too, not just the b2botix.ai subdomain). A missing/unparseable
+// PROJECT_ID, or one that doesn't exactly (case-sensitive) match the DB
+// id, is reported here rather than silently proceeding — the whole point
+// is to surface exactly that mismatch instead of masking it. Never throws
+// — every failure mode (a fetch/parse error, a mismatch, a non-200 dry-run
+// response, a network error/timeout) resolves to { ok: false, detail }.
+// Exported for server/test-leadHealthCheck.js only — same convention as
+// routes/domains.js's isWwwOfVerifiedApex export.
+export async function checkLeadPath(project) {
+  const page = await fetchLivePageProjectId(project.live_url);
+  if (!page.ok) {
+    return { ok: false, detail: `live page check failed: ${page.detail}` };
+  }
+  if (page.projectId !== project.id) {
+    return { ok: false, detail: `page sends "${page.projectId}", DB id is "${project.id}"` };
+  }
+
   try {
     const res = await fetch(LEADS_ENDPOINT, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: page.origin },
       body: JSON.stringify({
-        projectId: project.id,
+        projectId: page.projectId,
         dryRun: true,
         name: 'healthcheck',
         email: 'healthcheck@motm.tech',
@@ -193,8 +242,8 @@ export async function sendAlert(project, failures) {
 // Never throws — every project is individually try/caught, same "one bad
 // row can't stop the rest" convention as runDomainVerificationSweep()
 // (lib/domainVerifyJob.js) and runScheduledPublishes() (pseo/scheduler.js).
-// Not yet wired into index.js or any route — see CLAUDE.md's own note on
-// this being a later, separate piece of work.
+// Wired into index.js via its own setInterval (gated by HEALTH_CHECK_ENABLED,
+// default on — see index.js's own comment at that call site and CLAUDE.md §4).
 export async function runHealthCheckSweep() {
   logger.info(`${LOG} sweep starting`);
 

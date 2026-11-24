@@ -69,10 +69,16 @@ async function main() {
     lastLeadsRequest?.origin
   );
 
-  // (b) a local fake page with a WRONG-CASE PROJECT_ID
+  // (b) a local fake page with a WRONG-CASE PROJECT_ID — includes a real
+  // fetch() call to our own endpoint alongside it, same as the real
+  // leapworth incident (a mis-typed id, not a page with no lead-form call
+  // at all — see analyzeBlobForLeadsCall()'s own doc comment for why the
+  // id and the matching fetch() call must resolve from the same blob).
   const fakePageServer = await startServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html' });
-    res.end('<html><script>var PROJECT_ID = "Wrong-Case-Id";</script></html>');
+    res.end(
+      '<html><script>var PROJECT_ID = "Wrong-Case-Id"; fetch(\'https://studio.b2botix.ai/api/leads\', { body: JSON.stringify({ projectId: PROJECT_ID }) });</script></html>'
+    );
   });
   const fakePagePort = fakePageServer.address().port;
 
@@ -102,9 +108,45 @@ async function main() {
   const unreachableResult = await checkLeadPath({ id: 'some-project', live_url: 'http://127.0.0.1:1/' });
   assert(unreachableResult.ok === false, 'an unreachable live page is reported as a failure, never throws', JSON.stringify(unreachableResult));
 
+  // (e) skkytop's REAL live page — its form logic lives entirely in an
+  // external same-origin script (/assets/js/main.js), not inline in the
+  // HTML, and sends `projectId: PROJECT` (a bare identifier, not a
+  // literal) to our leads endpoint. Exercises both new capabilities at
+  // once: same-origin <script src> fetching, and one-hop variable
+  // resolution for the id.
+  lastLeadsRequest = null;
+  const skkytopResult = await checkLeadPath({ id: 'skkytop', live_url: 'https://skkytop.b2botix.ai' });
+  assert(skkytopResult.ok === true, 'skkytop live page passes checkLeadPath() (id in an external script, via a variable)', JSON.stringify(skkytopResult));
+  assert(lastLeadsRequest?.body?.projectId === 'skkytop', 'resolved the one-hop `projectId: PROJECT` reference correctly', lastLeadsRequest?.body?.projectId);
+
+  // (f) a fixture shaped like the OLD (pre-fix) signate: posts to a .php
+  // file, not /api/leads, with no projectId concept at all. Simplified
+  // from the real original code, which called `fetch(options.endpoint)` —
+  // an extra level of property-access indirection beyond the documented
+  // one-hop (bare identifier) scope — down to a direct literal fetch
+  // target, which is the common/realistic shape this is meant to catch.
+  const oldSignateHtmlServer = await startServer((req, res) => {
+    if (req.url === '/assets/js/forms/contact-form.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end("fetch('/api/contact-handler.php', { method: 'POST', body: JSON.stringify({ name: 'x' }) });");
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<html><script src="/assets/js/forms/contact-form.js"></script></html>');
+  });
+  const oldSignatePort = oldSignateHtmlServer.address().port;
+  const oldSignateResult = await checkLeadPath({ id: 'signate', live_url: `http://127.0.0.1:${oldSignatePort}/` });
+  assert(oldSignateResult.ok === false, 'old-signate-shaped fixture (posts to a .php file) is reported as a failure', JSON.stringify(oldSignateResult));
+  assert(
+    oldSignateResult.detail === 'live page check failed: form posts to /api/contact-handler.php, not /api/leads',
+    'failure detail names the real target instead of claiming a missing id',
+    oldSignateResult.detail
+  );
+
   fakeLeadsServer.close();
   fakePageServer.close();
   noIdServer.close();
+  oldSignateHtmlServer.close();
 
   console.log(process.exitCode ? '\nSome checks FAILED.' : '\nAll checks passed.');
 }

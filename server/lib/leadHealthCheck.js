@@ -28,30 +28,152 @@ const FETCH_TIMEOUT_MS = 10000;
 
 const ALERT_TO_ADDRESS = 'govinda@motm.tech';
 
-// Matches the `var PROJECT_ID = "...";` constant every generated site's
-// isolated contact-form script hardcodes (CLAUDE.md's lead-capture section).
-// Only the FIRST match is used — one page, one contact form, one id.
-const PROJECT_ID_RE = /PROJECT_ID\s*=\s*["']([^"']+)["']/;
+// The one real endpoint every generated site's lead form is meant to post
+// to. Found two different real-world shapes so far: a direct literal
+// (`fetch('https://studio.b2botix.ai/api/leads', ...)`), and the far more
+// common one — a `var`/`const` holding the literal, with the bare name
+// passed to fetch() (e.g. `fetch(LEAD_ENDPOINT, ...)`) — same indirection
+// projectId itself is sent through (below).
+const PUBLIC_LEADS_URL = 'https://studio.b2botix.ai/api/leads';
+
+// Matches `fetch(<token>` where <token> is either a quoted literal or a
+// bare identifier — captures the raw token, unresolved. One-hop variable
+// resolution (resolveToken(), below) is what turns a bare identifier into
+// its actual value. Deeper indirection (a property access like
+// `options.endpoint`, a destructured import, a template literal) is out of
+// scope — "one-hop... in the same file" is the documented limit.
+const FETCH_CALL_RE = /fetch\(\s*([A-Za-z_$][A-Za-z0-9_$]*|["'][^"']*["'])/g;
+
+// The two real shapes seen for the id itself: a direct `PROJECT_ID = "..."`
+// literal (leapworth, globalsdo-4 — CLAUDE.md's lead-capture section), and
+// `projectId: <token>` inside the request body, where <token> can again be
+// either a literal or a bare identifier (skkytop's `projectId: PROJECT`).
+const PROJECT_ID_LITERAL_RE = /PROJECT_ID\s*=\s*["']([^"']+)["']/;
+const PROJECT_ID_FIELD_RE = /projectId\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*|["'][^"']*["'])/;
+
+// Resolves a captured token to its actual string value, within ONE text
+// blob (never across files — a bare identifier is only ever resolved
+// against a declaration in the SAME file it was referenced in). A token
+// that's already a quoted literal resolves to itself; a bare identifier is
+// looked up via its own `var|let|const <name> = "...")` declaration
+// elsewhere in the same text. Returns null if neither applies.
+function resolveToken(token, text) {
+  const literal = token.match(/^["']([^"']*)["']$/);
+  if (literal) return literal[1] || null;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const declMatch = text.match(new RegExp(`(?:var|let|const)\\s+${escaped}\\s*=\\s*["']([^"']+)["']`));
+  return declMatch ? declMatch[1] : null;
+}
+
+// Looks for a fetch() call to our own leads endpoint (with a resolvable
+// projectId) within ONE text blob — either the live page's own HTML, or
+// one of its same-origin <script src> files (fetchLeadFormSources(),
+// below). Returns 'own' only when BOTH the endpoint AND the id resolve in
+// this same blob (CLAUDE.md's "one-hop... in the same file" scope); 'other'
+// when a fetch() call to some different endpoint was found instead; 'none'
+// when this blob has no fetch() call recognizable at all.
+function analyzeBlobForLeadsCall(text) {
+  const fetchTargets = [];
+  let m;
+  FETCH_CALL_RE.lastIndex = 0;
+  while ((m = FETCH_CALL_RE.exec(text))) {
+    const resolved = resolveToken(m[1], text);
+    if (resolved) fetchTargets.push(resolved);
+  }
+
+  if (fetchTargets.some((u) => u.startsWith(PUBLIC_LEADS_URL))) {
+    let projectId = null;
+    const directLiteral = text.match(PROJECT_ID_LITERAL_RE);
+    if (directLiteral) projectId = directLiteral[1];
+    if (!projectId) {
+      const fieldMatch = text.match(PROJECT_ID_FIELD_RE);
+      if (fieldMatch) projectId = resolveToken(fieldMatch[1], text);
+    }
+    if (projectId) return { kind: 'own', projectId };
+  }
+
+  const otherTarget = fetchTargets.find((u) => !u.startsWith(PUBLIC_LEADS_URL));
+  if (otherTarget) return { kind: 'other', url: otherTarget };
+  return { kind: 'none' };
+}
+
+// Collects every same-origin <script src> the live page links to, up to
+// MAX_SCRIPT_FILES files / MAX_TOTAL_SCRIPT_BYTES combined — a real lead
+// form's logic routinely lives in an external asset file rather than
+// inline (skkytop's /assets/js/main.js), so checking the HTML alone misses
+// it entirely. Same-origin only (never follows a third-party CDN script —
+// nothing this app's own form logic would ever live in). Never throws —
+// any one script's own fetch failure is skipped, not fatal to the sweep.
+const MAX_SCRIPT_FILES = 10;
+const MAX_TOTAL_SCRIPT_BYTES = 1024 * 1024;
+const SCRIPT_SRC_RE = /<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
+
+async function fetchLeadFormSources(html, pageUrl) {
+  const pageOrigin = new URL(pageUrl).origin;
+  const srcs = [];
+  let m;
+  SCRIPT_SRC_RE.lastIndex = 0;
+  while ((m = SCRIPT_SRC_RE.exec(html)) && srcs.length < MAX_SCRIPT_FILES) {
+    let resolved;
+    try {
+      resolved = new URL(m[1], pageUrl);
+    } catch {
+      continue;
+    }
+    if (resolved.origin === pageOrigin) srcs.push(resolved.href);
+  }
+
+  const texts = [];
+  let totalBytes = 0;
+  for (const src of srcs) {
+    if (totalBytes >= MAX_TOTAL_SCRIPT_BYTES) break;
+    try {
+      const res = await fetch(src, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!res.ok) continue;
+      const text = await res.text();
+      totalBytes += text.length;
+      texts.push(text);
+    } catch {
+      // One script failing to fetch never fails the whole extraction —
+      // whatever else was fetched is still searched.
+    }
+  }
+  return texts;
+}
 
 // Fetches the live page's HTML — following any redirect (e.g. to a
 // connected custom domain), so `res.url`'s origin reflects whatever a real
 // visitor's browser would actually see as the Origin, not just whatever
-// project.live_url happened to be — and extracts the PROJECT_ID the page's
-// OWN script sends. This is the fix for the real incident that motivated
-// it: the previous version of checkLeadPath() below built its dry-run probe
-// from the DB's own project.id, which can never catch a page that was
-// hand-edited to send a different (e.g. wrong-case) id — it was structurally
-// blind to exactly that failure. Never throws — a non-2xx response or a
-// network error both resolve to { ok: false, detail }, same convention as
-// every other check in this file.
+// project.live_url happened to be — then searches the HTML AND its
+// same-origin scripts (fetchLeadFormSources(), above) for the id the
+// page's own form actually sends to studio.b2botix.ai/api/leads.
+//
+// This is the fix for the real incident that motivated it: the original
+// version of checkLeadPath() below built its dry-run probe from the DB's
+// own project.id, which can never catch a page that was hand-edited to
+// send a different (e.g. wrong-case) id — it was structurally blind to
+// exactly that failure. Three outcomes: the id resolves (success); no id
+// resolves but the page clearly posts somewhere else entirely (a distinct,
+// more useful failure message — this site may just not use our pipeline at
+// all); or nothing recognizable is found anywhere. Never throws — every
+// failure mode resolves to { ok: false, detail }, same convention as every
+// other check in this file.
 async function fetchLivePageProjectId(liveUrl) {
   try {
     const res = await fetch(liveUrl, { redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return { ok: false, detail: `HTTP ${res.status} fetching live page` };
     const html = await res.text();
-    const match = html.match(PROJECT_ID_RE);
-    if (!match) return { ok: false, detail: 'no PROJECT_ID found on the live page' };
-    return { ok: true, projectId: match[1], origin: new URL(res.url).origin };
+    const origin = new URL(res.url).origin;
+
+    const scriptTexts = await fetchLeadFormSources(html, res.url);
+    let otherUrlFound = null;
+    for (const blob of [html, ...scriptTexts]) {
+      const result = analyzeBlobForLeadsCall(blob);
+      if (result.kind === 'own') return { ok: true, projectId: result.projectId, origin };
+      if (result.kind === 'other' && !otherUrlFound) otherUrlFound = result.url;
+    }
+    if (otherUrlFound) return { ok: false, detail: `form posts to ${otherUrlFound}, not /api/leads` };
+    return { ok: false, detail: 'no PROJECT_ID found on the live page or its scripts' };
   } catch (err) {
     return { ok: false, detail: `request failed: ${err?.message || err}` };
   }

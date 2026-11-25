@@ -3,6 +3,13 @@ import rateLimit from 'express-rate-limit';
 import { Resend } from 'resend';
 import { supabase } from '../lib/supabase.js';
 import { logger } from '../lib/logger.js';
+// Reuses leadHealthCheck.js's own deduped alert mechanism rather than a
+// second one — this creates a real circular import (leadHealthCheck.js
+// imports `resend`/`LEADS_FROM_ADDRESS` back from this file, just below),
+// which resolves cleanly for the same reason CLAUDE.md documents for
+// validate.js <-> githubSync.js: both sides only reference the other
+// module's export inside a function body, never at module top-level.
+import { sendAlert } from '../lib/leadHealthCheck.js';
 
 // Deliberately optional, not in env.js's REQUIRED_ENV_VARS — same
 // "degrade, don't crash boot" convention as GEMINI_API_KEY (CLAUDE.md §4).
@@ -117,6 +124,89 @@ function formatFields(fields) {
     .map(([key, value]) => ({ label: FIELD_LABELS[key] || key, value: String(value) }));
 }
 
+// "Never lose a lead again" — every REAL (non-dryRun) submission is
+// persisted to lpb_leads BEFORE anything can reject/fail it, so a lead is
+// recoverable even when the projectId sent is wrong or Resend fails. A
+// health-check's dryRun probe never creates a row — see MAX_LENGTHS/
+// truncate() and insertLeadRow()/updateLeadRow() below.
+const MAX_LENGTHS = { short: 300, message: 5000, error: 1000 };
+
+function truncate(value, max) {
+  return typeof value === 'string' ? value.slice(0, max) : value;
+}
+
+// Inserts the initial 'received' row for a real submission. Returns the
+// new row's id, or null on ANY failure (a thrown error or a Supabase
+// `error` result) — callers never throw or branch on this, they just treat
+// a null id as "nothing to update," so a DB problem here can never affect
+// the email send or the response the visitor gets (the FAIL-SAFE this
+// whole feature is built around).
+async function insertLeadRow(fields) {
+  try {
+    const { data, error } = await supabase.from('lpb_leads').insert(fields).select('id').single();
+    if (error) {
+      logger.error(`[leads] lpb_leads insert failed: ${error.message}`);
+      return null;
+    }
+    return data.id;
+  } catch (err) {
+    logger.error(`[leads] lpb_leads insert threw: ${err?.message || err}`);
+    return null;
+  }
+}
+
+// Updates a previously-inserted row — a no-op if insertLeadRow() above
+// never got a real id (DB was down, etc.). Same never-throws, log-and-
+// continue contract as insertLeadRow().
+async function updateLeadRow(leadId, fields) {
+  if (!leadId) return;
+  try {
+    const { error } = await supabase.from('lpb_leads').update(fields).eq('id', leadId);
+    if (error) logger.error(`[leads] lpb_leads update (id=${leadId}) failed: ${error.message}`);
+  } catch (err) {
+    logger.error(`[leads] lpb_leads update (id=${leadId}) threw: ${err?.message || err}`);
+  }
+}
+
+// Never the lead's own name/email/phone/message — only the reason, the
+// raw (possibly wrong) projectId, and the Origin.
+function logLeadFailure(kind, reason, rawProjectId, origin) {
+  logger.error(`[leads] ${kind}: ${reason} "${rawProjectId}" origin=${origin || '-'}`);
+}
+
+// One deduped alert (via leadHealthCheck.js's own sendAlert(), with custom
+// wording so it doesn't read like a health-check-sweep result — see that
+// function's own comment) — same no-PII rule as logLeadFailure(): reason,
+// raw_project_id, origin, and the lpb_leads row id only, so govinda@motm.tech
+// can look the rest up directly in the table rather than carrying it here.
+async function alertLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId }) {
+  try {
+    const subject = kind === 'rejected' ? `Lead REJECTED on ${rawProjectId}` : `Lead SEND FAILED on ${projectId || rawProjectId}`;
+    const intro =
+      `Reason: ${reason}\n` +
+      `Raw projectId sent: ${rawProjectId}\n` +
+      `Origin: ${origin || '-'}\n` +
+      `lpb_leads row id: ${leadId || '-'}\n\n` +
+      `Recover the lead from lpb_leads in Supabase.`;
+    await sendAlert({ id: rawProjectId, live_url: null }, [{ type: kind, detail: reason }], { subject, intro });
+  } catch (err) {
+    // sendAlert() is already designed to never throw — this is only
+    // defense-in-depth, same convention as everywhere else in this file.
+    logger.error(`[leads] alertLeadFailure's sendAlert() threw: ${err?.message || err}`);
+  }
+}
+
+// log + alert together, for the 4 pre-existing rejection/send-failure
+// points below (a real projectId was at least present). The newly-added
+// "missing projectId entirely" case further down calls these two
+// separately instead, since it only alerts when an Origin header is
+// present (filters out the bare bot/server-to-server noise that has
+// neither) but should still always be logged.
+async function reportLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId }) {
+  logLeadFailure(kind, reason, rawProjectId, origin);
+  await alertLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId });
+}
+
 // Public — no requireAuth, mounted ahead of that gate in index.js, same
 // convention as routes/domains.js's askHandler. Payload comes straight from
 // a generated site's own contact form/CTA, keyed by project slug (its
@@ -124,8 +214,54 @@ function formatFields(fields) {
 // visitor to carry.
 export async function handleLeadSubmission(req, res) {
   const { projectId, name, email, phone, company, message, dryRun } = req.body || {};
+  const origin = req.headers.origin || null;
+  const referer = req.headers.referer || null;
+  const userAgent = req.headers['user-agent'] || null;
+  const isReal = dryRun !== true; // the health-check's own dryRun probes must never create a row
+
   if (!projectId || typeof projectId !== 'string') {
+    if (isReal) {
+      const leadId = await insertLeadRow({
+        raw_project_id: null,
+        project_id: null,
+        name: truncate(name, MAX_LENGTHS.short),
+        email: truncate(email, MAX_LENGTHS.short),
+        phone: truncate(phone, MAX_LENGTHS.short),
+        company: truncate(company, MAX_LENGTHS.short),
+        message: truncate(message, MAX_LENGTHS.message),
+        origin: truncate(origin, MAX_LENGTHS.short),
+        referer: truncate(referer, MAX_LENGTHS.short),
+        user_agent: truncate(userAgent, MAX_LENGTHS.short),
+        status: 'rejected',
+        error: 'missing projectId',
+      });
+      logLeadFailure('rejected', 'missing projectId', null, origin);
+      // Only alert when an Origin header is present — a real browser's
+      // fetch() for a cross-origin POST like this always sends one; a bare
+      // bot/server-to-server probe with no projectId and no Origin either
+      // is exactly the noise this filter exists to drop.
+      if (origin) {
+        await alertLeadFailure({ kind: 'rejected', reason: 'missing projectId', rawProjectId: null, origin, leadId });
+      }
+    }
     return res.status(400).json({ error: 'projectId is required' });
+  }
+
+  let leadId = null;
+  if (isReal) {
+    leadId = await insertLeadRow({
+      raw_project_id: truncate(projectId, MAX_LENGTHS.short),
+      project_id: null, // filled in below once/if a real project is matched
+      name: truncate(name, MAX_LENGTHS.short),
+      email: truncate(email, MAX_LENGTHS.short),
+      phone: truncate(phone, MAX_LENGTHS.short),
+      company: truncate(company, MAX_LENGTHS.short),
+      message: truncate(message, MAX_LENGTHS.message),
+      origin: truncate(origin, MAX_LENGTHS.short),
+      referer: truncate(referer, MAX_LENGTHS.short),
+      user_agent: truncate(userAgent, MAX_LENGTHS.short),
+      status: 'received',
+    });
   }
 
   const { data: project, error: projectError } = await supabase
@@ -135,16 +271,27 @@ export async function handleLeadSubmission(req, res) {
     .maybeSingle();
   if (projectError) {
     logger.error(`[leads] project lookup failed for "${projectId}": ${projectError.message}`);
+    await updateLeadRow(leadId, { status: 'rejected', error: truncate(`project lookup failed: ${projectError.message}`, MAX_LENGTHS.error) });
+    if (isReal) await reportLeadFailure({ kind: 'rejected', reason: `project lookup failed: ${projectError.message}`, rawProjectId: projectId, origin, leadId });
     return res.status(500).json({ error: 'Could not process this submission' });
   }
   if (!project || !project.lead_email) {
+    const reason = !project ? 'unknown projectId' : 'no lead_email';
     // Genuinely a 400, not a 500 — this is a configuration gap on the
     // project (no lead_email set), not a failure of the request itself.
+    await updateLeadRow(leadId, { status: 'rejected', error: reason, project_id: project ? projectId : null });
+    if (isReal) await reportLeadFailure({ kind: 'rejected', reason, rawProjectId: projectId, origin, leadId });
     return res.status(400).json({ error: 'This site is not configured to receive leads' });
   }
 
+  // From here on, the projectId is confirmed real — every subsequent
+  // update() call only needs to touch status/error/resend_id.
+  await updateLeadRow(leadId, { project_id: projectId });
+
   if (!resend) {
     logger.error('[leads] RESEND_API_KEY not set — cannot deliver lead email');
+    await updateLeadRow(leadId, { status: 'send_failed', error: 'RESEND_API_KEY not set' });
+    if (isReal) await reportLeadFailure({ kind: 'send_failed', reason: 'RESEND_API_KEY not set', rawProjectId: projectId, projectId, origin, leadId });
     return res.status(500).json({ error: 'Lead delivery is not configured' });
   }
 
@@ -154,7 +301,9 @@ export async function handleLeadSubmission(req, res) {
   // a health-check gets identical coverage to a real lead without emailing
   // the client. Checked with === true, not truthiness, so an accidental
   // dryRun: "false" (a string) or dryRun: 1 from a careless caller can never
-  // silently swallow what should have been a real send.
+  // silently swallow what should have been a real send. No row was ever
+  // inserted for this request (isReal is false), so there's nothing to
+  // update either.
   if (dryRun === true) {
     return res.status(200).json({ ok: true, dryRun: true });
   }
@@ -166,7 +315,7 @@ export async function handleLeadSubmission(req, res) {
     : '<p>(no fields submitted)</p>';
 
   try {
-    const { error: sendError } = await resend.emails.send({
+    const { data: sendData, error: sendError } = await resend.emails.send({
       from: LEADS_FROM_ADDRESS,
       to: project.lead_email,
       replyTo: typeof email === 'string' && email ? email : undefined,
@@ -175,11 +324,17 @@ export async function handleLeadSubmission(req, res) {
       html,
     });
     if (sendError) {
-      logger.error(`[leads] Resend send failed for project "${projectId}": ${sendError.message || JSON.stringify(sendError)}`);
+      const reason = sendError.message || JSON.stringify(sendError);
+      logger.error(`[leads] Resend send failed for project "${projectId}": ${reason}`);
+      await updateLeadRow(leadId, { status: 'send_failed', error: truncate(reason, MAX_LENGTHS.error) });
+      await reportLeadFailure({ kind: 'send_failed', reason, rawProjectId: projectId, projectId, origin, leadId });
       return res.status(500).json({ error: 'Could not send this enquiry — please try again' });
     }
+    await updateLeadRow(leadId, { status: 'sent', resend_id: sendData?.id || null });
   } catch (err) {
     logger.error(`[leads] Resend send threw for project "${projectId}": ${err.message}`);
+    await updateLeadRow(leadId, { status: 'send_failed', error: truncate(err.message, MAX_LENGTHS.error) });
+    await reportLeadFailure({ kind: 'send_failed', reason: err.message, rawProjectId: projectId, projectId, origin, leadId });
     return res.status(500).json({ error: 'Could not send this enquiry — please try again' });
   }
 

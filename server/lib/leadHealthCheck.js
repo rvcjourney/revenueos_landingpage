@@ -312,7 +312,16 @@ export async function checkOneSite(project) {
 // re-alerting the already-covered one. Never throws — a missing `resend`
 // client (RESEND_API_KEY unset) logs the alert instead of sending, same
 // "degrade, don't crash" convention routes/leads.js's own send path uses.
-export async function sendAlert(project, failures) {
+// `overrides` is optional and only ever changes the subject/intro text —
+// the dedup key, the failures list, and everything else below is identical
+// either way. Added specifically so routes/leads.js's per-submission
+// rejection alerts can use wording that fits a single real lead (not a
+// periodic sweep result) without a second alert-sending function: the
+// health-check sweep's own callers (runHealthCheckSweep()/webhooks.js)
+// never pass a 3rd argument, so their wording is untouched — re-verified
+// directly: test-leadHealthCheck.js's existing assertions still pass
+// unchanged.
+export async function sendAlert(project, failures, overrides = {}) {
   const dueFailures = failures.filter((f) => isAlertDue(project.id, f.type));
   if (!dueFailures.length) {
     logger.info(
@@ -322,8 +331,9 @@ export async function sendAlert(project, failures) {
   }
 
   const failureLines = dueFailures.map((f) => `- ${f.type}: ${f.detail}`).join('\n');
-  const subject = `Lead-form health check failed: ${project.id}`;
-  const text = `Health check failed for project "${project.id}".\n\nLive URL: ${project.live_url}\n\nFailures:\n${failureLines}`;
+  const subject = overrides.subject || `Lead-form health check failed: ${project.id}`;
+  const intro = overrides.intro || `Health check failed for project "${project.id}".\n\nLive URL: ${project.live_url}`;
+  const text = `${intro}\n\nFailures:\n${failureLines}`;
 
   if (!resend) {
     logger.error(`${LOG} RESEND_API_KEY not set — cannot send alert, logging instead:\n${text}`);

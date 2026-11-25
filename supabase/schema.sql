@@ -432,3 +432,38 @@ create index if not exists lpb_user_plans_user_idx on lpb_user_plans (user_id);
 -- but whose file mapping isn't resolving yet, instead of a misleadingly
 -- plain "DNS Verified"/"Active" with no visible problem.
 alter table lpb_custom_domains add column if not exists last_error text;
+
+-- "Never lose a lead again" — every REAL (non-dryRun) POST /api/leads
+-- submission is persisted here BEFORE the backend tries to email it
+-- (server/routes/leads.js), including ones that get rejected (wrong/
+-- unknown projectId, no lead_email configured) or fail to send (Resend
+-- error) — so a lead is still recoverable from the DB even when the email
+-- never went out. `project_id` has no `references lpb_projects(id)` FK on
+-- purpose: `raw_project_id` is exactly what the page sent (it may not
+-- match any real project at all), and `project_id` is only ever filled in
+-- once a real match is confirmed, staying null otherwise. No foreign keys
+-- here, same reasoning as lpb_credit_shadow_log/lpb_usage_events above — a
+-- lead row must still be recoverable even for a projectId that was never a
+-- real project. Deliberately no IP address column. RLS enabled with no
+-- policies at all: only the service-role backend (which bypasses RLS)
+-- ever reads/writes this table.
+create table if not exists lpb_leads (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  project_id text,
+  raw_project_id text,
+  name text,
+  email text,
+  phone text,
+  company text,
+  message text,
+  origin text,
+  referer text,
+  user_agent text,
+  status text not null,
+  error text,
+  resend_id text
+);
+alter table lpb_leads enable row level security;
+create index if not exists lpb_leads_project_id_idx on lpb_leads(project_id, created_at desc);
+create index if not exists lpb_leads_status_idx on lpb_leads(status, created_at desc);

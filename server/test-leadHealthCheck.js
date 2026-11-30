@@ -51,7 +51,7 @@ async function main() {
   // the real /api/leads).
   const leapworthResult = await checkLeadPath({
     id: 'leapworth-technologies-pvt-ltd',
-    live_url: 'https://leapworth-technologies-pvt-ltd.b2botix.ai',
+    live_url: 'https://leapworth-technologies-pvt-ltd.forgegrowth.agency',
   });
   assert(leapworthResult.ok === true, 'leapworth live page now passes checkLeadPath()', JSON.stringify(leapworthResult));
   assert(
@@ -59,7 +59,7 @@ async function main() {
     'probe used the PAGE-extracted id, not a hardcoded DB id',
     lastLeadsRequest?.body?.projectId
   );
-  // The b2botix.ai subdomain actually redirects to the connected custom
+  // The platform subdomain actually redirects to the connected custom
   // domain (confirmed live) — so the resolved origin after following that
   // redirect is lpwtpl.com, not the subdomain itself. That's the exact
   // "follow redirects to the custom domain" behavior this was built for.
@@ -115,7 +115,7 @@ async function main() {
   // once: same-origin <script src> fetching, and one-hop variable
   // resolution for the id.
   lastLeadsRequest = null;
-  const skkytopResult = await checkLeadPath({ id: 'skkytop', live_url: 'https://skkytop.b2botix.ai' });
+  const skkytopResult = await checkLeadPath({ id: 'skkytop', live_url: 'https://skkytop.forgegrowth.agency' });
   assert(skkytopResult.ok === true, 'skkytop live page passes checkLeadPath() (id in an external script, via a variable)', JSON.stringify(skkytopResult));
   assert(lastLeadsRequest?.body?.projectId === 'skkytop', 'resolved the one-hop `projectId: PROJECT` reference correctly', lastLeadsRequest?.body?.projectId);
 

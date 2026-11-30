@@ -1,7 +1,6 @@
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
-
-const DOMAIN_SUFFIX = 'b2botix.ai';
+import { BASE_DOMAIN } from './platformDomain.js';
 const LIVE_CHECK_RETRIES = 3;
 const LIVE_CHECK_DELAY_MS = 10000; // 3 tries over ~30s, covers DNS/Caddy propagation right after reload
 // A brand-new subdomain's TLS certificate is issued on-demand, on its first
@@ -122,7 +121,7 @@ export async function triggerCaddyRegen(projectId) {
   const result = await deployViaVpsService({
     repoFullName: project.github_repo,
     slug: projectId,
-    subdomain: `${projectId}.${DOMAIN_SUFFIX}`,
+    subdomain: `${projectId}.${BASE_DOMAIN}`,
     appDir: project.app_dir || '',
     static: Boolean(project.is_static),
   });
@@ -198,7 +197,7 @@ export async function runDeployment(generationId, projectId, repoFullName, optio
   }
 
   const slug = projectId;
-  const subdomain = `${slug}.${DOMAIN_SUFFIX}`;
+  const subdomain = `${slug}.${BASE_DOMAIN}`;
 
   // Whether this project has ever gone live before determines the live-check
   // budget below — a first deploy's subdomain needs room for on-demand cert

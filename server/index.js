@@ -81,7 +81,8 @@ app.use((req, res, next) => {
 
 // Lead delivery (server/routes/leads.js) — called directly from every
 // generated site's own contact form/CTA, from that site's own domain
-// (every <slug>.b2botix.ai subdomain, plus any connected custom domain).
+// (every <slug>.<platform domain> subdomain — see lib/platformDomain.js —
+// plus any connected custom domain).
 // Registered here, as close to first as possible and BEFORE the global,
 // frontend-only CORS policy below, for two reasons: (1) same reason as the
 // domains "ask" callback further down — a site visitor has no Supabase
@@ -92,7 +93,7 @@ app.use((req, res, next) => {
 // allowedOrigins}) middleware registered first (as it used to be here), it
 // would intercept and terminate EVERY OPTIONS preflight app-wide — including
 // this route's — using the main app's frontend-only allow-list, missing the
-// Access-Control-Allow-Origin header for any real *.b2botix.ai origin
+// Access-Control-Allow-Origin header for any real generated-site origin
 // before leadsCors ever got a chance to run. leadsCors is a SEPARATE, more
 // permissive CORS policy scoped to only this one route (app.use so it also
 // covers the OPTIONS preflight, which it now handles itself before the

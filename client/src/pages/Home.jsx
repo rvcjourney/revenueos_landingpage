@@ -29,7 +29,7 @@ import { fetchPlans } from '../api.js';
 // (server/routes/plans.js), never hardcoded here.
 //
 // "Optimize Existing Website" is a plain link to the separately-deployed
-// PSEO/QuickSEO product (pseo-agent, https://pseo.b2botix.ai/) for a visitor
+// PSEO/QuickSEO product (pseo-agent, PSEO_HANDOFF_URL below) for a visitor
 // who already has a site and isn't here to build a new one — no API call, no
 // shared auth/session, just a top-level navigation with a `source` marker.
 //
@@ -108,7 +108,7 @@ const PIPELINE = [
 
 // Flow B (Direct SEO) — no website context to pass yet, just a marker so the
 // PSEO app's own onboarding knows the visitor arrived from here.
-const PSEO_HANDOFF_URL = 'https://pseo.b2botix.ai/?source=landing-builder';
+const PSEO_HANDOFF_URL = 'https://pseo.forgegrowth.agency/?source=landing-builder';
 
 function NavLink({ href, onClick, children }) {
   return (
@@ -274,7 +274,7 @@ export default function Home() {
               <span className="w-2.5 h-2.5 rounded-full bg-gray-300" />
               <div className="ml-3 flex-1 max-w-sm">
                 <div className="px-3 py-1 rounded-[6px] bg-white border border-gray-200 text-xs text-gray-400 font-['JetBrains_Mono',monospace] truncate">
-                  yourcompany.b2botix.ai
+                  yourcompany.forgegrowth.agency
                 </div>
               </div>
             </div>

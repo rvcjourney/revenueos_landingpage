@@ -3,11 +3,7 @@ import { supabase } from '../lib/supabase.js';
 import { deployViaVpsService } from '../lib/deploy.js';
 import { checkOneSite, sendAlert } from '../lib/leadHealthCheck.js';
 import { logger } from '../lib/logger.js';
-
-// Same DOMAIN_SUFFIX literal as lib/deploy.js/pseo/publishPage.js — each
-// keeps its own copy rather than sharing one (CLAUDE.md §10's "own file
-// only if shared" threshold isn't met by a single 12-char string constant).
-const DOMAIN_SUFFIX = 'b2botix.ai';
+import { BASE_DOMAIN } from '../lib/platformDomain.js';
 
 // Verifies GitHub's HMAC-SHA256 signature (X-Hub-Signature-256) against the
 // RAW request body — must run before req.body is ever parsed as JSON,
@@ -126,7 +122,7 @@ export async function githubWebhookHandler(req, res) {
     // one rather than racing it.
     res.status(200).json({ ok: true, deploying: project.id });
 
-    const subdomain = `${project.id}.${DOMAIN_SUFFIX}`;
+    const subdomain = `${project.id}.${BASE_DOMAIN}`;
     logger.info(
       `[webhook:github] push to main on ${repoFullName} — triggering redeploy of ${project.id} (static=${Boolean(project.is_static)}, appDir=${project.app_dir || '(repo root)'})`
     );

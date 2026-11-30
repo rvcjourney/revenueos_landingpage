@@ -22,17 +22,18 @@
 #
 #   mkdir -p /var/www/custom-domains
 #
-# --- Why this is safe alongside the existing *.b2botix.ai sites ---
+# --- Why this is safe alongside the existing platform sites ---
 # Caddy compiles every site block sharing a port into ONE HTTP server and
 # routes by MOST-SPECIFIC HOST FIRST — an explicit-hostname block (every
-# <slug>.b2botix.ai site imported above, plus deploy.b2botix.ai and this
-# app's own studio vhost) always wins its own exact hostname before a
-# host-less/wildcard block like this one is ever considered. The `not host`
-# matcher below is a second, explicit, defense-in-depth layer on top of
-# that automatic behavior, and the final `handle { abort }` is a THIRD —
-# even if the import order or Caddy's own resolution ever surprised us, a
-# request whose Host matches *.b2botix.ai or the bare apex is refused
-# *inside this block*, before any file-serving directive runs, and
+# <slug>.forgegrowth.agency site imported above, plus any still-unmigrated
+# <slug>.b2botix.ai one, deploy.b2botix.ai, and this app's own studio
+# vhost) always wins its own exact hostname before a host-less/wildcard
+# block like this one is ever considered. The `not host` matcher below is
+# a second, explicit, defense-in-depth layer on top of that automatic
+# behavior, and the final `handle { abort }` is a THIRD — even if the
+# import order or Caddy's own resolution ever surprised us, a request
+# whose Host matches *.b2botix.ai, *.forgegrowth.agency, or either bare
+# apex is refused *inside this block*, before any file-serving directive runs, and
 # anything that somehow isn't caught by the `@custom_domains` matcher gets
 # its connection aborted outright rather than falling through to some
 # unintended default.
@@ -72,7 +73,7 @@ https:// {
 	}
 
 	@custom_domains {
-		not host *.b2botix.ai b2botix.ai
+		not host *.b2botix.ai b2botix.ai *.forgegrowth.agency forgegrowth.agency
 	}
 
 	# The mapping. server/lib/customDomainMapping.js creates/replaces
@@ -149,8 +150,8 @@ https:// {
 	}
 
 	# Anything reaching this site block that ISN'T a custom domain (i.e.
-	# @custom_domains didn't match — it matched *.b2botix.ai/the bare apex
-	# instead) has no business being served here at all; Caddy's own
+	# @custom_domains didn't match — it matched *.b2botix.ai, *.forgegrowth.agency,
+	# or a bare apex instead) has no business being served here at all; Caddy's own
 	# host-specificity routing means this should never actually happen in
 	# practice (see the safety note above), but abort explicitly rather
 	# than silently falling through to whatever Caddy's own default would

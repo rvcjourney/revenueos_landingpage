@@ -3,10 +3,10 @@ import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/github
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { fetchTree } from './readSite.js';
 import { buildArchiveHubTsx } from './archiveHub.js';
+import { BASE_DOMAIN } from '../lib/platformDomain.js';
 
 const LOG = '[pseo:publish]';
 const BRANCH = 'main';
-const DOMAIN_SUFFIX = 'b2botix.ai';
 
 // Fixed, PSEO-namespaced identity for the archive/hub page (Commit B2) —
 // stable across every publish for a project so resolveUniqueRoutePath()
@@ -622,7 +622,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   // which needs the final published URL to build/update the <loc> entry
   // before this publish's own commit happens.
   const slug = project.id;
-  const subdomain = project.subdomain || `${slug}.${DOMAIN_SUFFIX}`;
+  const subdomain = project.subdomain || `${slug}.${BASE_DOMAIN}`;
   const appDir = project.app_dir || '';
   const pageUrl = `https://${subdomain}${targetRoutePath}`;
 

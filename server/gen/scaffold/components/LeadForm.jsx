@@ -10,7 +10,10 @@ import { siteConfig } from '@/lib/site';
 // name, email, phone, company, message }. Not an env var/config value —
 // this is infrastructure-level, identical for every generated site,
 // exactly like the live pipeline's own generated sites already treat it.
-const LEADS_ENDPOINT = 'https://studio.b2botix.ai/api/leads';
+// Hardcoded literal, not a shared import — this file ships INSIDE a
+// generated site's own repo/bundle, a separate runtime from this app's own
+// server/lib/platformDomain.js (the single source of truth there).
+const LEADS_ENDPOINT = 'https://studio.forgegrowth.agency/api/leads';
 
 const EMPTY_VALUES = { name: '', email: '', phone: '', company: '', message: '' };
 

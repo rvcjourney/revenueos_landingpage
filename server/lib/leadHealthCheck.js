@@ -9,12 +9,14 @@ import { logger } from './logger.js';
 // what was asked for — a second new Resend client here would just be the
 // same config read twice for no benefit.
 import { resend, LEADS_FROM_ADDRESS } from '../routes/leads.js';
+import { LEADS_ENDPOINT as PUBLIC_LEADS_URL } from './platformDomain.js';
 
 const LOG = '[leads:healthcheck]';
 
 // Same default PORT literal index.js itself uses — this module calls the
-// app's OWN /api/leads over loopback rather than its public *.b2botix.ai
-// URL, so a health check never depends on DNS/TLS/Caddy being healthy to
+// app's OWN /api/leads over loopback rather than its public URL (whatever
+// lib/platformDomain.js's STUDIO_URL resolves to), so a health check never
+// depends on DNS/TLS/Caddy being healthy to
 // exercise the lead path itself; the separate site-up check below is what
 // actually exercises the public URL.
 const PORT = process.env.PORT || 3001;
@@ -29,12 +31,22 @@ const FETCH_TIMEOUT_MS = 10000;
 const ALERT_TO_ADDRESS = 'govinda@motm.tech';
 
 // The one real endpoint every generated site's lead form is meant to post
-// to. Found two different real-world shapes so far: a direct literal
-// (`fetch('https://studio.b2botix.ai/api/leads', ...)`), and the far more
-// common one — a `var`/`const` holding the literal, with the bare name
-// passed to fetch() (e.g. `fetch(LEAD_ENDPOINT, ...)`) — same indirection
-// projectId itself is sent through (below).
-const PUBLIC_LEADS_URL = 'https://studio.b2botix.ai/api/leads';
+// to — imported above, aliased to this file's own existing name (its own
+// local LEADS_ENDPOINT, above, means something different: the loopback
+// URL this file calls). Found two different real-world shapes so far: a
+// direct literal (`fetch('https://studio.forgegrowth.agency/api/leads',
+// ...)`), and the far more common one — a `var`/`const` holding the
+// literal, with the bare name passed to fetch() (e.g.
+// `fetch(LEAD_ENDPOINT, ...)`) — same indirection projectId itself is sent
+// through (below).
+//
+// LEGACY_PUBLIC_LEADS_URL is still accepted too — every site generated
+// before the forgegrowth.agency migration still posts to the OLD
+// studio.b2botix.ai endpoint until it's individually migrated (a separate,
+// client-repo-by-client-repo effort); without this, this health check
+// would start "correctly" alerting on every one of those still-unmigrated
+// sites the moment the new domain became the default.
+const LEGACY_PUBLIC_LEADS_URL = 'https://studio.b2botix.ai/api/leads';
 
 // Matches `fetch(<token>` where <token> is either a quoted literal or a
 // bare identifier — captures the raw token, unresolved. One-hop variable
@@ -81,7 +93,9 @@ function analyzeBlobForLeadsCall(text) {
     if (resolved) fetchTargets.push(resolved);
   }
 
-  if (fetchTargets.some((u) => u.startsWith(PUBLIC_LEADS_URL))) {
+  const isOwnEndpoint = (u) => u.startsWith(PUBLIC_LEADS_URL) || u.startsWith(LEGACY_PUBLIC_LEADS_URL);
+
+  if (fetchTargets.some(isOwnEndpoint)) {
     let projectId = null;
     const directLiteral = text.match(PROJECT_ID_LITERAL_RE);
     if (directLiteral) projectId = directLiteral[1];
@@ -92,7 +106,7 @@ function analyzeBlobForLeadsCall(text) {
     if (projectId) return { kind: 'own', projectId };
   }
 
-  const otherTarget = fetchTargets.find((u) => !u.startsWith(PUBLIC_LEADS_URL));
+  const otherTarget = fetchTargets.find((u) => !isOwnEndpoint(u));
   if (otherTarget) return { kind: 'other', url: otherTarget };
   return { kind: 'none' };
 }
@@ -146,7 +160,8 @@ async function fetchLeadFormSources(html, pageUrl) {
 // visitor's browser would actually see as the Origin, not just whatever
 // project.live_url happened to be — then searches the HTML AND its
 // same-origin scripts (fetchLeadFormSources(), above) for the id the
-// page's own form actually sends to studio.b2botix.ai/api/leads.
+// page's own form actually sends to our leads endpoint (PUBLIC_LEADS_URL/
+// LEGACY_PUBLIC_LEADS_URL, below).
 //
 // This is the fix for the real incident that motivated it: the original
 // version of checkLeadPath() below built its dry-run probe from the DB's
@@ -215,7 +230,7 @@ function markAlertSent(projectId, failureType) {
 // if that extraction succeeds AND exactly matches project.id does it run
 // the dry-run probe, using the page's own id and an Origin header set to
 // the page's own resolved origin (so a custom-domain CORS gap is exercised
-// too, not just the b2botix.ai subdomain). A missing/unparseable
+// too, not just the primary subdomain). A missing/unparseable
 // PROJECT_ID, or one that doesn't exactly (case-sensitive) match the DB
 // id, is reported here rather than silently proceeding — the whole point
 // is to surface exactly that mismatch instead of masking it. Never throws

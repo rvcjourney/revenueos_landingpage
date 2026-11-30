@@ -14,7 +14,9 @@ function stripTrailingDot(name) {
 
 // Real DNS lookup against a lpb_custom_domains row — apex domains must
 // resolve (A) to the VPS IP; subdomains are expected to CNAME to
-// <slug>.b2botix.ai, falling back to a direct A record at the VPS IP for
+// <slug>.<platform domain> (lib/platformDomain.js's BASE_DOMAIN — the
+// record's own dns_target already carries the right value, computed by
+// lib/domain.js), falling back to a direct A record at the VPS IP for
 // setups where a CNAME isn't used/available at that name. Never throws —
 // a lookup failure (NXDOMAIN, timeout, no records at all) is the NORMAL,
 // expected outcome for a domain the user hasn't finished configuring yet,

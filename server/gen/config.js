@@ -53,7 +53,7 @@ const config = {
     maxPages: 12,
     sameOriginOnly: true,
     timeoutMs: 10000,
-    userAgent: 'Mozilla/5.0 (compatible; LandingPageBuilderGen/1.0; +https://b2botix.ai)',
+    userAgent: 'Mozilla/5.0 (compatible; LandingPageBuilderGen/1.0; +https://forgegrowth.agency)',
   },
   // Gemini image generation (imageAgent.js) — same env-var-overridable
   // defaults server/lib/imagePipeline.js already uses for the live

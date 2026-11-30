@@ -10,6 +10,7 @@ import { logger } from '../lib/logger.js';
 // validate.js <-> githubSync.js: both sides only reference the other
 // module's export inside a function body, never at module top-level.
 import { sendAlert } from '../lib/leadHealthCheck.js';
+import { isPlatformHostname } from '../lib/platformDomain.js';
 
 // Deliberately optional, not in env.js's REQUIRED_ENV_VARS — same
 // "degrade, don't crash boot" convention as GEMINI_API_KEY (CLAUDE.md §4).
@@ -23,8 +24,10 @@ export const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND
 export const LEADS_FROM_ADDRESS = 'hello@motm.tech';
 
 // This route is called directly from every generated site's own domain
-// (every <slug>.b2botix.ai subdomain, plus any custom domain a project has
-// connected — see CLAUDE.md §15) — a materially broader set of origins than
+// (every <slug>.<platform domain> subdomain — forgegrowth.agency now,
+// b2botix.ai still accepted transitionally, see lib/platformDomain.js —
+// plus any custom domain a project has connected, CLAUDE.md §15) — a
+// materially broader set of origins than
 // the main app's own ALLOWED_ORIGINS allow-list (server/index.js), which is
 // scoped to this app's own frontend only. Scoped to THIS route alone so the
 // main app's CORS policy is never loosened.
@@ -63,7 +66,7 @@ export const leadsCors = cors({
     } catch {
       return callback(null, false);
     }
-    if (hostname === 'b2botix.ai' || hostname.endsWith('.b2botix.ai')) {
+    if (isPlatformHostname(hostname)) {
       return callback(null, true);
     }
     const allowed = await isKnownServingCustomDomain(hostname);

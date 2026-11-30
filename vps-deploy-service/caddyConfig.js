@@ -88,9 +88,10 @@ function redirectSiteConfig({ subdomain, redirectTo }) {
   return `${subdomain} {\n\tredir https://${redirectTo}{uri} permanent\n}\n`;
 }
 
-// Not implemented — the migration target. Once b2botix.ai's DNS moves to a
+// Not implemented — the migration target. Once the platform domain's (now
+// forgegrowth.agency — see server/lib/platformDomain.js) DNS moves to a
 // provider Caddy has a plugin for and the main Caddyfile wraps everything in
-// one `*.b2botix.ai { tls { dns ... } }` block (see README), this should
+// one `*.forgegrowth.agency { tls { dns ... } }` block (see README), this should
 // return an `@<slug> host <subdomain>` matcher + `handle` fragment meant to
 // be imported *inside* that block — NOT a standalone site block like above.
 function wildcardSiteConfig() {

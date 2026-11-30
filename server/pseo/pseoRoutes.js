@@ -14,13 +14,11 @@ import { getContentForEntry, publishEntry, loadCompanyData } from './publishEntr
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
+import { BASE_DOMAIN } from '../lib/platformDomain.js';
 
 const router = createRouter();
 const upload = multer({ storage: multer.memoryStorage() });
 
-// Same local constant as publishPage.js/deploy.js — not exported from either,
-// so duplicated here rather than threading a new export through for one use.
-const DOMAIN_SUFFIX = 'b2botix.ai';
 
 // DIAGNOSTIC (temporary — see the deploy-staleness investigation): the
 // specific page path a redeploy currently isn't picking up, hardcoded here
@@ -1162,7 +1160,7 @@ router.post('/redeploy', async (req, res) => {
   }
 
   const slug = project.id;
-  const subdomain = project.subdomain || `${slug}.${DOMAIN_SUFFIX}`;
+  const subdomain = project.subdomain || `${slug}.${BASE_DOMAIN}`;
   const appDir = project.app_dir || '';
   const rootUrl = `https://${subdomain}`;
   const newPageUrl = `https://${subdomain}${DIAGNOSTIC_NEW_PAGE_PATH}`;
@@ -1648,7 +1646,7 @@ router.post('/build-insights-hub', async (req, res) => {
     console.log(`[pseo:insights-hub] commit pushed — sha=${commitSha}`);
 
     const slug = project.id;
-    const subdomain = project.subdomain || `${slug}.b2botix.ai`;
+    const subdomain = project.subdomain || `${slug}.${BASE_DOMAIN}`;
     const deployAppDir = project.app_dir || '';
 
     console.log(`[pseo:insights-hub] triggering deploy — repo=${project.github_repo} slug=${slug}`);

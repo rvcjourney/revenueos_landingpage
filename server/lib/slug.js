@@ -1,8 +1,8 @@
 import { supabase } from './supabase.js';
 
 // Leaves comfortable room for a "-NN" collision suffix while staying well
-// under the 63-char DNS label limit that <slug>.b2botix.ai (lib/deploy.js)
-// has to respect.
+// under the 63-char DNS label limit that <slug>.<platform domain>
+// (lib/deploy.js's BASE_DOMAIN) has to respect.
 const MAX_BASE_LENGTH = 40;
 
 // Lowercases, collapses every run of non-alphanumeric characters to a
@@ -25,7 +25,7 @@ function slugifyBase(companyName) {
 
 // Builds a clean, human-readable project id from the company name — no
 // random hash suffix. lpb_projects.id doubles as this project's subdomain
-// (<id>.b2botix.ai, lib/deploy.js) and GitHub repo name suffix
+// (<id>.<platform domain>, lib/deploy.js/lib/platformDomain.js) and GitHub repo name suffix
 // (client-<id>, lib/githubSync.js), so it must be globally unique across
 // EVERY user's project, not just readable — checked directly against
 // lpb_projects (a global table, not scoped by user_id, since a subdomain is

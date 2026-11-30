@@ -1,4 +1,5 @@
 import * as tldts from 'tldts';
+import { BASE_DOMAIN } from './platformDomain.js';
 
 // Public-suffix-aware parsing via `tldts` (chosen over `psl`): both parse
 // the Public Suffix List, but tldts is the more actively maintained of the
@@ -30,7 +31,7 @@ function looksLikeIp(value) {
 // Validates a bare domain string (no protocol, no path, not an IP,
 // well-formed labels, a recognized public suffix) and classifies it
 // apex vs. subdomain. `projectSlug` is required — the subdomain case's
-// dnsTarget is that specific project's own <slug>.b2botix.ai, not a
+// dnsTarget is that specific project's own <slug>.<BASE_DOMAIN>, not a
 // global constant, so there's no meaningful result without it.
 //
 // Normalization is deliberately minimal: lowercase + trim only. No
@@ -64,7 +65,7 @@ export function validateDomain(rawDomain, projectSlug) {
   // (www, blog, a.b.c, ...).
   const isApex = !parsed.subdomain;
 
-  const dnsTarget = isApex ? getVpsPublicIp() : `${projectSlug}.b2botix.ai`;
+  const dnsTarget = isApex ? getVpsPublicIp() : `${projectSlug}.${BASE_DOMAIN}`;
 
   return { valid: true, normalized: input, isApex, dnsTarget };
 }

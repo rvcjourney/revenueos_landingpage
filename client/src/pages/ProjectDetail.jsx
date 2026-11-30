@@ -72,13 +72,14 @@ function summarizeEditResults(results) {
   return `${succeededPart} Failed: ${failed.join(', ')}.`;
 }
 
-// QuickSEO is now embedded same-origin at /seo/* (Caddy-routed on
-// studio.b2botix.ai to the dist-embed build — see the integration's own
-// Caddy config). /seo/projects/:id is QuickSEO's own existing "open this
-// exact project" route, keyed on the same lpb_projects.id this page is
-// already showing — reuses the row directly, never creates a duplicate
-// project the way the old websiteUrl-based handoff to the standalone
-// pseo.b2botix.ai did. The Supabase session carries over automatically
+// QuickSEO is now embedded same-origin at /seo/* (Caddy-routed on the
+// studio app's own domain — forgegrowth.agency now, see
+// server/lib/platformDomain.js — to the dist-embed build; see the
+// integration's own Caddy config). /seo/projects/:id is QuickSEO's own
+// existing "open this exact project" route, keyed on the same
+// lpb_projects.id this page is already showing — reuses the row directly,
+// never creates a duplicate project the way the old websiteUrl-based
+// handoff to the standalone pseo app did. The Supabase session carries over automatically
 // (same project, same origin); a full page navigation, not client-side
 // routing, since /seo/* is a separate app bundle from this one.
 

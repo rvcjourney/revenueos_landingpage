@@ -53,3 +53,12 @@ services:
     volumes:
       - ./server/gen/runs/${RUN:-test1}/html-site:/usr/share/nginx/html:ro
       - ./docker/preview-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+# Fixed subnet: the VPS's Docker has no free default address pools left
+# ("all predefined address pools have been fully subnetted"). 10.251.7.0/24
+# was checked free there on 2026-12-05; override with DOCKER_SUBNET in .env.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-10.251.7.0/24}

@@ -56,9 +56,9 @@ services:
 
 # Fixed subnet: the VPS's Docker has no free default address pools left
 # ("all predefined address pools have been fully subnetted"). 10.251.7.0/24
-# was checked free there on 2026-12-05; override with DOCKER_SUBNET in .env.
+# was checked free there on 2026-12-05. Change it here if it ever clashes.
 networks:
   default:
     ipam:
       config:
-        - subnet: ${DOCKER_SUBNET:-10.251.7.0/24}
+        - subnet: 10.251.7.0/24

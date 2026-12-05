@@ -150,6 +150,7 @@ export default function ProjectDetail() {
   const [previewAvailable, setPreviewAvailable] = useState(true);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildError, setRebuildError] = useState('');
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
   const [previewOpenError, setPreviewOpenError] = useState('');
   // Bumped after a successful edit to force the iframe to actually reload —
   // the underlying file changed on disk, but its URL didn't, so the browser
@@ -268,6 +269,7 @@ export default function ProjectDetail() {
     try {
       const data = await rebuildProject(project.id);
       setPreviewAvailable(false);
+      setConfirmRebuild(false);
       setActiveGenerationId(data.generationId);
     } catch (err) {
       setRebuildError(err.message);
@@ -604,7 +606,7 @@ export default function ProjectDetail() {
                 />
               </div>
             ) : (
-              previewToken && !previewAvailable && !busy && progress?.stage_status !== 'failed' ? (
+              previewToken && !previewAvailable && !busy ? (
                 // The site's files aren't on this server (built elsewhere,
                 // or cleared) — one way out, no form to fill in again.
                 <EmptyState
@@ -716,7 +718,6 @@ export default function ProjectDetail() {
             </div>
           )}
           {publishError && <p className="text-sm text-red-600">{publishError}</p>}
-          {rebuildError && <p className="text-sm text-red-600">{rebuildError}</p>}
           {previewOpenError && <p className="text-sm text-red-600">{previewOpenError}</p>}
 
           {/* HTML-gen only. logoReplaceSupported (server/routes/
@@ -960,6 +961,40 @@ export default function ProjectDetail() {
               )
             ) : (
               <p className="text-sm text-slate-400">No build history yet for this project.</p>
+            )}
+
+            {/* "Rebuild website" — always available (not only on failure)
+                whenever no build is running. Restarts the build from the
+                details the project was created with; nothing to re-enter.
+                Two-step inline confirm, since it replaces the current
+                preview (a live site keeps running until re-published). */}
+            {progress?.isHtmlGen && !busy && (
+              <div className="mt-4 pt-4 border-t border-slate-100">
+                {confirmRebuild ? (
+                  <div className="space-y-2">
+                    <p className="text-sm text-slate-700">
+                      Rebuild this website from the details you already gave? The current preview will be replaced.
+                    </p>
+                    <div className="flex gap-2">
+                      <Button size="sm" onClick={handleRebuild} loading={rebuilding} disabled={rebuilding}>
+                        Yes, rebuild
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setConfirmRebuild(false)} disabled={rebuilding}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRebuild(true)}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-accent-600 hover:underline"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Rebuild website
+                  </button>
+                )}
+                {rebuildError && <p className="text-sm text-red-600 mt-2">{rebuildError}</p>}
+              </div>
             )}
           </Card>
 

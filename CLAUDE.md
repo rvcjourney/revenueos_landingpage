@@ -203,16 +203,16 @@ All of these live in **`server/.env`** (not the repo root). `server/env.js` load
 | `DOMAIN_VERIFY_INTERVAL_MS` | How often the sweep checks for still-`pending`/`dns_verified` custom domains, when enabled (§15) | no — defaults to `240000` (4 min) |
 | `DOMAIN_VERIFY_MAX_PENDING_AGE_DAYS` | How many days a domain can stay `pending` before the background sweep stops auto-checking it (§15) — avoids hammering DNS forever for an abandoned/mistyped domain; the manual "Check now" button is unaffected | no — defaults to `7` |
 
-`.env.example` (repo root) is the template — `cp .env.example server/.env` and fill it in. **`client/.env.example` is a separate template** for the frontend's own two vars (`VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`, see §5.5) — `cp client/.env.example client/.env` and fill in the anon key from the Supabase dashboard (Settings → API). These are client-safe by design (the anon key is meant to be public — the backend, not RLS, is what enforces per-user ownership, see §9), but still live in their own git-ignored `.env` file, not committed.
+**One settings file (2026-12-05):** `.env.example` (repo root) is the single template — `cp .env.example .env` and fill in the root `.env` (git-ignored). Docker (`docker-compose.yml`: `env_file: .env`, plus compose's own auto-read of `.env` for the UI build's `VITE_*` args), the server (`server/env.js` loads `server/.env` first if present, then the root `.env` — dotenv never overrides, so an existing `server/.env`, e.g. on the VPS, still wins) and the UI (`client/vite.config.js` `envDir: '..'`) all read it. `client/.env.example` and `.env.docker*` no longer exist. `VITE_SUPABASE_*` are client-safe by design (the anon key is meant to be public; the backend enforces per-user ownership, §9).
 
 > ### 🚫 RULE: never delete or modify `server/.env`
 > It holds real, working credentials. It is git-ignored and not part of the tracked repo, so if it's ever lost it cannot be recovered from git history — only from wherever the user originally got those credentials. If a task requires a temporary/dummy `.env` (e.g. to check the server boots), create it somewhere outside this repo, or make absolutely sure any file you create at `server/.env` for that purpose is removed again immediately afterward and never overwrites a pre-existing one. This is also recorded in §13 (Working rules) — it applies everywhere, not just here.
 
 ### 4.1. The other two `.env` files
 
-This repo has **three** independent `.env` files, each read by a different process — don't confuse them:
+Historically there were **three** independent `.env` files. As of 2026-12-05 the app's own two are merged into the single root `.env` (above) — the frontend vars below now live there. `vps-deploy-service/.env` is still separate (a different app on the VPS):
 
-**`client/.env`** (frontend, `client/src/supabaseClient.js`) — client-safe by design, only ever used for auth (§5.5), never for direct table access:
+**Frontend vars** (now in the root `.env`; read by `client/src/supabaseClient.js`) — client-safe by design, only ever used for auth (§5.5), never for direct table access:
 | Variable | Purpose |
 |---|---|
 | `VITE_SUPABASE_URL` | Same Supabase project URL as the backend's `SUPABASE_URL` |
@@ -321,7 +321,7 @@ The full raw response — whatever its shape — is always stored in `landingpag
 
 Every user only ever sees their own projects/generations. This is enforced in application code, not RLS — see the RLS note below for why.
 
-**Frontend** (`client/src/supabaseClient.js`) — a Supabase client built with the **anon key** (`VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`, `client/.env`, see §4), used *only* for auth: `supabase.auth.signUp()`/`signInWithPassword()`/`signInWithOAuth({ provider: 'google' })`/`signOut()`, all handled entirely by Supabase's SDK (Google's OAuth redirect+callback flow included — no custom OAuth code in this repo). `hooks/useAuth.js` wraps `supabase.auth.onAuthStateChange` and exposes `{ user, session, loading, signOut }`; `App.jsx`'s `RequireAuth` wrapper redirects to `/login` whenever there's no session.
+**Frontend** (`client/src/supabaseClient.js`) — a Supabase client built with the **anon key** (`VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`, root `.env`, see §4), used *only* for auth: `supabase.auth.signUp()`/`signInWithPassword()`/`signInWithOAuth({ provider: 'google' })`/`signOut()`, all handled entirely by Supabase's SDK (Google's OAuth redirect+callback flow included — no custom OAuth code in this repo). `hooks/useAuth.js` wraps `supabase.auth.onAuthStateChange` and exposes `{ user, session, loading, signOut }`; `App.jsx`'s `RequireAuth` wrapper redirects to `/login` whenever there's no session.
 
 **Every API call attaches `Authorization: Bearer <access_token>`** — read fresh from `supabase.auth.getSession()` on every call (`client/src/api.js`'s `authHeaders()`), not cached, since Supabase refreshes the token in the background and a stale one would just 401. Bearer-header auth, not cookies — this is why CORS doesn't need `credentials: true` (§4's `ALLOWED_ORIGINS`), and it matches this codebase's existing bearer-token convention for the MCP bridge/deploy service.
 

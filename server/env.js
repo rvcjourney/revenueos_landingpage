@@ -5,7 +5,13 @@ import { fileURLToPath } from 'node:url';
 // Load server/.env explicitly (by absolute path) so it works regardless of
 // the process's current working directory, not just when run via
 // `npm run dev --prefix server`.
-dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
+const serverDir = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(serverDir, '.env') });
+// The root .env is the one settings file (see .env.example). Loaded second,
+// so an existing server/.env (older setups, e.g. the VPS) still wins.
+// Under Docker the values already arrive as real env vars, which dotenv
+// never overrides.
+dotenv.config({ path: path.join(serverDir, '..', '.env') });
 
 // LOCAL_MODE=true is the local test mode (docker-compose.yml, profile "app"):
 // only what a build + preview needs — Supabase (auth + DB) and one AI key.

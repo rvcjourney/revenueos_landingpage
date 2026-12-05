@@ -27,8 +27,6 @@ server/gen/_test-crashproof-output.html
 # commit
 server/_test-alert.mjs
 
-# local Docker test env (holds an API key) — never commit
-.env.docker
 
 # MCP config — holds a Supabase access token, never commit
 .mcp.json

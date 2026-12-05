@@ -15,6 +15,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // checked below, and only for the var this stage's own agent (dataAgent.js)
 // actually needs.
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
+// root .env — the one settings file (see .env.example)
+dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
 
 // Presence-only, and deliberately a warning, not a hard exit (unlike
 // server/env.js) — server/gen is a disconnected, still-being-proven

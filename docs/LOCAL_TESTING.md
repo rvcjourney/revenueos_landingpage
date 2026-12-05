@@ -6,8 +6,7 @@ Runs the real dashboard — sign up, New Project, live build progress, preview,
 
 | Piece | Where |
 |---|---|
-| UI (React/Vite) | Docker, http://localhost:5173 |
-| API server | Docker, http://localhost:3001 |
+| UI + API (nginx serves the UI, forwards `/api`) | Docker, http://localhost:3003 |
 | Login + database | **RevenueOSDatabase** (cloud Supabase, `kiythcbtgvvkxdxwdmok`), `landingpage_*` tables |
 
 What does **not** work in local mode: **Publish** (GitHub + deploy to
@@ -16,7 +15,7 @@ A build stops at "Ready to preview" and the preview shows the generated site.
 
 ## One-time setup
 
-1. `.env.docker` (git-ignored) starts as a copy of `.env.docker.example`.
+1. `cp .env.example .env` — the root `.env` is the one settings file (git-ignored).
 2. Fill in:
    - `OPENAI_API_KEY`
    - `SUPABASE_KEY` = the **service_role / secret** key of RevenueOSDatabase
@@ -29,11 +28,11 @@ A build stops at "Ready to preview" and the preview shows the generated site.
 ## Every time
 
 ```powershell
-docker compose --profile app up --build    # Ctrl+C to stop
+docker compose --profile app up -d --build
 ```
 
-Open http://localhost:5173, sign up, then create a project.
-Stop: `Ctrl+C`, then `docker compose --profile app down`.
+Open http://localhost:3003, sign up, then create a project.
+Logs: `docker compose --profile app logs -f server`. Stop: `docker compose --profile app down`.
 
 ## Notes
 

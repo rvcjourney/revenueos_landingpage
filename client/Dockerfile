@@ -6,8 +6,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-# VITE_* values are baked into the build (passed from .env.docker via
-# `docker compose --env-file .env.docker ...`).
+# VITE_* values are baked into the build (docker-compose.yml passes them
+# from the root .env as build args).
 ARG VITE_SUPABASE_URL
 ARG VITE_SUPABASE_ANON_KEY
 ARG VITE_CREDITS_ENABLED=false

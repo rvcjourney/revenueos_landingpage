@@ -18,35 +18,15 @@ npm run install:all
 Open the Supabase SQL editor for your project and run the contents of `supabase/schema.sql`.
 
 ## 3. Configure environment variables
+There is **one** settings file: the root `.env`.
 ```
-cp .env.example server/.env
+cp .env.example .env
 ```
-Fill in `server/.env`:
-```
-ANTHROPIC_API_KEY=
-MCP_BRIDGE_URL=
-MCP_BRIDGE_TOKEN=
-SUPABASE_URL=
-SUPABASE_KEY=
-GITHUB_TOKEN=
-GITHUB_ORG=
-DEPLOY_SERVICE_URL=
-DEPLOY_SERVICE_TOKEN=
-PORT=3001
-ALLOWED_ORIGINS=http://localhost:5173
-ADMIN_USER_IDS=
-```
-`GITHUB_TOKEN`/`GITHUB_ORG` are required, same as the vars above them — the server exits on boot with a clear message if either is missing. `DEPLOY_SERVICE_URL`/`DEPLOY_SERVICE_TOKEN` are required *conditionally* — only when `DEPLOY_PROVIDER` is `vps_service`, which is the default, so in practice they're required unless you explicitly set `DEPLOY_PROVIDER=ssh`. `ADMIN_USER_IDS` is optional (comma-separated Supabase user ids) — leave blank during initial setup; fill it in with your own user id once you've signed up once, if you want your account to see the full technical pipeline view instead of the friendly simplified status (`CLAUDE.md` §6.5). Everything else in `.env.example` (Gemini, poll intervals, provider selectors) is optional with sensible defaults; see `CLAUDE.md` §4 for the full table.
+Fill in the root `.env` — every variable is explained inline in `.env.example`. Minimum: your AI key (`OPENAI_API_KEY` with `AI_PROVIDER=openai`, or `ANTHROPIC_API_KEY` with `AI_PROVIDER=anthropic`), `SUPABASE_KEY` (service_role / secret key) and `VITE_SUPABASE_ANON_KEY`. With `LOCAL_MODE=true` nothing else is required; the Publishing section (GitHub, deploy service) is only needed with `LOCAL_MODE=false`. See `CLAUDE.md` §4 for the full table.
 
-**A separate `vps-deploy-service/.env` also exists**, for that standalone service alone — not needed to run this app in dev unless you're also standing up a real deploy target. See `vps-deploy-service/.env.example` and `CLAUDE.md` §4.1 for its vars.
+Docker, the server and the UI all read this one file. **It holds real credentials — never commit it** (it's git-ignored). If an older `server/.env` exists (e.g. on the VPS), the server reads it first and it wins; never delete or modify it (`CLAUDE.md` §4).
 
-**`server/.env` holds real credentials once filled in — never delete or modify it after that point.** It's git-ignored, so it can't be recovered from version control if it's lost. See `CLAUDE.md` §4 for the full rule.
-
-**Also configure the frontend's own env file** (separate from `server/.env`):
-```
-cp client/.env.example client/.env
-```
-Fill in `VITE_SUPABASE_ANON_KEY` from your Supabase dashboard (Settings → API → "anon" "public" key) — `VITE_SUPABASE_URL` is prefilled. Both are client-safe by design (see `CLAUDE.md` §5.5) but still live in a git-ignored `.env`, not committed.
+**A separate `vps-deploy-service/.env` also exists**, for that standalone service alone — see `vps-deploy-service/.env.example`.
 
 **Enable Google sign-in** (optional, but the app supports it): in the Supabase dashboard, Authentication → Providers → Google, and register a Google OAuth client in Google Cloud Console with the Supabase callback URL added as an authorized redirect URI. No code changes needed either way — this is entirely dashboard/console configuration.
 

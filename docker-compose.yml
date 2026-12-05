@@ -1,9 +1,9 @@
-# Settings and keys come from .env.docker (copy .env.docker.example).
+# Settings and keys come from the root .env (copy .env.example). Docker
+# reads it automatically — no extra flags.
 #
 # --- Full app (UI + API) on port 3003 -----------------------------------------
-#   docker compose --env-file .env.docker --profile app up -d --build
+#   docker compose --profile app up -d --build
 #   Open http://localhost:3003 (on the VPS, Caddy proxies the domain to it).
-#   --env-file is needed so the UI build gets the VITE_* values.
 #   Logs: docker compose --profile app logs -f server
 #
 # --- Builder only, command line ---------------------------------------------
@@ -16,7 +16,7 @@ services:
     build: ./server
     working_dir: /app
     entrypoint: ["node", "index.js"]
-    env_file: .env.docker
+    env_file: .env
     restart: unless-stopped
     # not published: only reachable by the client container (nginx /api proxy)
     volumes:
@@ -41,7 +41,7 @@ services:
   builder:
     profiles: ["cli"]
     build: ./server
-    env_file: .env.docker
+    env_file: .env
     volumes:
       - ./server/gen/runs:/app/gen/runs
 

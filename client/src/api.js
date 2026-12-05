@@ -396,12 +396,12 @@ export async function uploadPseoKeywords(projectId, file) {
 }
 
 // Master switch for every credit/billing/pricing surface in this UI. OFF
-// unless VITE_CREDITS_ENABLED is exactly "true" in client/.env (mirrors
+// unless VITE_CREDITS_ENABLED is exactly "true" in the root .env (mirrors
 // LPB_CREDITS_ENABLED on the server).
 export const CREDITS_ENABLED = import.meta.env.VITE_CREDITS_ENABLED === 'true';
 
 // Master switch for the PSEO pages (Content plan / All pages / page editor).
-// OFF unless VITE_PSEO_ENABLED is exactly "true" in client/.env (mirrors
+// OFF unless VITE_PSEO_ENABLED is exactly "true" in the root .env (mirrors
 // PSEO_ENABLED on the server).
 export const PSEO_ENABLED = import.meta.env.VITE_PSEO_ENABLED === 'true';
 

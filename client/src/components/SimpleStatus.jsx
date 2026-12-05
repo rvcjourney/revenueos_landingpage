@@ -1,4 +1,6 @@
-import { Check } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Check, AlertTriangle, Info, RefreshCw } from 'lucide-react';
+import Button from './ui/Button.jsx';
 import { FRIENDLY_PHASES, friendlyPhaseIndex } from '../hooks/useGenerationProgress.js';
 
 // The non-admin view — no stage names, repo links, generation ids, or raw
@@ -25,13 +27,56 @@ function PhaseNode({ state }) {
   return <span className="relative z-10 w-6 h-6 rounded-full border-2 border-slate-200 bg-white shrink-0" />;
 }
 
-export default function SimpleStatus({ progress }) {
+// What went wrong, in plain language, and the one thing the user can do
+// about it — driven by the server's `failure` object (server/routes/
+// generations.js's describeFailure(): kind/title/message/action, never raw
+// error text). Exported so the admin view can show the same recovery
+// button under its technical tracker.
+export function FailureNotice({ failure, onPublish, publishing }) {
+  if (!failure) return null;
+  // "Built, but can't publish here" isn't really an error for the user —
+  // amber, not red, and no button.
+  const soft = failure.kind === 'publish_unavailable';
+  return (
+    <div className={`rounded-xl border px-4 py-3 ${soft ? 'border-amber-200 bg-amber-50' : 'border-red-200 bg-red-50'}`}>
+      <div className="flex items-start gap-2">
+        {soft ? (
+          <Info className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+        ) : (
+          <AlertTriangle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+        )}
+        <div className="min-w-0">
+          <p className={`text-sm font-semibold ${soft ? 'text-amber-900' : 'text-red-800'}`}>{failure.title}</p>
+          <p className={`text-sm mt-0.5 ${soft ? 'text-amber-800' : 'text-red-700'}`}>{failure.message}</p>
+        </div>
+      </div>
+      {failure.action === 'publish' && onPublish && (
+        <Button size="sm" className="mt-3" onClick={onPublish} loading={publishing} disabled={publishing}>
+          <RefreshCw className="w-3.5 h-3.5" /> Try publishing again
+        </Button>
+      )}
+      {failure.action === 'rebuild' && (
+        <Link
+          to="/new"
+          className="inline-flex items-center gap-1.5 mt-3 text-sm font-medium text-accent-600 hover:underline"
+        >
+          <RefreshCw className="w-3.5 h-3.5" /> Build it again
+        </Link>
+      )}
+    </div>
+  );
+}
+
+export default function SimpleStatus({ progress, onPublish, publishing }) {
   if (progress?.stage_status === 'failed') {
-    return (
-      <p className="text-sm text-red-600">
-        Something went wrong while building your site. We've been notified and are looking into it.
-      </p>
-    );
+    // Older servers don't send `failure` — keep a sensible fallback.
+    const failure = progress.failure || {
+      kind: 'build_failed',
+      title: "We couldn't finish building your site",
+      message: 'Please try again. If it happens again, contact support.',
+      action: 'rebuild',
+    };
+    return <FailureNotice failure={failure} onPublish={onPublish} publishing={publishing} />;
   }
 
   const currentIdx = progress?.stage ? friendlyPhaseIndex(progress.stage) : 0;

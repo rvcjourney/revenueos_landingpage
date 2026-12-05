@@ -10,7 +10,14 @@ const router = createRouter();
 // existing one. The limit itself is enforced server-side regardless of
 // what the frontend does with this.
 router.get('/', (req, res) => {
-  res.json({ id: req.user.id, email: req.user.email, isAdmin: isAdminUser(req.user.id) });
+  res.json({
+    id: req.user.id,
+    email: req.user.email,
+    isAdmin: isAdminUser(req.user.id),
+    // false in LOCAL_MODE (no GitHub/deploy configured) — the UI hides
+    // Publish instead of offering a button that can only fail.
+    publishingEnabled: process.env.LOCAL_MODE !== 'true',
+  });
 });
 
 export default router;

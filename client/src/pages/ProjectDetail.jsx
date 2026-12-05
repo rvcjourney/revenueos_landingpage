@@ -18,7 +18,7 @@ import {
 } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, isResumable, normalizeStageKey, formatElapsed } from '../hooks/useGenerationProgress.js';
 import StageTracker from '../components/StageTracker.jsx';
-import SimpleStatus from '../components/SimpleStatus.jsx';
+import SimpleStatus, { FailureNotice } from '../components/SimpleStatus.jsx';
 import EmptyState from '../components/EmptyState.jsx';
 import CustomDomainsSection from '../components/CustomDomainsSection.jsx';
 import GoogleAnalyticsSection from '../components/GoogleAnalyticsSection.jsx';
@@ -35,7 +35,14 @@ function deriveStatus(progress, project) {
   const stage = progress?.stage ?? project?.stage;
   const stageStatus = progress?.stage_status ?? project?.stageStatus;
   if (!stage) return { tone: 'neutral', label: 'No builds yet' };
-  if (stageStatus === 'failed') return { tone: 'failed', label: 'Failed' };
+  if (stageStatus === 'failed') {
+    // A failed PUBLISH still leaves a working preview — don't call the
+    // whole project "Failed" for that.
+    const kind = progress?.failure?.kind;
+    if (kind === 'publish_unavailable') return { tone: 'neutral', label: 'Preview ready' };
+    if (kind === 'publish_failed' || kind === 'site_not_responding') return { tone: 'failed', label: 'Not published' };
+    return { tone: 'failed', label: 'Failed' };
+  }
   if (stage === 'live' && stageStatus === 'done') return { tone: 'live', label: 'Live' };
   return { tone: 'running', label: 'Building' };
 }
@@ -92,6 +99,9 @@ export default function ProjectDetail() {
   const [loadError, setLoadError] = useState('');
   const [activeGenerationId, setActiveGenerationId] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  // false when the server has no GitHub/deploy set up (LOCAL_MODE) — see
+  // GET /api/me. Hides Publish rather than offering a button that can only fail.
+  const [publishingEnabled, setPublishingEnabled] = useState(true);
   // null until resolved — the SEO badges below only render once this is
   // known, so they never flash a wrong value. Display-only: never gates
   // the SEO/Content plan/All pages buttons themselves, which stay exactly
@@ -190,7 +200,10 @@ export default function ProjectDetail() {
     // technical stage tracker/repo/generation details — everyone else gets
     // SimpleStatus. Defaults to non-admin (the safe choice) if this fails.
     fetchMe()
-      .then((me) => setIsAdmin(me.isAdmin))
+      .then((me) => {
+        setIsAdmin(me.isAdmin);
+        setPublishingEnabled(me.publishingEnabled !== false);
+      })
       .catch(() => {});
     if (CREDITS_ENABLED) fetchMyCredits()
       .then((res) => setIncludesSeo(Boolean(res.plan?.includes_seo)))
@@ -623,9 +636,15 @@ export default function ProjectDetail() {
                   <p className="text-xs text-slate-500">Happy with the preview? Push it live.</p>
                 </div>
               </div>
-              <Button onClick={handlePublish} loading={publishing || busy} disabled={publishing || busy} className="shrink-0">
-                Publish
-              </Button>
+              {publishingEnabled ? (
+                <Button onClick={handlePublish} loading={publishing || busy} disabled={publishing || busy} className="shrink-0">
+                  Publish
+                </Button>
+              ) : (
+                <span className="text-xs text-slate-500 text-right shrink-0 max-w-[12rem]">
+                  Publishing isn't set up on this server — preview only.
+                </span>
+              )}
             </div>
           )}
           {liveUrl && progress?.isHtmlGen && (
@@ -822,6 +841,11 @@ export default function ProjectDetail() {
               isAdmin ? (
                 <>
                   <StageTracker progress={progress} now={now} />
+                  {progress.failure && (
+                    <div className="mt-3">
+                      <FailureNotice failure={progress.failure} onPublish={handlePublish} publishing={publishing} />
+                    </div>
+                  )}
                   {progress.error && (
                     <p className={`text-sm mt-3 pt-3 border-t border-slate-100 ${progress.stage_status === 'failed' ? 'text-red-600' : 'text-amber-600'}`}>
                       {progress.error}
@@ -874,7 +898,7 @@ export default function ProjectDetail() {
                   )}
                 </>
               ) : (
-                <SimpleStatus progress={progress} />
+                <SimpleStatus progress={progress} onPublish={handlePublish} publishing={publishing} />
               )
             ) : (
               <p className="text-sm text-slate-400">No build history yet for this project.</p>

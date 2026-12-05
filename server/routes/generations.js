@@ -23,6 +23,90 @@ import genConfig from '../gen/config.js';
 
 const router = createRouter();
 
+// The push/deploy chain an HTML-gen Publish walks (stages.js order).
+const PUBLISH_STAGES = ['github_sync', 'validation', 'image_verification', 'deployment', 'live'];
+
+// Turns a failed generation into { kind, title, message, action } that is
+// safe to show ANY user: plain language, no repo names, ids, or raw error
+// text — only the raw error's category is read here. `action` tells the UI
+// which recovery to offer:
+//   'publish' — the site is built and on disk; Publish can simply be retried
+//   'rebuild' — the build itself didn't finish; start it again
+//   null      — nothing the user can do on this server (still previewable)
+// Returns null for anything that isn't failed.
+function describeFailure(gen) {
+  if (gen.stage_status !== 'failed') return null;
+  const raw = (gen.error_message || '').toLowerCase();
+  const has = (...words) => words.some((w) => raw.includes(w));
+
+  if (PUBLISH_STAGES.includes(gen.stage)) {
+    // Publish retry only exists for HTML-gen rows (no bridge_response) —
+    // the legacy Replit path redeploys through admin Resume instead.
+    const retry = gen.bridge_response ? null : 'publish';
+    if (process.env.LOCAL_MODE === 'true') {
+      return {
+        kind: 'publish_unavailable',
+        title: "Your site is built — publishing isn't set up here",
+        message: "You can keep previewing and editing it. Putting it on a live address isn't available on this server.",
+        action: null,
+      };
+    }
+    if (gen.stage === 'live') {
+      return {
+        kind: 'site_not_responding',
+        title: "Your site was published but isn't responding yet",
+        message: 'This is usually a short delay while its secure address is set up. Wait a minute, then try again.',
+        action: retry,
+      };
+    }
+    return {
+      kind: 'publish_failed',
+      title: "We couldn't publish your site",
+      message: 'Your site is built and nothing was lost. Try publishing again — if it keeps failing, contact support.',
+      action: retry,
+    };
+  }
+
+  if (has('401', 'invalid api key', 'incorrect api key', 'authentication', 'permission')) {
+    return {
+      kind: 'ai_unavailable',
+      title: 'Our AI service is unavailable right now',
+      message: "This is a problem on our side, not with your details. Please try again later — we've logged it.",
+      action: 'rebuild',
+    };
+  }
+  if (has('429', 'rate limit', 'quota', 'overloaded', '529', 'insufficient')) {
+    return {
+      kind: 'ai_busy',
+      title: 'Our AI service is busy',
+      message: 'Too many sites are being built at once. Wait a few minutes, then try again.',
+      action: 'rebuild',
+    };
+  }
+  if (has('max_tokens', 'truncat', 'too long', 'cut off')) {
+    return {
+      kind: 'too_large',
+      title: 'Your site was too big to finish in one go',
+      message: 'Try again with fewer pages, or a shorter description.',
+      action: 'rebuild',
+    };
+  }
+  if (has('timeout', 'timed out', 'fetch failed', 'econn', 'network', 'socket')) {
+    return {
+      kind: 'connection',
+      title: 'A connection problem interrupted the build',
+      message: 'This is usually temporary. Please try again.',
+      action: 'rebuild',
+    };
+  }
+  return {
+    kind: 'build_failed',
+    title: "We couldn't finish building your site",
+    message: 'Please try again. If it happens again, contact support.',
+    action: 'rebuild',
+  };
+}
+
 // ==== edit-endpoint helpers (server/routes/generations.js's POST
 // /:id/edit only — kept local rather than exported/shared, same "own file
 // only if genuinely shared across multiple files" judgment already applied
@@ -476,6 +560,10 @@ router.get('/:id', async (req, res) => {
     // whole-query failure the split hasUnpublishedEdits lookup above exists
     // to avoid.
     contentWarnings: data.content_warnings || null,
+    // Plain-language failure explanation + what the user can do about it,
+    // safe for everyone (see describeFailure()). Admins still also get the
+    // raw `error` below.
+    failure: describeFailure(data),
     error: admin ? data.error_message : undefined,
     replId: admin ? getStructuredContent(data.bridge_response)?.replId || null : undefined,
     replUrl: admin ? getStructuredContent(data.bridge_response)?.replUrl || null : undefined,
@@ -554,6 +642,11 @@ router.post('/:id/complete', async (req, res) => {
 // re-publish to work.
 router.post('/:id/publish', async (req, res) => {
   const generationId = req.params.id;
+  if (process.env.LOCAL_MODE === 'true') {
+    return res.status(400).json({
+      error: "Publishing isn't available on this server. Your site is built — you can keep previewing it.",
+    });
+  }
   const { data: gen, error } = await supabase
     .from('landingpage_generations')
     .select('*')
@@ -581,9 +674,15 @@ router.post('/:id/publish', async (req, res) => {
   // deployment all sit outside this list while `running`, so a second
   // click before the frontend's own disabled-button state catches up is
   // rejected here too, not just relied on client-side).
+  // A FAILED publish (any stage of the push/deploy chain) is publishable
+  // again too — the site files are still on disk (checked below), and
+  // pushHtmlSiteAndContinue() restarts the chain from github_sync either
+  // way. This is what lets a regular user recover with "Try publishing
+  // again" instead of being stuck on a dead-end error.
   const publishable =
     (gen.stage === 'preview_ready' && gen.stage_status === 'done') ||
-    (gen.stage === 'live' && gen.stage_status === 'done');
+    (gen.stage === 'live' && gen.stage_status === 'done') ||
+    (PUBLISH_STAGES.includes(gen.stage) && gen.stage_status === 'failed');
   if (!publishable) {
     return res.status(400).json({
       error: `Cannot publish from stage "${gen.stage}"/"${gen.stage_status}" — publish is only available once the site is ready to preview, or already live (to push an update).`,

@@ -252,6 +252,12 @@ export async function planSite({ companyData, crawl, intent, config, usageContex
     }
   }
 
+  // Slugs: smaller models (seen with gpt-4o-mini) return the home page as
+  // "" or "home" instead of "/", which wrote it to disk as ".html" — no
+  // index.html, so the preview showed a blank page. Normalized here, once,
+  // before nav sanitization and every downstream consumer.
+  normalizePlanSlugs(parsed);
+
   // nav: sanitize whatever the model produced, then fall back to a fully
   // slug-derived nav whenever nothing valid survives — downstream
   // (htmlAgent.js) can then always trust plan.nav is present and every
@@ -268,6 +274,30 @@ export async function planSite({ companyData, crawl, intent, config, usageContex
   parsed.brand = resolveBrand(crawl);
 
   return parsed;
+}
+
+// "" / "home" / "index" / "/home/" -> "/"; "services" -> "/services";
+// trailing slashes dropped. Then guarantees exactly one home page: if none
+// came back as "/", the first page becomes it.
+function normalizeSlug(raw) {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/\/+$/, '').replace(/^\/+/, '');
+  if (!s || s === 'home' || s === 'index' || s === 'index.html') return '/';
+  return `/${s}`;
+}
+
+function normalizePlanSlugs(plan) {
+  for (const page of plan.pages) page.slug = normalizeSlug(page.slug);
+  if (plan.pages.length && !plan.pages.some((p) => p.slug === '/')) {
+    console.warn(`[plannerAgent] no home page in plan — using "${plan.pages[0].slug}" as "/"`);
+    const old = plan.pages[0].slug;
+    plan.pages[0].slug = '/';
+    for (const item of plan.nav || []) if (item?.slug && normalizeSlug(item.slug) === old) item.slug = '/';
+  }
+  for (const item of plan.nav || []) {
+    if (!item) continue;
+    if (typeof item.slug === 'string') item.slug = normalizeSlug(item.slug);
+    for (const c of item.children || []) if (c && typeof c.slug === 'string') c.slug = normalizeSlug(c.slug);
+  }
 }
 
 // One full planner Claude call: stream -> parse -> validate shape. Split

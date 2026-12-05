@@ -6,7 +6,7 @@ Runs the real dashboard — sign up, New Project, live build progress, preview,
 
 | Piece | Where |
 |---|---|
-| UI + API (nginx serves the UI, forwards `/api`) | Docker, http://localhost:3003 |
+| UI + API (nginx serves the UI, forwards `/api`) | Docker, http://localhost:3004 |
 | Login + database | **RevenueOSDatabase** (cloud Supabase, `kiythcbtgvvkxdxwdmok`), `landingpage_*` tables |
 
 What does **not** work in local mode: **Publish** (GitHub + deploy to
@@ -31,7 +31,7 @@ A build stops at "Ready to preview" and the preview shows the generated site.
 docker compose --profile app up -d --build
 ```
 
-Open http://localhost:3003, sign up, then create a project.
+Open http://localhost:3004, sign up, then create a project.
 Logs: `docker compose --profile app logs -f server`. Stop: `docker compose --profile app down`.
 
 ## Notes

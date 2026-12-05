@@ -1,9 +1,9 @@
 # Settings and keys come from the root .env (copy .env.example). Docker
 # reads it automatically — no extra flags.
 #
-# --- Full app (UI + API) on port 3003 -----------------------------------------
+# --- Full app (UI + API) on port 3004 -----------------------------------------
 #   docker compose --profile app up -d --build
-#   Open http://localhost:3003 (on the VPS, Caddy proxies the domain to it).
+#   Open http://localhost:3004 (on the VPS, Caddy proxies the domain to it).
 #   Logs: docker compose --profile app logs -f server
 #
 # --- Builder only, command line ---------------------------------------------
@@ -34,7 +34,7 @@ services:
     restart: unless-stopped
     ports:
       # localhost only — the public goes through Caddy (HTTPS)
-      - "127.0.0.1:3003:80"
+      - "127.0.0.1:3004:80"
     depends_on:
       - server
 

@@ -1,5 +1,5 @@
 # Builds the UI and serves it with nginx, which also forwards /api to the
-# server container — one port (3003) for the whole app. See docker-compose.yml.
+# server container — one port (3004) for the whole app. See docker-compose.yml.
 
 FROM node:22-bookworm-slim AS build
 WORKDIR /app

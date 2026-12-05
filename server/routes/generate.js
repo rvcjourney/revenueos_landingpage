@@ -1,4 +1,5 @@
 import multer from 'multer';
+import fs from 'node:fs/promises';
 import { createLlmClient } from '../lib/llmClient.js';
 import * as cheerio from 'cheerio';
 import { PDFParse } from 'pdf-parse';
@@ -384,7 +385,9 @@ function writeSubStage(generationId, text) {
   if (!generationId) return;
   supabase
     .from('landingpage_generations')
-    .update({ sub_stage: text })
+    // updated_at too: it's the "still alive" signal the rebuild endpoint's
+    // one-build-at-a-time check reads during a long site_building stage.
+    .update({ sub_stage: text, updated_at: new Date().toISOString() })
     .eq('id', generationId)
     .then(({ error }) => {
       if (error) console.error('Supabase update to landingpage_generations (sub_stage) failed:', error);
@@ -763,6 +766,27 @@ router.post('/', uploadFields, async (req, res) => {
       if (genLinkError) console.error('Supabase update to landingpage_generations (project_id/theme) failed:', genLinkError);
     }
 
+    // Everything runHtmlGenBuild() needs, saved so "Rebuild website"
+    // (POST /rebuild/:projectId below) can restart this project's build
+    // without the user re-entering anything — the compiled company facts
+    // included, so a rebuild skips the scrape + compile step entirely.
+    const buildInput = {
+      userData: companyDataBlock,
+      websiteUrl: websiteUrl || null,
+      intent: intent || null,
+      intentFreeText: intentFreeText || '',
+      siteType: siteType || null,
+      logoUrl,
+      companyName: project.company_name,
+      theme: theme || null,
+      primaryOverride: primaryOverride || null,
+      secondaryOverride: secondaryOverride || null,
+      headingFontOverride: headingFontOverride || null,
+      bodyFontOverride: bodyFontOverride || null,
+      leadEmail,
+    };
+    await saveBuildInput(generationId, buildInput);
+
     // Fire-and-forget — generateSite() alone can take several minutes
     // (multiple sequential Claude calls per page), so this must never block
     // the HTTP response. The UI already polls GET /api/generations/:id for
@@ -778,7 +802,7 @@ router.post('/', uploadFields, async (req, res) => {
       websiteUrl,
       intent,
       intentFreeText,
-      siteType,
+      siteType: buildInput.siteType || undefined,
       logoUrl,
       companyName: project.company_name,
       creditHandle: newSiteCreditHandle,
@@ -898,6 +922,193 @@ router.post('/', uploadFields, async (req, res) => {
     ...(warnings.length && { warnings }),
     ...(supabaseErrors.length && { supabaseError: supabaseErrors.join('; ') }),
   });
+});
+
+// ==== "Rebuild website" — restart a project's build from its saved inputs ====
+
+// Separate write from the row's other updates on purpose: if the
+// build_input column hasn't been migrated yet (supabase/schema.sql), this
+// one write fails and is logged, but the build itself carries on.
+async function saveBuildInput(generationId, buildInput) {
+  if (!generationId) return;
+  const { error } = await supabase.from('landingpage_generations').update({ build_input: buildInput }).eq('id', generationId);
+  if (error) console.error('Supabase update to landingpage_generations (build_input) failed:', error);
+}
+
+// The newest saved build_input for a project, or — for a project built
+// before build_input existed — one reconstructed from what was stored
+// (raw prompt/company data, project row). `needsCompile` means userData
+// still has to be compiled from those raw inputs (one Claude call).
+async function loadBuildInput(project) {
+  const { data: rows, error } = await supabase
+    .from('landingpage_generations')
+    .select('*')
+    .eq('project_id', project.id)
+    .eq('user_id', project.user_id)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (error) throw new Error(`Could not read this project's build history: ${error.message}`);
+  const saved = (rows || []).find((r) => r.build_input?.userData);
+  if (saved) return { input: saved.build_input, source: saved, needsCompile: false };
+
+  const original = (rows || []).filter((r) => r.mode !== 'update' && r.user_prompt).pop();
+  if (!original) return null;
+  return {
+    source: original,
+    needsCompile: true,
+    input: {
+      userData: '',
+      websiteUrl: null,
+      intent: project.intent || null,
+      intentFreeText: '',
+      siteType: null,
+      logoUrl: project.logo_url || null,
+      companyName: project.company_name,
+      theme: original.theme || null,
+      primaryOverride: null,
+      secondaryOverride: null,
+      headingFontOverride: null,
+      bodyFontOverride: null,
+      leadEmail: project.lead_email,
+    },
+  };
+}
+
+// Moves the previous run folder aside (kept as <id>.previous, replacing
+// any older one) so the rebuild starts clean — generateSite() otherwise
+// reuses leftovers such as shared-chrome.json from the old run.
+async function setAsidePreviousRun(projectId) {
+  const dir = genConfig.runDir(projectId);
+  const prev = `${dir}.previous`;
+  await fs.rm(prev, { recursive: true, force: true });
+  try {
+    await fs.rename(dir, prev);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+}
+
+router.post('/rebuild/:projectId', async (req, res) => {
+  if (process.env.USE_HTML_GEN !== 'true') {
+    return res.status(400).json({ error: 'Rebuild is only available for the website builder.' });
+  }
+  const { data: project, error: projectError } = await supabase
+    .from('landingpage_projects')
+    .select('*')
+    .eq('id', req.params.projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) return res.status(404).json({ error: 'Project not found.' });
+  if (project.repl_id) {
+    return res.status(400).json({ error: 'This project was made with the old builder and cannot be rebuilt here.' });
+  }
+
+  // One build at a time per project — a second click (or a second tab)
+  // must not start a parallel build writing into the same folder. Only
+  // rows active in the last 45 min count: a row left 'running' by a server
+  // restart mid-build must not block Rebuild forever.
+  const activeSince = new Date(Date.now() - 45 * 60 * 1000).toISOString();
+  const { data: running } = await supabase
+    .from('landingpage_generations')
+    .select('id')
+    .eq('project_id', project.id)
+    .eq('stage_status', 'running')
+    .gt('updated_at', activeSince)
+    .limit(1);
+  if (running?.length) {
+    return res.status(409).json({ error: 'This website is already being built. Please wait for it to finish.' });
+  }
+
+  let loaded;
+  try {
+    loaded = await loadBuildInput(project);
+  } catch (err) {
+    return res.status(502).json({ error: err.message });
+  }
+  if (!loaded) {
+    return res.status(400).json({ error: "We couldn't find this project's original details. Please create it again." });
+  }
+  const { input, source, needsCompile } = loaded;
+
+  const { data: gen, error: genError } = await supabase
+    .from('landingpage_generations')
+    .insert({
+      project_id: project.id,
+      user_id: req.user.id,
+      user_prompt: source.user_prompt || 'Rebuild',
+      company_data: source.company_data || null,
+      mode: 'create',
+      theme: input.theme,
+      stage: needsCompile ? 'prompt_compilation' : 'site_building',
+      stage_status: 'running',
+    })
+    .select('id')
+    .single();
+  if (genError) {
+    console.error('Supabase insert into landingpage_generations (rebuild) failed:', genError);
+    return res.status(502).json({ error: 'Could not start the rebuild. Please try again.' });
+  }
+  const generationId = gen.id;
+  const creditHandle = await reserveCredits({ userId: req.user.id, generationId, action: 'new_site' });
+
+  // An already-live site keeps serving the old version; the rebuilt one
+  // shows as the preview until the user publishes it.
+  if (project.live_url) {
+    await supabase.from('landingpage_projects').update({ has_unpublished_edits: true }).eq('id', project.id);
+  }
+
+  res.json({ ok: true, generationId });
+
+  // Fire-and-forget, same as a fresh build — never blocks the response.
+  (async () => {
+    if (needsCompile) {
+      try {
+        input.userData = await callClaude(
+          buildCompanyDataPrompt({
+            companyName: input.companyName,
+            prompt: source.user_prompt,
+            companyData: source.company_data || '',
+            scrapedText: source.scraped_text || '',
+            uploadedFilesText: '',
+          }),
+          { userId: req.user.id, projectId: project.id, generationId, action: 'new_site', step: 'company_data' }
+        );
+      } catch (err) {
+        await setStage(generationId, 'prompt_compilation', 'failed', err.message);
+        await returnCredits(creditHandle, { reason: err.message });
+        return;
+      }
+      await setStage(generationId, 'prompt_compilation', 'done');
+      await setStage(generationId, 'site_building', 'running');
+    }
+    await saveBuildInput(generationId, input);
+    try {
+      await setAsidePreviousRun(project.id);
+    } catch (err) {
+      await setStage(generationId, 'site_building', 'failed', `Could not clear the previous build: ${err.message}`);
+      await returnCredits(creditHandle, { reason: err.message });
+      return;
+    }
+    await runHtmlGenBuild({
+      generationId,
+      projectId: project.id,
+      userId: req.user.id,
+      userData: input.userData,
+      websiteUrl: input.websiteUrl || undefined,
+      intent: input.intent || undefined,
+      intentFreeText: input.intentFreeText || '',
+      siteType: input.siteType || undefined,
+      logoUrl: input.logoUrl,
+      companyName: input.companyName,
+      themeOverride: input.theme || undefined,
+      primaryOverride: input.primaryOverride || undefined,
+      secondaryOverride: input.secondaryOverride || undefined,
+      headingFontOverride: input.headingFontOverride || undefined,
+      bodyFontOverride: input.bodyFontOverride || undefined,
+      leadEmail: input.leadEmail,
+      creditHandle,
+    });
+  })().catch((err) => console.error(`[rebuild:${generationId}] failed unexpectedly:`, err));
 });
 
 export default router;

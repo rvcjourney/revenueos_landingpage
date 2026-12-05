@@ -260,6 +260,13 @@ alter table landingpage_projects add column if not exists has_unpublished_edits 
 -- content-QC pass.
 alter table landingpage_generations add column if not exists content_warnings jsonb;
 
+-- Everything an HTML-gen build was started with (compiled company facts,
+-- website URL, intent, logo, theme/colour/font overrides, lead email) —
+-- written by routes/generate.js so "Rebuild website" (POST
+-- /api/generate/rebuild/:projectId) can restart a project's build without
+-- the user re-entering anything. Null for builds made before this column.
+alter table landingpage_generations add column if not exists build_input jsonb;
+
 -- Whether this project was built via the HTML-gen pipeline (server/gen,
 -- USE_HTML_GEN) — a flat static HTML/CSS/JS export deployed as-is, no
 -- npm/pnpm/yarn install+build step — as opposed to the React/Replit path's

@@ -43,7 +43,16 @@ router.get('/:projectId', async (req, res) => {
     return res.status(404).json({ error: 'project not found' });
   }
   const { token, expiresAt } = issuePreviewToken(project.id, req.user.id);
-  res.json({ token, expiresAt });
+  // Whether this server actually has the site's files — false when the
+  // project was built on another machine, or a rebuild is mid-way. Lets
+  // the UI explain that instead of showing a bare 404 in the iframe.
+  let available = true;
+  try {
+    await fs.access(path.join(genConfig.runDir(project.id), 'html-site', 'index.html'));
+  } catch {
+    available = false;
+  }
+  res.json({ token, expiresAt, available });
 });
 
 export default router;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2, AlertTriangle, Search } from 'lucide-react';
+import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket, Loader2, AlertTriangle, Search, RefreshCw } from 'lucide-react';
 import {
   fetchProjects,
   fetchMe,
@@ -12,6 +12,7 @@ import {
   resumeGeneration,
   fetchPreviewToken,
   publishGeneration,
+  rebuildProject,
   replaceLogo,
   editGeneration,
   previewEditScope,
@@ -144,6 +145,11 @@ export default function ProjectDetail() {
   const { progress, now, refetch, ensurePolling } = useGenerationProgress(activeGenerationId);
 
   const [previewToken, setPreviewToken] = useState(null);
+  // false when this server has no files for the site (built on another
+  // machine, or a rebuild is mid-way) — GET /api/preview-token's `available`.
+  const [previewAvailable, setPreviewAvailable] = useState(true);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildError, setRebuildError] = useState('');
   const [previewOpenError, setPreviewOpenError] = useState('');
   // Bumped after a successful edit to force the iframe to actually reload —
   // the underlying file changed on disk, but its URL didn't, so the browser
@@ -172,17 +178,22 @@ export default function ProjectDetail() {
     const liveUrlNow = progress?.liveUrl || project?.live_url;
     const hasEdits = Boolean(progress?.hasUnpublishedEdits);
     const needsPreview = !liveUrlNow || hasEdits;
-    if (!project?.id || !needsPreview || previewToken) return;
+    // Re-checked on every stage change while the files are missing, so the
+    // preview appears by itself once a (re)build finishes.
+    if (!project?.id || !needsPreview || (previewToken && previewAvailable)) return;
     let cancelled = false;
     fetchPreviewToken(project.id)
       .then((data) => {
-        if (!cancelled) setPreviewToken(data.token);
+        if (cancelled) return;
+        setPreviewToken(data.token);
+        setPreviewAvailable(data.available !== false);
+        if (data.available !== false) setPreviewReloadKey((k) => k + 1);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [project?.id, progress?.liveUrl, project?.live_url, progress?.hasUnpublishedEdits, previewToken]);
+  }, [project?.id, progress?.liveUrl, project?.live_url, progress?.hasUnpublishedEdits, previewToken, previewAvailable, progress?.stage, progress?.stage_status]);
 
   useEffect(() => {
     fetchProjects()
@@ -248,6 +259,23 @@ export default function ProjectDetail() {
   // own since activeGenerationId never changes across a publish. Without
   // this, clicking Publish would silently show no progress at all until
   // some unrelated event happened to remount the page.
+  // "Rebuild website" — restarts this project's build from the details it
+  // was created with; nothing to re-enter. Switches the page over to the
+  // new build's progress, and marks the preview missing until it's done.
+  async function handleRebuild() {
+    setRebuilding(true);
+    setRebuildError('');
+    try {
+      const data = await rebuildProject(project.id);
+      setPreviewAvailable(false);
+      setActiveGenerationId(data.generationId);
+    } catch (err) {
+      setRebuildError(err.message);
+    } finally {
+      setRebuilding(false);
+    }
+  }
+
   async function handlePublish() {
     setPublishing(true);
     setPublishError('');
@@ -441,7 +469,7 @@ export default function ProjectDetail() {
   // it's just "do we have a token," independent of which source wins.
   const previewUrl = previewToken ? `/api/preview/${project.id}/${previewToken}/` : null;
   const showingPreview = !liveUrl || hasUnpublishedEdits;
-  const previewSrc = showingPreview ? previewUrl : liveUrl;
+  const previewSrc = showingPreview ? (previewAvailable ? previewUrl : null) : liveUrl;
   const busy = progress && !isPipelineFinished(progress);
   const status = deriveStatus(progress, project);
 
@@ -576,13 +604,30 @@ export default function ProjectDetail() {
                 />
               </div>
             ) : (
-              <EmptyState
-                bordered={false}
-                className="h-[32rem]"
-                icon={ImageIcon}
-                title="Your live preview will appear here"
-                description="Once deployment finishes, the deployed site shows up right on this page."
-              />
+              previewToken && !previewAvailable && !busy && progress?.stage_status !== 'failed' ? (
+                // The site's files aren't on this server (built elsewhere,
+                // or cleared) — one way out, no form to fill in again.
+                <EmptyState
+                  bordered={false}
+                  className="h-[32rem]"
+                  icon={ImageIcon}
+                  title="This preview isn't available here"
+                  description="The website's files aren't on this server. Rebuild it from the details you already gave — nothing to fill in again."
+                  action={
+                    <Button onClick={handleRebuild} loading={rebuilding} disabled={rebuilding}>
+                      <RefreshCw className="w-4 h-4" /> Rebuild website
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  bordered={false}
+                  className="h-[32rem]"
+                  icon={ImageIcon}
+                  title={busy ? 'Building your website…' : 'Your live preview will appear here'}
+                  description={busy ? 'The preview appears here by itself as soon as the build is done.' : 'Once deployment finishes, the deployed site shows up right on this page.'}
+                />
+              )
             )}
           </Card>
 
@@ -671,6 +716,7 @@ export default function ProjectDetail() {
             </div>
           )}
           {publishError && <p className="text-sm text-red-600">{publishError}</p>}
+          {rebuildError && <p className="text-sm text-red-600">{rebuildError}</p>}
           {previewOpenError && <p className="text-sm text-red-600">{previewOpenError}</p>}
 
           {/* HTML-gen only. logoReplaceSupported (server/routes/
@@ -843,7 +889,13 @@ export default function ProjectDetail() {
                   <StageTracker progress={progress} now={now} />
                   {progress.failure && (
                     <div className="mt-3">
-                      <FailureNotice failure={progress.failure} onPublish={handlePublish} publishing={publishing} />
+                      <FailureNotice
+                        failure={progress.failure}
+                        onPublish={handlePublish}
+                        publishing={publishing}
+                        onRebuild={handleRebuild}
+                        rebuilding={rebuilding}
+                      />
                     </div>
                   )}
                   {progress.error && (
@@ -898,7 +950,13 @@ export default function ProjectDetail() {
                   )}
                 </>
               ) : (
-                <SimpleStatus progress={progress} onPublish={handlePublish} publishing={publishing} />
+                <SimpleStatus
+                  progress={progress}
+                  onPublish={handlePublish}
+                  publishing={publishing}
+                  onRebuild={handleRebuild}
+                  rebuilding={rebuilding}
+                />
               )
             ) : (
               <p className="text-sm text-slate-400">No build history yet for this project.</p>

@@ -162,6 +162,16 @@ export async function resumeGeneration(id) {
 // (or re-publish once already live). Fire-and-forget on the server side —
 // this resolves once the request is accepted, not once publishing
 // finishes; the caller keeps polling generation progress the normal way.
+// "Rebuild website" — restarts this project's build from the details it
+// was created with (server/routes/generate.js's POST /rebuild/:projectId).
+// Returns { generationId } of the new build.
+export async function rebuildProject(projectId) {
+  const res = await fetch(`/api/generate/rebuild/${projectId}`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to start the rebuild');
+  return data;
+}
+
 export async function publishGeneration(id) {
   const res = await fetch(`/api/generations/${id}/publish`, { method: 'POST', headers: await authHeaders() });
   const data = await res.json();

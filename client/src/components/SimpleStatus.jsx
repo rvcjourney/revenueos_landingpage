@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom';
 import { Check, AlertTriangle, Info, RefreshCw } from 'lucide-react';
 import Button from './ui/Button.jsx';
 import { FRIENDLY_PHASES, friendlyPhaseIndex } from '../hooks/useGenerationProgress.js';
@@ -32,7 +31,7 @@ function PhaseNode({ state }) {
 // generations.js's describeFailure(): kind/title/message/action, never raw
 // error text). Exported so the admin view can show the same recovery
 // button under its technical tracker.
-export function FailureNotice({ failure, onPublish, publishing }) {
+export function FailureNotice({ failure, onPublish, publishing, onRebuild, rebuilding }) {
   if (!failure) return null;
   // "Built, but can't publish here" isn't really an error for the user —
   // amber, not red, and no button.
@@ -55,19 +54,18 @@ export function FailureNotice({ failure, onPublish, publishing }) {
           <RefreshCw className="w-3.5 h-3.5" /> Try publishing again
         </Button>
       )}
-      {failure.action === 'rebuild' && (
-        <Link
-          to="/new"
-          className="inline-flex items-center gap-1.5 mt-3 text-sm font-medium text-accent-600 hover:underline"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Build it again
-        </Link>
+      {/* Restarts THIS project's build from the details it was created
+          with — the user never re-enters anything. */}
+      {failure.action === 'rebuild' && onRebuild && (
+        <Button size="sm" className="mt-3" onClick={onRebuild} loading={rebuilding} disabled={rebuilding}>
+          <RefreshCw className="w-3.5 h-3.5" /> Rebuild website
+        </Button>
       )}
     </div>
   );
 }
 
-export default function SimpleStatus({ progress, onPublish, publishing }) {
+export default function SimpleStatus({ progress, onPublish, publishing, onRebuild, rebuilding }) {
   if (progress?.stage_status === 'failed') {
     // Older servers don't send `failure` — keep a sensible fallback.
     const failure = progress.failure || {
@@ -76,7 +74,9 @@ export default function SimpleStatus({ progress, onPublish, publishing }) {
       message: 'Please try again. If it happens again, contact support.',
       action: 'rebuild',
     };
-    return <FailureNotice failure={failure} onPublish={onPublish} publishing={publishing} />;
+    return (
+      <FailureNotice failure={failure} onPublish={onPublish} publishing={publishing} onRebuild={onRebuild} rebuilding={rebuilding} />
+    );
   }
 
   const currentIdx = progress?.stage ? friendlyPhaseIndex(progress.stage) : 0;

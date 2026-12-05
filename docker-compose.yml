@@ -1,11 +1,10 @@
-# Local testing only. Not the production deployment.
 # Settings and keys come from .env.docker (copy .env.docker.example).
 #
-# --- Full UI (local test mode) ---------------------------------------------
-#   Uses RevenueOSDatabase (cloud Supabase) for login + database — see
-#   docs/LOCAL_TESTING.md. Put the service_role key in .env.docker, then:
-#     docker compose --profile app up --build
-#   and open http://localhost:5173
+# --- Full app (UI + API) on port 3003 -----------------------------------------
+#   docker compose --env-file .env.docker --profile app up -d --build
+#   Open http://localhost:3003 (on the VPS, Caddy proxies the domain to it).
+#   --env-file is needed so the UI build gets the VITE_* values.
+#   Logs: docker compose --profile app logs -f server
 #
 # --- Builder only, command line ---------------------------------------------
 #   docker compose run --rm builder --run=test1 --url=https://example.com --skip-images
@@ -18,19 +17,24 @@ services:
     working_dir: /app
     entrypoint: ["node", "index.js"]
     env_file: .env.docker
-    ports:
-      - "3001:3001"
+    restart: unless-stopped
+    # not published: only reachable by the client container (nginx /api proxy)
     volumes:
       - ./server/gen/runs:/app/gen/runs
 
   client:
     profiles: ["app"]
-    build: ./client
-    env_file: .env.docker
-    environment:
-      API_PROXY_TARGET: http://server:3001
+    build:
+      context: ./client
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
+        VITE_CREDITS_ENABLED: ${VITE_CREDITS_ENABLED:-false}
+        VITE_PSEO_ENABLED: ${VITE_PSEO_ENABLED:-false}
+    restart: unless-stopped
     ports:
-      - "5173:5173"
+      # localhost only — the public goes through Caddy (HTTPS)
+      - "127.0.0.1:3003:80"
     depends_on:
       - server
 

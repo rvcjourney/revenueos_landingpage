@@ -3,7 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { LayoutDashboard, FolderKanban, Settings as SettingsIcon, LifeBuoy, LogOut, X, Wallet } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 import { displayName, userInitials } from '../../lib/user.js';
-import { fetchMyCredits } from '../../api.js';
+import { fetchMyCredits, CREDITS_ENABLED } from '../../api.js';
 import Logo from '../ui/Logo.jsx';
 
 // Only two primary destinations exist as real, backed pages today —
@@ -22,7 +22,7 @@ const PRIMARY_NAV = [
 ];
 
 const SECONDARY_NAV = [
-  { to: '/billing', label: 'Billing', icon: Wallet, end: true },
+  ...(CREDITS_ENABLED ? [{ to: '/billing', label: 'Billing', icon: Wallet, end: true }] : []),
   { to: '/settings', label: 'Settings', icon: SettingsIcon, end: true },
   { to: '/help', label: 'Help & Support', icon: LifeBuoy, end: true },
 ];
@@ -43,6 +43,7 @@ export default function Sidebar({ onNavigate, showCloseButton = false, onClose }
   const [available, setAvailable] = useState(null);
 
   useEffect(() => {
+    if (!CREDITS_ENABLED) return;
     fetchMyCredits()
       .then((res) => setAvailable(res.available))
       .catch(() => {}); // the badge is a convenience, not critical — fails silently

@@ -26,11 +26,11 @@
 // deliberate, not an oversight.
 
 import * as cheerio from 'cheerio';
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from './llmClient.js';
 import { recordUsage } from './usage.js';
 
 // Same client construction + model string as generate.js's callClaude().
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 const MAX_DETECTED_FONTS = 5;
 const GENERIC_FONT_KEYWORDS = new Set([

@@ -12,7 +12,7 @@ function assert(cond, label) {
 }
 
 // Fake client covering exactly the one chain isWwwOfVerifiedApex calls:
-// .from('lpb_custom_domains').select('status').eq('domain', apex).maybeSingle()
+// .from('landingpage_custom_domains').select('status').eq('domain', apex).maybeSingle()
 function fakeSupabase(rowsByDomain) {
   return {
     from() {

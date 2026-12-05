@@ -1,4 +1,4 @@
-// One-off backfill for lpb_projects.is_static on rows created BEFORE that
+// One-off backfill for landingpage_projects.is_static on rows created BEFORE that
 // column existed (see supabase/schema.sql's own comment on it, and
 // server/lib/validate.js's options.static branch, which now sets it going
 // forward for every new/resumed HTML-gen build). Every row already defaults
@@ -60,21 +60,21 @@ async function main() {
   console.log(apply ? '=== APPLY MODE — will write changes ===\n' : '=== PREVIEW MODE (default) — no writes; pass --apply to actually update rows ===\n');
 
   const { data: projects, error: projectsError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id, company_name, is_static')
     .order('id', { ascending: true });
   if (projectsError) {
-    console.error('Failed to fetch lpb_projects:', projectsError.message);
+    console.error('Failed to fetch landingpage_projects:', projectsError.message);
     process.exit(1);
   }
 
   const { data: generations, error: generationsError } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('id, project_id, stage, bridge_response, created_at')
     .not('project_id', 'is', null)
     .order('created_at', { ascending: false });
   if (generationsError) {
-    console.error('Failed to fetch lpb_generations:', generationsError.message);
+    console.error('Failed to fetch landingpage_generations:', generationsError.message);
     process.exit(1);
   }
 
@@ -137,7 +137,7 @@ async function main() {
   let succeeded = 0;
   let failed = 0;
   for (const { project, derivedIsStatic } of toUpdate) {
-    const { error } = await supabase.from('lpb_projects').update({ is_static: derivedIsStatic }).eq('id', project.id);
+    const { error } = await supabase.from('landingpage_projects').update({ is_static: derivedIsStatic }).eq('id', project.id);
     if (error) {
       console.error(`  FAILED ${project.id}: ${error.message}`);
       failed++;

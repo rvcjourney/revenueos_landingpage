@@ -238,7 +238,7 @@ export async function scoreAppDirCandidates(paths, org, repoName, sha, projectId
 }
 
 async function checkCommitConfirmed(projectId, org, repoName, sha) {
-  const { data: proj } = await supabase.from('lpb_projects').select('last_pushed_commit').eq('id', projectId).single();
+  const { data: proj } = await supabase.from('landingpage_projects').select('last_pushed_commit').eq('id', projectId).single();
   const shaMatches = proj?.last_pushed_commit === sha;
   let reachable = false;
   try {
@@ -347,8 +347,8 @@ export async function runValidation(generationId, projectId, org, repoName, sha,
     // writes the exact same `true`, so a resume re-running this branch for
     // the same project is always safe, never a conflicting write.
     appDir = '';
-    const { error: appDirError } = await supabase.from('lpb_projects').update({ app_dir: appDir, is_static: true }).eq('id', projectId);
-    if (appDirError) console.error('Supabase update to lpb_projects (app_dir/is_static) failed:', appDirError);
+    const { error: appDirError } = await supabase.from('landingpage_projects').update({ app_dir: appDir, is_static: true }).eq('id', projectId);
+    if (appDirError) console.error('Supabase update to landingpage_projects (app_dir/is_static) failed:', appDirError);
 
     // Swapped check set: required_files looks for root index.html instead of
     // package.json/vite.config.*/src/; build_script is dropped entirely
@@ -389,8 +389,8 @@ export async function runValidation(generationId, projectId, org, repoName, sha,
       // independent of whether the other checks below pass — this is a
       // structural fact about the repo layout, not a pass/fail signal, and
       // deployment/resume need it regardless of e.g. a missing build script.
-      const { error: appDirError } = await supabase.from('lpb_projects').update({ app_dir: appDir }).eq('id', projectId);
-      if (appDirError) console.error('Supabase update to lpb_projects (app_dir) failed:', appDirError);
+      const { error: appDirError } = await supabase.from('landingpage_projects').update({ app_dir: appDir }).eq('id', projectId);
+      if (appDirError) console.error('Supabase update to landingpage_projects (app_dir) failed:', appDirError);
 
       // scoreAppDirCandidates() only reaches a "*-scaffold-fallback" verdict
       // when EVERY candidate directory was scaffold-flagged (see its own
@@ -421,8 +421,8 @@ export async function runValidation(generationId, projectId, org, repoName, sha,
   const failed = checks.filter((c) => !c.pass);
   const result = { checks, passed: failed.length === 0, appDir };
 
-  const { error } = await supabase.from('lpb_generations').update({ validation_result: result }).eq('id', generationId);
-  if (error) console.error('Supabase update to lpb_generations (validation_result) failed:', error);
+  const { error } = await supabase.from('landingpage_generations').update({ validation_result: result }).eq('id', generationId);
+  if (error) console.error('Supabase update to landingpage_generations (validation_result) failed:', error);
 
   if (failed.length) {
     const message = failed.map((c) => (c.detail ? `${c.name} (${c.detail})` : c.name)).join('; ');

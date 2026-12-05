@@ -53,7 +53,7 @@ export function computeCostUsd(model, { inputTokens, outputTokens, cacheWriteTok
   );
 }
 
-// Inserts one row into lpb_usage_events. NEVER throws or rejects — every
+// Inserts one row into landingpage_usage_events. NEVER throws or rejects — every
 // failure (unknown model, a Supabase error, a bad argument) is caught and
 // logged as one warning line, so this is always safe to call without
 // `await` from a hot path with no risk of an unhandled rejection. Cost is
@@ -108,7 +108,7 @@ export async function recordUsage({
       ...(hasSplit ? { cache_write_5m_tokens: cacheWrite5mTokens, cache_write_1h_tokens: cacheWrite1hTokens } : {}),
       ...(meta || {}),
     };
-    const { error } = await supabase.from('lpb_usage_events').insert({
+    const { error } = await supabase.from('landingpage_usage_events').insert({
       user_id: userId,
       project_id: projectId,
       generation_id: generationId,

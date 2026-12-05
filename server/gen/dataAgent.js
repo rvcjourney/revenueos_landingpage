@@ -6,12 +6,12 @@
 // server/pseo/pagePlanner.js): a plain non-streaming call hangs once the
 // response gets long enough, reproducible in isolation.
 
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from '../lib/llmClient.js';
 import config from './config.js';
 import { validate as validateIntent } from './intentSchema.js';
 import { recordUsage } from '../lib/usage.js';
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 function buildPrompt(rawMarkdown, intent) {
   return `Compile the raw company information below into a single structured JSON object describing this business. Use ONLY facts explicitly present in the input — never invent, infer, or pad a field with a plausible-sounding guess. Any field with no supporting fact in the input must be left empty (an empty string or empty array as appropriate) and its name added to missingInfo.

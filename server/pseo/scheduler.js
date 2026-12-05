@@ -58,7 +58,7 @@ async function runOneSchedule(schedule) {
   console.log(`${LOG} projectId=${projectId} is due for ${today} — loading project + approved entries`);
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .single();
@@ -69,7 +69,7 @@ async function runOneSchedule(schedule) {
 
   const limit = Math.max(1, Number(pagesPerDay) || 1);
   const { data: entries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('project_id', projectId)
     .eq('status', 'approved')
@@ -99,7 +99,7 @@ async function runOneSchedule(schedule) {
   // NEXT due day, not retried again later today (matches "prevent
   // double-runs in a day", the column's own stated purpose in schema.sql).
   const { error: updateError } = await supabase
-    .from('lpb_pseo_schedule')
+    .from('landingpage_pseo_schedule')
     .update({ last_run_date: today })
     .eq('id', scheduleId);
   if (updateError) {
@@ -120,11 +120,11 @@ export async function runScheduledPublishes() {
   console.log(`${LOG} sweep starting`);
 
   const { data: schedules, error: schedulesError } = await supabase
-    .from('lpb_pseo_schedule')
+    .from('landingpage_pseo_schedule')
     .select('*')
     .eq('auto_publish_enabled', true);
   if (schedulesError) {
-    console.error(`${LOG} Supabase select from lpb_pseo_schedule failed — aborting this sweep:`, schedulesError);
+    console.error(`${LOG} Supabase select from landingpage_pseo_schedule failed — aborting this sweep:`, schedulesError);
     return;
   }
   if (!schedules?.length) {

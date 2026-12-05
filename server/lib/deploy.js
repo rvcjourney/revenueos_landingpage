@@ -16,7 +16,7 @@ function delay(ms) {
 }
 
 // Known duplicate/retry project slugs that share another, already-connected
-// project's custom domain but never got their own lpb_custom_domains row
+// project's custom domain but never got their own landingpage_custom_domains row
 // (globalsdo-2/globalsdo-3 are abandoned re-attempts of globalsdo-4, which
 // IS connected to globalsdo.com) — 2026-10-30. A hardcoded map, not a
 // company_name lookup: company_name is free text with no uniqueness
@@ -37,12 +37,12 @@ function isNoindexExempt(slug) {
 }
 
 // Which domain (if any) this project's subdomain should redirect to instead
-// of serving files itself — an active/dns_verified row in lpb_custom_domains
+// of serving files itself — an active/dns_verified row in landingpage_custom_domains
 // for this project, falling back to SLUG_REDIRECT_OVERRIDES above. Prefers
 // `active` over `dns_verified` if a project somehow has both kinds connected.
 async function resolveRedirectTarget(projectId) {
   const { data } = await supabase
-    .from('lpb_custom_domains')
+    .from('landingpage_custom_domains')
     .select('domain, status')
     .eq('project_id', projectId)
     .in('status', ['active', 'dns_verified']);
@@ -113,7 +113,7 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
 // the next real deploy instead.
 export async function triggerCaddyRegen(projectId) {
   const { data: project, error } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('github_repo, app_dir, is_static')
     .eq('id', projectId)
     .single();
@@ -172,7 +172,7 @@ export async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
 // what it does on the VPS side.
 export async function runDeployment(generationId, projectId, repoFullName, options = {}) {
   const { data: gen } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('stage, stage_status')
     .eq('id', generationId)
     .single();
@@ -207,7 +207,7 @@ export async function runDeployment(generationId, projectId, repoFullName, optio
   // not just the site itself) — '' (repo root) if never detected, which
   // keeps this backward-compatible with any repo shaped the simple way.
   const { data: projectBefore } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('live_url, app_dir')
     .eq('id', projectId)
     .single();
@@ -222,7 +222,7 @@ export async function runDeployment(generationId, projectId, repoFullName, optio
   }
 
   await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .update({ deploy_result: { provider: providerName, ...result } })
     .eq('id', generationId);
 
@@ -239,6 +239,6 @@ export async function runDeployment(generationId, projectId, repoFullName, optio
     return;
   }
 
-  await supabase.from('lpb_projects').update({ live_url: result.liveUrl, subdomain }).eq('id', projectId);
+  await supabase.from('landingpage_projects').update({ live_url: result.liveUrl, subdomain }).eq('id', projectId);
   await setStage(generationId, 'live', 'done');
 }

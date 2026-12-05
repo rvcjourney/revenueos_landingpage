@@ -17,7 +17,7 @@ import { supabase } from './supabase.js';
 //               see the investigation this was built from) credit_reserve/
 //               credit_use/credit_return RPCs at all. Only reads the user's
 //               available balance (balance - reserved) and writes one
-//               lpb_credit_shadow_log row per charge, recording what WOULD
+//               landingpage_credit_shadow_log row per charge, recording what WOULD
 //               have happened. would_block is computed here, locally, from
 //               that balance — never from the shared RPCs' own would_block
 //               output (which is driven by QuickSEO's global `mode`, not
@@ -74,7 +74,7 @@ function creditsForAction(actionCredits, action, pages) {
 // Idempotency key: `${generationId}:${action}` for new_site (one
 // generationId is only ever reserved against once, at insert time, so
 // that pair is already unique per request) — but generationId for
-// edit/theme/logo is the STABLE lpb_generations row id reused across every
+// edit/theme/logo is the STABLE landingpage_generations row id reused across every
 // future edit/theme/logo call against that same generation (confirmed:
 // POST /:id/edit never inserts a new row, only updates the existing one's
 // stage_status), so those three actions take a `requestId` — a UUID the
@@ -87,6 +87,11 @@ function creditsForAction(actionCredits, action, pages) {
 // passing the same requestId in is automatically satisfied as long as
 // callers don't call reserveCredits() a second time for the same attempt.
 export async function reserveCredits({ userId, projectId = null, generationId = null, action, pages = 1, requestId = null }) {
+  // Master switch for this tool: credits are OFF unless LPB_CREDITS_ENABLED
+  // is exactly "true" in server/.env. When off, nothing is reserved,
+  // shadow-logged or debited, and the shared lpb_credit_settings row
+  // (also used by QuickSEO) is never read or changed.
+  if (process.env.LPB_CREDITS_ENABLED !== 'true') return { mode: 'off' };
   try {
     const settings = await getSettings();
     const mode = settings.lpb_mode || 'shadow';
@@ -117,7 +122,7 @@ export async function reserveCredits({ userId, projectId = null, generationId = 
     const available = await getAvailableBalance(userId);
     const wouldBlock = available < credits;
     const { data: logRow, error: logError } = await supabase
-      .from('lpb_credit_shadow_log')
+      .from('landingpage_credit_shadow_log')
       .insert({
         user_id: userId,
         project_id: projectId,
@@ -157,7 +162,7 @@ export async function useCredits(handle, { finalPages, finalCredits } = {}) {
     }
     if (handle.mode === 'shadow' && handle.logId) {
       const { error } = await supabase
-        .from('lpb_credit_shadow_log')
+        .from('landingpage_credit_shadow_log')
         .update({
           outcome: 'success',
           pages: finalPages ?? handle.pages,
@@ -186,7 +191,7 @@ export async function returnCredits(handle, { reason } = {}) {
     }
     if (handle.mode === 'shadow' && handle.logId) {
       const { error } = await supabase
-        .from('lpb_credit_shadow_log')
+        .from('landingpage_credit_shadow_log')
         .update({ outcome: 'failed', meta: reason ? { reason } : null })
         .eq('id', handle.logId);
       if (error) console.warn(`[credits] shadow log update (return) failed: ${error.message}`);

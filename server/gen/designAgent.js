@@ -8,14 +8,14 @@
 // response gets long enough, and this response (a full component plus a
 // large skill-context prompt) is the largest one in the pipeline yet.
 
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from '../lib/llmClient.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordUsage } from '../lib/usage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 // ==== skill text loading ====
 

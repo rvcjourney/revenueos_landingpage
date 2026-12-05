@@ -18,7 +18,7 @@ import { publishPage } from './publishPage.js';
 // getContentForEntry() below — same §10 "export once shared" rule.
 export async function loadCompanyData(projectId) {
   const { data: latestGeneration } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('company_data')
     .eq('project_id', projectId)
     .order('created_at', { ascending: false })
@@ -31,7 +31,7 @@ export async function loadCompanyData(projectId) {
 // are the expensive ones (Claude calls, plus step 2's SerpAPI call) —
 // previously every render/publish re-ran them from scratch, even when only
 // iterating on template styling with content that hadn't changed at all. If
-// the entry already has saved generated_content (lpb_pseo_entries.
+// the entry already has saved generated_content (landingpage_pseo_entries.
 // generated_content/page_blueprint — CLAUDE.md §14) and the caller didn't
 // explicitly ask to regenerate, this reuses it: zero Claude calls, zero
 // SerpAPI calls. Otherwise it runs the full steps 1→4 chain and PERSISTS the
@@ -58,7 +58,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, u
   const content = await writePageContent({ blueprint, companyData, siteProfile, usageContext });
 
   const { error: saveError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .update({ page_blueprint: blueprint, generated_content: content })
     .eq('id', entry.id);
   if (saveError) {

@@ -46,7 +46,7 @@
 # hostname before the TLS handshake even completes, on_demand_tls's global
 # `ask` check (custom-domains-global.caddy) is what decides whether Caddy
 # is even ALLOWED to obtain one, and askHandler (server/routes/domains.js)
-# only approves a hostname that already exists in lpb_custom_domains with
+# only approves a hostname that already exists in landingpage_custom_domains with
 # status dns_verified/active — which itself only ever got there through
 # validateDomain()'s strict format check (server/lib/domain.js: lowercase
 # a-z0-9 and hyphens per label only, no "/", no ".."). A hostname that was

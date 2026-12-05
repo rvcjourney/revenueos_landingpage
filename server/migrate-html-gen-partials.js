@@ -108,11 +108,11 @@ const UNRELIABLE_STAGES = new Set(['scraping', 'prompt_compilation']);
 
 async function findHtmlGenProjects() {
   const { data: generations, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('project_id, stage, bridge_response, created_at')
     .not('project_id', 'is', null)
     .order('created_at', { ascending: false });
-  if (error) throw new Error(`Failed to fetch lpb_generations: ${error.message}`);
+  if (error) throw new Error(`Failed to fetch landingpage_generations: ${error.message}`);
 
   const reliableByProject = new Map();
   for (const gen of generations) {
@@ -125,11 +125,11 @@ async function findHtmlGenProjects() {
   if (!htmlGenIds.length) return [];
 
   const { data: projects, error: projError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id, company_name, github_repo, last_pushed_commit, logo_url, ga_measurement_id')
     .in('id', htmlGenIds)
     .order('id', { ascending: true });
-  if (projError) throw new Error(`Failed to fetch lpb_projects: ${projError.message}`);
+  if (projError) throw new Error(`Failed to fetch landingpage_projects: ${projError.message}`);
 
   return projects.filter((p) => p.github_repo); // nothing to migrate for a project never actually pushed
 }
@@ -283,7 +283,7 @@ async function migrateOneProject(project) {
   const sha = await runExclusiveForProject(project.id, () =>
     commitFilesToRepo(org, repoName, 'main', filesToCommit, 'Add header/footer/head partials for shared chrome (migration)')
   );
-  await supabase.from('lpb_projects').update({ last_pushed_commit: sha }).eq('id', project.id);
+  await supabase.from('landingpage_projects').update({ last_pushed_commit: sha }).eq('id', project.id);
   result.committed = true;
   result.commitSha = sha;
 

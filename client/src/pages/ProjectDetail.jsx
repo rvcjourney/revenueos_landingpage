@@ -5,6 +5,8 @@ import {
   fetchProjects,
   fetchMe,
   fetchMyCredits,
+  CREDITS_ENABLED,
+  PSEO_ENABLED,
   generate,
   markGenerationComplete,
   resumeGeneration,
@@ -77,7 +79,7 @@ function summarizeEditResults(results) {
 // server/lib/platformDomain.js — to the dist-embed build; see the
 // integration's own Caddy config). /seo/projects/:id is QuickSEO's own
 // existing "open this exact project" route, keyed on the same
-// lpb_projects.id this page is already showing — reuses the row directly,
+// landingpage_projects.id this page is already showing — reuses the row directly,
 // never creates a duplicate project the way the old websiteUrl-based
 // handoff to the standalone pseo app did. The Supabase session carries over automatically
 // (same project, same origin); a full page navigation, not client-side
@@ -190,7 +192,7 @@ export default function ProjectDetail() {
     fetchMe()
       .then((me) => setIsAdmin(me.isAdmin))
       .catch(() => {});
-    fetchMyCredits()
+    if (CREDITS_ENABLED) fetchMyCredits()
       .then((res) => setIncludesSeo(Boolean(res.plan?.includes_seo)))
       .catch(() => {});
   }, [id]);
@@ -480,12 +482,16 @@ export default function ProjectDetail() {
             <p className="text-xs text-slate-400 truncate">{project.id}</p>
           </div>
           <div className="hidden sm:flex items-center gap-2 shrink-0">
-            <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo`)}>
-              <FileText className="w-3.5 h-3.5" /> Content plan
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
-              <Globe className="w-3.5 h-3.5" /> All pages
-            </Button>
+            {PSEO_ENABLED && (
+              <>
+                <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo`)}>
+                  <FileText className="w-3.5 h-3.5" /> Content plan
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
+                  <Globe className="w-3.5 h-3.5" /> All pages
+                </Button>
+              </>
+            )}
             {liveUrl && (
               <Button variant="secondary" size="sm" onClick={handleSeoHandoff}>
                 <Search className="w-3.5 h-3.5" /> SEO
@@ -778,12 +784,16 @@ export default function ProjectDetail() {
           {/* Content-plan/all-pages links move down here on small screens,
               where the header hides them to keep the top bar uncluttered. */}
           <div className="flex sm:hidden gap-2">
-            <Button variant="secondary" size="sm" fullWidth onClick={() => navigate(`/projects/${project.id}/pseo`)}>
-              <FileText className="w-3.5 h-3.5" /> Content plan
-            </Button>
-            <Button variant="secondary" size="sm" fullWidth onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
-              <Globe className="w-3.5 h-3.5" /> All pages
-            </Button>
+            {PSEO_ENABLED && (
+              <>
+                <Button variant="secondary" size="sm" fullWidth onClick={() => navigate(`/projects/${project.id}/pseo`)}>
+                  <FileText className="w-3.5 h-3.5" /> Content plan
+                </Button>
+                <Button variant="secondary" size="sm" fullWidth onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
+                  <Globe className="w-3.5 h-3.5" /> All pages
+                </Button>
+              </>
+            )}
             {liveUrl && (
               <Button variant="secondary" size="sm" fullWidth onClick={handleSeoHandoff}>
                 <Search className="w-3.5 h-3.5" /> SEO

@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
-import { fetchPlans } from '../api.js';
+import { fetchPlans, CREDITS_ENABLED } from '../api.js';
 
 // Public marketing homepage — rendered at "/" for a signed-out visitor
 // (see App.jsx's RootRoute). Every capability described below is real and
@@ -128,6 +128,7 @@ export default function Home() {
   const [plans, setPlans] = useState([]);
 
   useEffect(() => {
+    if (!CREDITS_ENABLED) return; // pricing section + nav links stay hidden
     fetchPlans()
       .then((res) => setPlans(res.plans || []))
       .catch(() => {}); // pricing section just renders empty if this fails — not worth a visible error on a marketing page
@@ -156,9 +157,11 @@ export default function Home() {
             <NavLink href="#how-it-works" onClick={(e) => scrollTo(e, 'how-it-works')}>
               How It Works
             </NavLink>
-            <NavLink href="#pricing" onClick={(e) => scrollTo(e, 'pricing')}>
-              Pricing
-            </NavLink>
+            {CREDITS_ENABLED && (
+              <NavLink href="#pricing" onClick={(e) => scrollTo(e, 'pricing')}>
+                Pricing
+              </NavLink>
+            )}
             <NavLink href="#workflow" onClick={(e) => scrollTo(e, 'workflow')}>
               Under the Hood
             </NavLink>
@@ -202,9 +205,11 @@ export default function Home() {
             <a href="#how-it-works" onClick={(e) => scrollTo(e, 'how-it-works')} className="block text-sm font-medium text-gray-600">
               How It Works
             </a>
-            <a href="#pricing" onClick={(e) => scrollTo(e, 'pricing')} className="block text-sm font-medium text-gray-600">
-              Pricing
-            </a>
+            {CREDITS_ENABLED && (
+              <a href="#pricing" onClick={(e) => scrollTo(e, 'pricing')} className="block text-sm font-medium text-gray-600">
+                Pricing
+              </a>
+            )}
             <a href="#workflow" onClick={(e) => scrollTo(e, 'workflow')} className="block text-sm font-medium text-gray-600">
               Under the Hood
             </a>

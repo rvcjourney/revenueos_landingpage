@@ -61,7 +61,7 @@ async function listAvailablePages(siteDir) {
 // for why `stage` is passed through UNCHANGED here, never reassigned.
 async function setEditStatus(generationId, stage, status, { subStage = null, errorMessage = null } = {}) {
   const { error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .update({ stage, stage_status: status, sub_stage: subStage, error_message: errorMessage, updated_at: new Date().toISOString() })
     .eq('id', generationId);
   if (error) console.error(`Supabase setEditStatus(${stage}, ${status}) failed:`, error);
@@ -328,10 +328,10 @@ async function applyThemeEdit({ generationId, gen, project, plan, siteDir, theme
   );
 
   const { error: themeFlagError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .update({ has_unpublished_edits: true })
     .eq('id', gen.project_id);
-  if (themeFlagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', themeFlagError);
+  if (themeFlagError) console.error('Supabase update to landingpage_projects (has_unpublished_edits) failed:', themeFlagError);
 
   // Flat theme price, charged in full once at least one page re-rendered —
   // same "partial success still counts" convention as the content-edit
@@ -360,13 +360,13 @@ async function resolveScopeSlugs(plan, instruction, usageContext = {}) {
 router.get('/', async (req, res) => {
   const limit = Number(req.query.limit) || 20;
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('id, project_id, stage, stage_status, created_at')
     .eq('user_id', req.user.id)
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) {
-    console.error('Supabase select from lpb_generations failed:', error);
+    console.error('Supabase select from landingpage_generations failed:', error);
     return res.status(500).json({ error: error.message, supabaseError: error.message });
   }
   res.json(data);
@@ -374,7 +374,7 @@ router.get('/', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('*')
     .eq('id', req.params.id)
     .eq('user_id', req.user.id)
@@ -387,7 +387,7 @@ router.get('/:id', async (req, res) => {
   let hasUnpublishedEdits = false;
   if (data.project_id) {
     const { data: proj } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .select('github_repo, live_url')
       .eq('id', data.project_id)
       .single();
@@ -404,7 +404,7 @@ router.get('/:id', async (req, res) => {
     // migration can only degrade this one flag to false; it can never
     // take github_repo/live_url down with it again.
     const { data: editFlagRow } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .select('has_unpublished_edits')
       .eq('id', data.project_id)
       .single();
@@ -496,7 +496,7 @@ router.post('/:id/complete', async (req, res) => {
   const generationId = req.params.id;
 
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('bridge_response, mode')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -555,7 +555,7 @@ router.post('/:id/complete', async (req, res) => {
 router.post('/:id/publish', async (req, res) => {
   const generationId = req.params.id;
   const { data: gen, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('*')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -600,7 +600,7 @@ router.post('/:id/publish', async (req, res) => {
   // no-op when the directory is already present (the normal first-publish
   // case, right after generateSite() just wrote it).
   const { data: project } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('github_repo, last_pushed_commit')
     .eq('id', gen.project_id)
     .single();
@@ -638,10 +638,10 @@ router.post('/:id/publish', async (req, res) => {
   // (validate.js/deploy.js), which this whole feature has deliberately
   // left untouched throughout.
   const { error: clearError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .update({ has_unpublished_edits: false })
     .eq('id', gen.project_id);
-  if (clearError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', clearError);
+  if (clearError) console.error('Supabase update to landingpage_projects (has_unpublished_edits) failed:', clearError);
 
   // Fire-and-forget — the push/validate/deploy chain can take minutes; the
   // UI already polls GET /api/generations/:id for stage/status, same as
@@ -672,7 +672,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   if (!logoCheck.ok) return res.status(400).json({ error: logoCheck.error });
 
   const { data: gen, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('*')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -690,7 +690,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   }
 
   const { data: project } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('logo_url, company_name, github_repo, last_pushed_commit, ga_measurement_id')
     .eq('id', gen.project_id)
     .single();
@@ -756,13 +756,13 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   const oldExt = (project?.logo_url || '').match(/\/logos\/[^/?]+\.([a-z0-9]+)(?:\?|$)/i)?.[1]?.toLowerCase();
   const newExt = uploadedUrl.match(/\/logos\/[^/?]+\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   if (oldExt && newExt && oldExt !== newExt) {
-    const { error: removeError } = await supabase.storage.from('lpb-images').remove([`logos/${gen.project_id}.${oldExt}`]);
+    const { error: removeError } = await supabase.storage.from('landingpage-images').remove([`logos/${gen.project_id}.${oldExt}`]);
     if (removeError) console.error(`Failed to remove old logo (ext changed ${oldExt}->${newExt}) for ${gen.project_id}:`, removeError.message);
   }
 
-  const { error: logoUpdateError } = await supabase.from('lpb_projects').update({ logo_url: logoUrl }).eq('id', gen.project_id);
+  const { error: logoUpdateError } = await supabase.from('landingpage_projects').update({ logo_url: logoUrl }).eq('id', gen.project_id);
   if (logoUpdateError) {
-    console.error('Supabase update to lpb_projects (logo_url) failed:', logoUpdateError);
+    console.error('Supabase update to landingpage_projects (logo_url) failed:', logoUpdateError);
     await returnCredits(creditHandle, { reason: logoUpdateError.message });
     return res.status(500).json({ error: `Logo uploaded but could not save it: ${logoUpdateError.message}` });
   }
@@ -804,7 +804,7 @@ router.post('/:id/logo', logoUpload, async (req, res) => {
   // Same "normal deploy path" as POST /:id/publish above, reused directly —
   // so the redirectTo/noindex logic in server/lib/deploy.js still applies
   // exactly as it would for any other deploy.
-  await supabase.from('lpb_projects').update({ has_unpublished_edits: false }).eq('id', gen.project_id);
+  await supabase.from('landingpage_projects').update({ has_unpublished_edits: false }).eq('id', gen.project_id);
   pushHtmlSiteAndContinue({ generationId, projectId: gen.project_id, siteDir }).catch((err) =>
     console.error(`Logo replace: publish failed for generation ${generationId}:`, err)
   );
@@ -840,7 +840,7 @@ router.post('/:id/edit/scope', async (req, res) => {
   }
 
   const { data: gen, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('*')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -925,7 +925,7 @@ router.post('/:id/edit', async (req, res) => {
   }
 
   const { data: gen, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('*')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -946,7 +946,7 @@ router.post('/:id/edit', async (req, res) => {
   const usageContext = { userId: req.user.id, projectId: gen.project_id, generationId, action: 'edit' };
 
   const { data: project } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('logo_url, company_name, github_repo, last_pushed_commit, ga_measurement_id')
     .eq('id', gen.project_id)
     .single();
@@ -1128,10 +1128,10 @@ router.post('/:id/edit', async (req, res) => {
   // this is a harmless, inert true (nothing reads it as meaningful until
   // liveUrl also exists — ProjectDetail.jsx's preview-vs-live logic).
   const { error: flagError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .update({ has_unpublished_edits: true })
     .eq('id', gen.project_id);
-  if (flagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', flagError);
+  if (flagError) console.error('Supabase update to landingpage_projects (has_unpublished_edits) failed:', flagError);
 
   await useCredits(creditHandle);
 
@@ -1202,10 +1202,10 @@ router.post('/:id/edit', async (req, res) => {
   );
 
   const { error: multiFlagError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .update({ has_unpublished_edits: true })
     .eq('id', gen.project_id);
-  if (multiFlagError) console.error('Supabase update to lpb_projects (has_unpublished_edits) failed:', multiFlagError);
+  if (multiFlagError) console.error('Supabase update to landingpage_projects (has_unpublished_edits) failed:', multiFlagError);
 
   // Settle for the pages that ACTUALLY succeeded, not every page resolved
   // into scope above — e.g. 3 of 5 pages edited = charged for 3.
@@ -1222,7 +1222,7 @@ router.post('/:id/edit', async (req, res) => {
 router.post('/:id/resume', async (req, res) => {
   const generationId = req.params.id;
   const { data: gen, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('*')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -1256,7 +1256,7 @@ router.post('/:id/resume', async (req, res) => {
   // bridge at all, so bridge_response is never set for it — not at insert
   // time, and no later write sets it either (unlike the Replit path, which
   // always writes bridge_response — even {ok:false, data:{error:...}} on a
-  // failed bridge call — in its own final lpb_generations update before
+  // failed bridge call — in its own final landingpage_generations update before
   // responding). By the time a generation can reach this route at all, every
   // Replit-path row has therefore already had bridge_response written, so
   // "no bridge_response" reliably means "this is an HTML-gen row" for any
@@ -1278,7 +1278,7 @@ router.post('/:id/resume', async (req, res) => {
   let project = null;
   if (gen.project_id) {
     const { data: proj } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .select('github_repo, last_pushed_commit')
       .eq('id', gen.project_id)
       .single();

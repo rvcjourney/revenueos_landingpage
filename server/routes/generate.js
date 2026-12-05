@@ -1,5 +1,5 @@
 import multer from 'multer';
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from '../lib/llmClient.js';
 import * as cheerio from 'cheerio';
 import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
@@ -24,7 +24,7 @@ const router = createRouter();
 // possibly-empty; every reader below reflects that shape.
 const upload = multer({ storage: multer.memoryStorage() });
 const uploadFields = upload.fields([{ name: 'files' }, { name: 'logo', maxCount: 1 }]);
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 // Caps the TOTAL combined extracted document text so a large upload can't
 // bloat the Claude compile input unbounded.
@@ -350,7 +350,7 @@ export async function extractUploadedFilesText(files, warnings) {
 
 // Friendly text for the HTML-gen pipeline's own sub-stages (generateSite()'s
 // onProgress() callback, server/gen/generateSite.js) — persisted to
-// lpb_generations.sub_stage (supabase/schema.sql) so the UI can show real
+// landingpage_generations.sub_stage (supabase/schema.sql) so the UI can show real
 // movement while the DB `stage` column itself sits frozen at
 // 'site_building'/'running' for the whole multi-minute crawl-through-verify
 // run. Per-page sub-stages (content/html) get the page slug appended when
@@ -383,11 +383,11 @@ function subStageText(stage, detail) {
 function writeSubStage(generationId, text) {
   if (!generationId) return;
   supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .update({ sub_stage: text })
     .eq('id', generationId)
     .then(({ error }) => {
-      if (error) console.error('Supabase update to lpb_generations (sub_stage) failed:', error);
+      if (error) console.error('Supabase update to landingpage_generations (sub_stage) failed:', error);
     });
 }
 
@@ -458,10 +458,10 @@ async function runHtmlGenBuild({ generationId, projectId, userId, userData, webs
     const fabricationWarnings = result.errors.filter((e) => e.type === 'fabrication_warning');
     if (fabricationWarnings.length) {
       const { error: warnError } = await supabase
-        .from('lpb_generations')
+        .from('landingpage_generations')
         .update({ content_warnings: fabricationWarnings })
         .eq('id', generationId);
-      if (warnError) console.error('Supabase update to lpb_generations (content_warnings) failed:', warnError);
+      if (warnError) console.error('Supabase update to landingpage_generations (content_warnings) failed:', warnError);
     }
 
     await setStage(generationId, 'site_building', 'done');
@@ -564,12 +564,12 @@ router.post('/', uploadFields, async (req, res) => {
     // 404s exactly like a nonexistent one, rather than leaking whether it
     // exists.
     const { data, error } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .select('*')
       .eq('id', projectId)
       .eq('user_id', req.user.id)
       .single();
-    if (error) console.error('Supabase select from lpb_projects failed:', error);
+    if (error) console.error('Supabase select from landingpage_projects failed:', error);
     if (error || !data) {
       return res
         .status(404)
@@ -587,7 +587,7 @@ router.post('/', uploadFields, async (req, res) => {
   let generationId = null;
   {
     const { data, error } = await supabase
-      .from('lpb_generations')
+      .from('landingpage_generations')
       .insert({
         project_id: existingProject?.id || null,
         user_id: req.user.id,
@@ -598,8 +598,8 @@ router.post('/', uploadFields, async (req, res) => {
       .select('id')
       .single();
     if (error) {
-      console.error('Supabase insert into lpb_generations failed:', error);
-      supabaseErrors.push(`lpb_generations insert: ${error.message}`);
+      console.error('Supabase insert into landingpage_generations failed:', error);
+      supabaseErrors.push(`landingpage_generations insert: ${error.message}`);
     } else {
       generationId = data.id;
     }
@@ -636,7 +636,7 @@ router.post('/', uploadFields, async (req, res) => {
   // Computed once, below, before the prompt is filled — never recomputed
   // later — so the slug baked into the generated site's own lead-capture
   // forms (CREATE_PROMPT's {{PROJECT_ID}}) is guaranteed to match the row
-  // actually inserted into lpb_projects afterward. New-project mode only.
+  // actually inserted into landingpage_projects afterward. New-project mode only.
   let newProjectId = null;
 
   try {
@@ -682,9 +682,9 @@ router.post('/', uploadFields, async (req, res) => {
       const userPreferences = buildUserPreferences(theme, detectedFonts, detectedColors);
       // Computed here, BEFORE the fill() call, specifically so {{PROJECT_ID}}
       // resolves to the real slug in the instruction sent to Replit — the
-      // exact same value is reused verbatim for the lpb_projects insert below
+      // exact same value is reused verbatim for the landingpage_projects insert below
       // (never recomputed), so the slug the site's own forms POST as
-      // `projectId` can never diverge from lpb_projects.id.
+      // `projectId` can never diverge from landingpage_projects.id.
       newProjectId = await makeProjectId(companyName);
       instruction = fill(CREATE_PROMPT, {
         COMPANY: companyName || 'the company',
@@ -698,7 +698,7 @@ router.post('/', uploadFields, async (req, res) => {
   } catch (err) {
     await setStage(generationId, 'prompt_compilation', 'failed', err.message);
     if (generationId) {
-      await supabase.from('lpb_generations').update({ status: 'error' }).eq('id', generationId);
+      await supabase.from('landingpage_generations').update({ status: 'error' }).eq('id', generationId);
     }
     return res.status(502).json({ error: `Anthropic call failed: ${err.message}`, generationId });
   }
@@ -726,11 +726,11 @@ router.post('/', uploadFields, async (req, res) => {
     const logoUrl = await uploadLogo(htmlLogoFile, newProjectId, warnings);
 
     // Minimal project row up front — everything downstream (github_sync's
-    // lpb_projects.update(), runValidation()'s own lookups) needs a row to
+    // landingpage_projects.update(), runValidation()'s own lookups) needs a row to
     // already exist at this id, same as the Replit path's own insert below,
     // just without repl_id (no Replit repl exists for this path).
     const { data: htmlProject, error: htmlProjectError } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .insert({
         id: newProjectId,
         repl_id: null,
@@ -744,8 +744,8 @@ router.post('/', uploadFields, async (req, res) => {
       .select()
       .single();
     if (htmlProjectError) {
-      console.error('Supabase insert into lpb_projects failed:', htmlProjectError);
-      supabaseErrors.push(`lpb_projects insert: ${htmlProjectError.message}`);
+      console.error('Supabase insert into landingpage_projects failed:', htmlProjectError);
+      supabaseErrors.push(`landingpage_projects insert: ${htmlProjectError.message}`);
     }
     const project =
       htmlProject || { id: newProjectId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
@@ -754,13 +754,13 @@ router.post('/', uploadFields, async (req, res) => {
       // theme is written here too — previously dropped entirely for this
       // path (the Replit path's own theme write, further below, sits after
       // this branch's early return and was never reached). Reuses the
-      // existing lpb_generations.theme column, same convention/value shape
+      // existing landingpage_generations.theme column, same convention/value shape
       // the Replit path already writes — no schema change needed.
       const { error: genLinkError } = await supabase
-        .from('lpb_generations')
+        .from('landingpage_generations')
         .update({ project_id: project.id, theme: theme || null })
         .eq('id', generationId);
-      if (genLinkError) console.error('Supabase update to lpb_generations (project_id/theme) failed:', genLinkError);
+      if (genLinkError) console.error('Supabase update to landingpage_generations (project_id/theme) failed:', genLinkError);
     }
 
     // Fire-and-forget — generateSite() alone can take several minutes
@@ -804,7 +804,7 @@ router.post('/', uploadFields, async (req, res) => {
       bodyFontOverride,
       // The user's required lead email — already validated above (must be
       // a real email, line ~561) and already persisted to
-      // lpb_projects.lead_email, but previously never reached this
+      // landingpage_projects.lead_email, but previously never reached this
       // pipeline at all: generateSite.js uses it as the site's displayed
       // contact email too, always taking priority over whatever the scrape
       // found (see generateSite.js's own comment on why).
@@ -849,13 +849,13 @@ router.post('/', uploadFields, async (req, res) => {
     const logoFile = req.files?.logo?.[0];
     const logoUrl = await uploadLogo(logoFile, id, warnings);
     const { data, error } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id, is_lpb_project: true })
       .select()
       .single();
     if (error) {
-      console.error('Supabase insert into lpb_projects failed:', error);
-      supabaseErrors.push(`lpb_projects insert: ${error.message}`);
+      console.error('Supabase insert into landingpage_projects failed:', error);
+      supabaseErrors.push(`landingpage_projects insert: ${error.message}`);
       project = { id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
     } else {
       project = data;
@@ -864,7 +864,7 @@ router.post('/', uploadFields, async (req, res) => {
 
   if (generationId) {
     const { error: generationError } = await supabase
-      .from('lpb_generations')
+      .from('landingpage_generations')
       .update({
         project_id: project?.id || null,
         final_instruction: instruction,
@@ -876,8 +876,8 @@ router.post('/', uploadFields, async (req, res) => {
       })
       .eq('id', generationId);
     if (generationError) {
-      console.error('Supabase update to lpb_generations failed:', generationError);
-      supabaseErrors.push(`lpb_generations update: ${generationError.message}`);
+      console.error('Supabase update to landingpage_generations failed:', generationError);
+      supabaseErrors.push(`landingpage_generations update: ${generationError.message}`);
     }
   }
 

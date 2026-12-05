@@ -26,3 +26,9 @@ server/gen/_test-crashproof-output.html
 # throwaway lead-form health-check alert-email verification script — never
 # commit
 server/_test-alert.mjs
+
+# local Docker test env (holds an API key) — never commit
+.env.docker
+
+# MCP config — holds a Supabase access token, never commit
+.mcp.json

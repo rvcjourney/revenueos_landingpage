@@ -17,7 +17,7 @@ async function resolveUserIdByEmail(email) {
 }
 
 // GET /api/admin/usage?project_id=&generation_id= — read-only cost/usage
-// report over lpb_usage_events (lib/usage.js's recordUsage() table).
+// report over landingpage_usage_events (lib/usage.js's recordUsage() table).
 // Admin-only (isAdminUser(), same gate as PSEO's run-scheduler/
 // reconcile-mappings, CLAUDE.md §6.5) — this reads cost data across
 // whichever project/generation is asked for, with no per-user ownership
@@ -38,13 +38,13 @@ router.get('/usage', async (req, res) => {
     return res.status(400).json({ error: 'project_id or generation_id is required' });
   }
 
-  let query = supabase.from('lpb_usage_events').select('*');
+  let query = supabase.from('landingpage_usage_events').select('*');
   if (projectId) query = query.eq('project_id', projectId);
   if (generationId) query = query.eq('generation_id', generationId);
 
   const { data: events, error } = await query;
   if (error) {
-    console.error('Supabase select from lpb_usage_events failed:', error);
+    console.error('Supabase select from landingpage_usage_events failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -93,9 +93,9 @@ router.get('/plans', async (req, res) => {
   if (!isAdminUser(req.user.id)) {
     return res.status(403).json({ error: 'Admin access required' });
   }
-  const { data, error } = await supabase.from('lpb_plans').select('*').order('sort_order', { ascending: true });
+  const { data, error } = await supabase.from('landingpage_plans').select('*').order('sort_order', { ascending: true });
   if (error) {
-    console.error('Supabase select from lpb_plans failed:', error);
+    console.error('Supabase select from landingpage_plans failed:', error);
     return res.status(500).json({ error: error.message });
   }
   res.json({ plans: data || [] });
@@ -105,7 +105,7 @@ router.get('/plans', async (req, res) => {
 // change (credit_grant, below) — never shadow-logged, regardless of
 // lpb_mode, since this is an explicit admin action, not a product-usage
 // charge. Keeps plan-assignment HISTORY: always inserts a new
-// lpb_user_plans row rather than updating a prior one in place, so
+// landingpage_user_plans row rather than updating a prior one in place, so
 // re-assigning a user never loses the record of what they had before.
 router.post('/plans/assign', async (req, res) => {
   if (!isAdminUser(req.user.id)) {
@@ -116,7 +116,7 @@ router.post('/plans/assign', async (req, res) => {
     return res.status(400).json({ error: 'email and planId are required' });
   }
 
-  const { data: plan, error: planError } = await supabase.from('lpb_plans').select('*').eq('id', planId).single();
+  const { data: plan, error: planError } = await supabase.from('landingpage_plans').select('*').eq('id', planId).single();
   if (planError || !plan) {
     return res.status(404).json({ error: 'Plan not found' });
   }
@@ -133,7 +133,7 @@ router.post('/plans/assign', async (req, res) => {
   periodEnd.setMonth(periodEnd.getMonth() + 1);
 
   const { data: userPlan, error: insertError } = await supabase
-    .from('lpb_user_plans')
+    .from('landingpage_user_plans')
     .insert({
       user_id: userId,
       plan_id: plan.id,
@@ -144,7 +144,7 @@ router.post('/plans/assign', async (req, res) => {
     .select()
     .single();
   if (insertError) {
-    console.error('Supabase insert into lpb_user_plans failed:', insertError);
+    console.error('Supabase insert into landingpage_user_plans failed:', insertError);
     return res.status(500).json({ error: insertError.message });
   }
 

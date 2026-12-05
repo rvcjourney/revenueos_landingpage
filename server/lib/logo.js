@@ -27,7 +27,7 @@ export function validateLogoFile(file) {
 }
 
 // Uploads a logo to the shared public Storage bucket the Gemini image
-// pipeline already uses (lpb-images, see CLAUDE.md §7/§9), under a logos/
+// pipeline already uses (landingpage-images, see CLAUDE.md §7/§9), under a logos/
 // prefix so it never collides with a generation's own per-id image paths.
 // upsert: true makes this idempotent for a project id that already has a
 // logo (the normal case for a "Replace logo" action). Never throws — an
@@ -58,12 +58,12 @@ export async function uploadLogo(file, projectId, warnings) {
   if (ext === 'svg') {
     uploadOptions.headers = { 'content-disposition': `attachment; filename="logo.svg"` };
   }
-  const { error } = await supabase.storage.from('lpb-images').upload(storagePath, file.buffer, uploadOptions);
+  const { error } = await supabase.storage.from('landingpage-images').upload(storagePath, file.buffer, uploadOptions);
   if (error) {
     console.error('Supabase Storage logo upload failed:', error);
     warnings.push(`Logo upload failed: ${error.message}`);
     return null;
   }
-  const { data } = supabase.storage.from('lpb-images').getPublicUrl(storagePath);
+  const { data } = supabase.storage.from('landingpage-images').getPublicUrl(storagePath);
   return data.publicUrl;
 }

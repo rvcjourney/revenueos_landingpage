@@ -395,11 +395,11 @@ export async function runHealthCheckSweep() {
   logger.info(`${LOG} sweep starting`);
 
   const { data: projects, error } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id, live_url, is_static, lead_email, github_repo')
     .not('live_url', 'is', null);
   if (error) {
-    logger.error(`${LOG} Supabase select from lpb_projects failed — aborting this sweep: ${error.message}`);
+    logger.error(`${LOG} Supabase select from landingpage_projects failed — aborting this sweep: ${error.message}`);
     return;
   }
   if (!projects?.length) {

@@ -41,7 +41,7 @@ export async function fetchMe() {
 
 // mode: 'new' | 'update'. fields: { prompt, companyData, companyName?,
 // leadEmail? (new-project mode only, required — where the generated site's
-// contact-form/CTA leads get emailed, saved to lpb_projects.lead_email),
+// contact-form/CTA leads get emailed, saved to landingpage_projects.lead_email),
 // websiteUrl?, projectId?, files?, logo?, theme?, headingFontOverride?,
 // bodyFontOverride?, primaryOverride?, secondaryOverride? }. No media links
 // — images are fully automated via Gemini now. theme/headingFontOverride/
@@ -58,7 +58,7 @@ export async function fetchMe() {
 // (PDF/DOCX/TXT) whose extracted text gets folded into COMPANY_DATA
 // server-side (see generate.js). `logo` (optional, new-project mode only)
 // is a single File object (PNG/SVG) uploaded to Storage and saved as
-// lpb_projects.logo_url — no logo is a valid, common case (falls back to a
+// landingpage_projects.logo_url — no logo is a valid, common case (falls back to a
 // text wordmark). siteType (new-project mode only, optional, 'single' |
 // 'multi') — see NewProject.jsx's Page structure toggle; forces exactly
 // one page as a hard rule when 'single' (server/gen/plannerAgent.js),
@@ -394,6 +394,16 @@ export async function uploadPseoKeywords(projectId, file) {
   if (!res.ok) throw new Error(data.error || 'Failed to upload keywords');
   return data;
 }
+
+// Master switch for every credit/billing/pricing surface in this UI. OFF
+// unless VITE_CREDITS_ENABLED is exactly "true" in client/.env (mirrors
+// LPB_CREDITS_ENABLED on the server).
+export const CREDITS_ENABLED = import.meta.env.VITE_CREDITS_ENABLED === 'true';
+
+// Master switch for the PSEO pages (Content plan / All pages / page editor).
+// OFF unless VITE_PSEO_ENABLED is exactly "true" in client/.env (mirrors
+// PSEO_ENABLED on the server).
+export const PSEO_ENABLED = import.meta.env.VITE_PSEO_ENABLED === 'true';
 
 // Credits & plans (server/routes/plans.js, credits.js, admin.js). Plan
 // catalog is public (no session needed) — the request still sends

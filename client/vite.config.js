@@ -5,7 +5,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api': 'http://localhost:3001',
+      // API_PROXY_TARGET is set by docker-compose.yml (local test mode)
+      '/api': process.env.API_PROXY_TARGET || 'http://localhost:3001',
     },
   },
 });

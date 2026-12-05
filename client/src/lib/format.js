@@ -1,5 +1,5 @@
 // Plain, dependency-free date formatting for a Postgres timestamptz string
-// (lpb_projects.created_at, etc.) — no date library, matching this
+// (landingpage_projects.created_at, etc.) — no date library, matching this
 // project's own minimal-dependency convention.
 export function formatDate(iso) {
   if (!iso) return null;

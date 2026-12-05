@@ -177,7 +177,10 @@ app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/credits', creditsRouter);
-app.use('/api/pseo', pseoRouter);
+// PSEO pages are switched off for this tool unless PSEO_ENABLED is exactly
+// "true" (CLAUDE.md §4) — /api/pseo/* then 404s like any unknown route. The
+// auto-publish scheduler below has its own, separate flag.
+if (process.env.PSEO_ENABLED === 'true') app.use('/api/pseo', pseoRouter);
 app.use('/api/domains', domainsRouter);
 app.use('/api/preview-token', previewTokenRouter);
 
@@ -268,7 +271,7 @@ if (process.env.HEALTH_CHECK_ENABLED !== 'false') {
 
 // Stuck-generation-stage watchdog sweep (server/lib/stageWatchdog.js) — a
 // FOURTH, separate setInterval from the three above: auto-recovers any
-// lpb_generations row stuck at stage_status='running' well past its stage's
+// landingpage_generations row stuck at stage_status='running' well past its stage's
 // own safe threshold (STAGE_THRESHOLDS_MS in that file), marking it failed
 // with an honest message so the UI unsticks and the user can retry.
 // Investigated read-only first (CLAUDE.md's watchdog ground-mapping pass)
@@ -279,7 +282,7 @@ if (process.env.HEALTH_CHECK_ENABLED !== 'false') {
 // Opt-in, same as the PSEO scheduler above — deliberately NOT the
 // domain-verify/health-check sweeps' default-on pattern, because this is the
 // only one of the four that writes DESTRUCTIVE state: it marks a real
-// lpb_generations row 'failed'. The other three only read/verify or send an
+// landingpage_generations row 'failed'. The other three only read/verify or send an
 // internal-only alert, so a wrong call there is cheap; a threshold picked
 // too tight here could wrongly kill a job that was still genuinely running.
 // Thresholds in stageWatchdog.js are deliberately generous to make that

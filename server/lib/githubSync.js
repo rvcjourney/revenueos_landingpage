@@ -152,7 +152,7 @@ async function getHeadSha(org, repoName) {
 // leftover from an earlier, unrelated push (in one real incident, a PSEO
 // publish commit from the day before) — not the commit this sync's own
 // Agent push was supposed to produce. That falsely-confirmed stale SHA then
-// got written to lpb_projects.last_pushed_commit, and validation/deployment
+// got written to landingpage_projects.last_pushed_commit, and validation/deployment
 // ran against the OLD content minutes before the real push actually landed,
 // with nothing downstream ever noticing or re-triggering once it did. A
 // brand-new repo (baselineSha === null, nothing to be "ahead of" yet) keeps
@@ -193,7 +193,7 @@ export async function runGithubSync(generationId, replId) {
   await setStage(generationId, 'github_sync', 'running');
 
   const { data: gen, error: genError } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('project_id')
     .eq('id', generationId)
     .single();
@@ -245,10 +245,10 @@ export async function runGithubSync(generationId, replId) {
   }
 
   const { error: updateError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: syncResult.sha })
     .eq('id', gen.project_id);
-  if (updateError) console.error('Supabase update to lpb_projects (github fields) failed:', updateError);
+  if (updateError) console.error('Supabase update to landingpage_projects (github fields) failed:', updateError);
 
   await setStage(generationId, 'github_sync', 'done');
 

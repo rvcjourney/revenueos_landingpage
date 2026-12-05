@@ -64,7 +64,7 @@ async function readSyncMarker(siteDir) {
 }
 
 // The repo's ACTUAL current main HEAD — deliberately not `ref` as passed by
-// a caller (often lpb_projects.last_pushed_commit), which only reflects
+// a caller (often landingpage_projects.last_pushed_commit), which only reflects
 // what THIS APP last pushed and is never updated by a push that happened
 // outside it (a dev's own commit, a migration script, anything using the
 // GitHub API directly) — main's own ref on GitHub is the one thing that
@@ -145,7 +145,7 @@ async function atomicReplaceDir(tempDir, finalDir) {
 // pipeline is the sole writer of client-<projectId> repos, so the branch
 // tip and the row's own last_pushed_commit should always agree in
 // practice), but a caller that already has the exact commit SHA on hand
-// (server/routes/generations.js does, from lpb_projects.last_pushed_commit)
+// (server/routes/generations.js does, from landingpage_projects.last_pushed_commit)
 // should pass it — the most correct, unambiguous source for "what's really
 // live right now," so an edit is applied to the real live version and a
 // no-op re-publish stays a true no-op.

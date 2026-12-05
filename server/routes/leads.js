@@ -42,7 +42,7 @@ export const LEADS_FROM_ADDRESS = 'hello@motm.tech';
 // This widening does NOT change how/when `active` itself gets set anywhere.
 async function isKnownServingCustomDomain(hostname) {
   const { data, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('landingpage_custom_domains')
     .select('id')
     .eq('domain', hostname)
     .in('status', ['active', 'dns_verified'])
@@ -128,7 +128,7 @@ function formatFields(fields) {
 }
 
 // "Never lose a lead again" — every REAL (non-dryRun) submission is
-// persisted to lpb_leads BEFORE anything can reject/fail it, so a lead is
+// persisted to landingpage_leads BEFORE anything can reject/fail it, so a lead is
 // recoverable even when the projectId sent is wrong or Resend fails. A
 // health-check's dryRun probe never creates a row — see MAX_LENGTHS/
 // truncate() and insertLeadRow()/updateLeadRow() below.
@@ -146,14 +146,14 @@ function truncate(value, max) {
 // whole feature is built around).
 async function insertLeadRow(fields) {
   try {
-    const { data, error } = await supabase.from('lpb_leads').insert(fields).select('id').single();
+    const { data, error } = await supabase.from('landingpage_leads').insert(fields).select('id').single();
     if (error) {
-      logger.error(`[leads] lpb_leads insert failed: ${error.message}`);
+      logger.error(`[leads] landingpage_leads insert failed: ${error.message}`);
       return null;
     }
     return data.id;
   } catch (err) {
-    logger.error(`[leads] lpb_leads insert threw: ${err?.message || err}`);
+    logger.error(`[leads] landingpage_leads insert threw: ${err?.message || err}`);
     return null;
   }
 }
@@ -164,10 +164,10 @@ async function insertLeadRow(fields) {
 async function updateLeadRow(leadId, fields) {
   if (!leadId) return;
   try {
-    const { error } = await supabase.from('lpb_leads').update(fields).eq('id', leadId);
-    if (error) logger.error(`[leads] lpb_leads update (id=${leadId}) failed: ${error.message}`);
+    const { error } = await supabase.from('landingpage_leads').update(fields).eq('id', leadId);
+    if (error) logger.error(`[leads] landingpage_leads update (id=${leadId}) failed: ${error.message}`);
   } catch (err) {
-    logger.error(`[leads] lpb_leads update (id=${leadId}) threw: ${err?.message || err}`);
+    logger.error(`[leads] landingpage_leads update (id=${leadId}) threw: ${err?.message || err}`);
   }
 }
 
@@ -180,7 +180,7 @@ function logLeadFailure(kind, reason, rawProjectId, origin) {
 // One deduped alert (via leadHealthCheck.js's own sendAlert(), with custom
 // wording so it doesn't read like a health-check-sweep result — see that
 // function's own comment) — same no-PII rule as logLeadFailure(): reason,
-// raw_project_id, origin, and the lpb_leads row id only, so govinda@motm.tech
+// raw_project_id, origin, and the landingpage_leads row id only, so govinda@motm.tech
 // can look the rest up directly in the table rather than carrying it here.
 async function alertLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId }) {
   try {
@@ -189,8 +189,8 @@ async function alertLeadFailure({ kind, reason, rawProjectId, projectId, origin,
       `Reason: ${reason}\n` +
       `Raw projectId sent: ${rawProjectId}\n` +
       `Origin: ${origin || '-'}\n` +
-      `lpb_leads row id: ${leadId || '-'}\n\n` +
-      `Recover the lead from lpb_leads in Supabase.`;
+      `landingpage_leads row id: ${leadId || '-'}\n\n` +
+      `Recover the lead from landingpage_leads in Supabase.`;
     await sendAlert({ id: rawProjectId, live_url: null }, [{ type: kind, detail: reason }], { subject, intro });
   } catch (err) {
     // sendAlert() is already designed to never throw — this is only
@@ -213,7 +213,7 @@ async function reportLeadFailure({ kind, reason, rawProjectId, projectId, origin
 // Public — no requireAuth, mounted ahead of that gate in index.js, same
 // convention as routes/domains.js's askHandler. Payload comes straight from
 // a generated site's own contact form/CTA, keyed by project slug (its
-// lpb_projects.id) rather than any auth this codebase can't ask a site
+// landingpage_projects.id) rather than any auth this codebase can't ask a site
 // visitor to carry.
 export async function handleLeadSubmission(req, res) {
   const { projectId, name, email, phone, company, message, dryRun } = req.body || {};
@@ -268,7 +268,7 @@ export async function handleLeadSubmission(req, res) {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('company_name, lead_email')
     .eq('id', projectId)
     .maybeSingle();

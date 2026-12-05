@@ -1,0 +1,51 @@
+# Local testing only. Not the production deployment.
+# Settings and keys come from .env.docker (copy .env.docker.example).
+#
+# --- Full UI (local test mode) ---------------------------------------------
+#   Uses RevenueOSDatabase (cloud Supabase) for login + database — see
+#   docs/LOCAL_TESTING.md. Put the service_role key in .env.docker, then:
+#     docker compose --profile app up --build
+#   and open http://localhost:5173
+#
+# --- Builder only, command line ---------------------------------------------
+#   docker compose run --rm builder --run=test1 --url=https://example.com --skip-images
+#   (first run creates server/gen/runs/test1/user-data.md — fill it in, run again)
+#   RUN=test1 docker compose up preview   ->  http://localhost:8080
+services:
+  server:
+    profiles: ["app"]
+    build: ./server
+    working_dir: /app
+    entrypoint: ["node", "index.js"]
+    env_file: .env.docker
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./server/gen/runs:/app/gen/runs
+
+  client:
+    profiles: ["app"]
+    build: ./client
+    env_file: .env.docker
+    environment:
+      API_PROXY_TARGET: http://server:3001
+    ports:
+      - "5173:5173"
+    depends_on:
+      - server
+
+  builder:
+    profiles: ["cli"]
+    build: ./server
+    env_file: .env.docker
+    volumes:
+      - ./server/gen/runs:/app/gen/runs
+
+  preview:
+    profiles: ["cli"]
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./server/gen/runs/${RUN:-test1}/html-site:/usr/share/nginx/html:ro
+      - ./docker/preview-nginx.conf:/etc/nginx/conf.d/default.conf:ro

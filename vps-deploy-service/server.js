@@ -529,7 +529,7 @@ app.post('/rollback', writeLimiter, async (req, res) => {
   }
   // Must match whatever appDir the original /deploy for this slug used —
   // this service doesn't persist it itself (the main app is the source of
-  // truth, storing it on lpb_projects.app_dir), so the caller has to supply
+  // truth, storing it on landingpage_projects.app_dir), so the caller has to supply
   // it again here.
   const appDir = rawAppDir || '';
   if (!isSafeAppDir(appDir)) {

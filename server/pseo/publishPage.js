@@ -650,7 +650,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
     // re-publish (already `published`, same path) can't produce a
     // duplicate card.
     const { data: publishedEntries, error: publishedError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('landingpage_pseo_entries')
       .select('keyword, page_path')
       .eq('project_id', project.id)
       .eq('status', 'published');
@@ -765,7 +765,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   console.log(`${LOG} confirmed live — ${pageUrl}`);
 
   const { error: updateError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .update({ status: 'published', live_url: pageUrl, page_path: targetRoutePath, published_at: new Date().toISOString() })
     .eq('id', entry.id);
   if (updateError) {
@@ -773,7 +773,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
     // here is a bookkeeping problem, not a publish failure, so this doesn't
     // throw (that would misreport a successful publish as failed). Logged
     // clearly so it's not silently lost either.
-    console.error(`${LOG} Supabase update to lpb_pseo_entries failed:`, updateError);
+    console.error(`${LOG} Supabase update to landingpage_pseo_entries failed:`, updateError);
   }
 
   console.log(`${LOG} done — routePath=${targetRoutePath} liveUrl=${pageUrl} commitSha=${commitSha}`);

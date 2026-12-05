@@ -101,7 +101,7 @@ async function recoverOneRow(row) {
   const message = buildErrorMessage(row.stage, stuckMinutes);
 
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .update({
       stage_status: 'failed',
       error_message: message,
@@ -152,11 +152,11 @@ export async function runStageWatchdogSweep() {
   logger.info(`${LOG} sweep starting`);
 
   const { data: rows, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('id, project_id, stage, updated_at')
     .eq('stage_status', 'running');
   if (error) {
-    logger.error(`${LOG} Supabase select from lpb_generations failed — aborting this sweep: ${error.message}`);
+    logger.error(`${LOG} Supabase select from landingpage_generations failed — aborting this sweep: ${error.message}`);
     return;
   }
   if (!rows?.length) {

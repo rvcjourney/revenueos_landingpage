@@ -21,7 +21,7 @@ The dashboard-list endpoint: the caller's own projects, newest first, each with 
     "user_id": "…",
     "stage": "live",
     "stageStatus": "done",
-    "thumbnailUrl": "https://xyz.supabase.co/storage/v1/object/public/lpb-images/…/hero-poster.webp",
+    "thumbnailUrl": "https://xyz.supabase.co/storage/v1/object/public/landingpage-images/…/hero-poster.webp",
     "latestGenerationId": "…"
   }
 ]
@@ -52,13 +52,13 @@ For `mode="update"`, `projectId` must belong to the caller (`user_id` match) —
   "generationId": "b3e1...-uuid",
   "bridgeResponse": { "...": "raw response from the create/update bridge call, shape not guaranteed" },
   "warnings": ["Website scrape failed: HTTP 404"],
-  "supabaseError": "lpb_projects insert: <message> (only present if a Supabase write failed)"
+  "supabaseError": "landingpage_projects insert: <message> (only present if a Supabase write failed)"
 }
 ```
 
-`generationId` is the `lpb_generations` row's id — pass it to `GET /api/generations/:id` to poll pipeline-stage progress (see below and `CLAUDE.md` §7). It can be `null` if the initial `lpb_generations` insert itself failed (a `supabaseError` will be present in that case too) — the UI should skip polling when it's null. This response returns as soon as the create/update bridge call and the row update finish; the actual Replit build keeps running in the background and is tracked separately via the stage-progress endpoints, not by this response.
+`generationId` is the `landingpage_generations` row's id — pass it to `GET /api/generations/:id` to poll pipeline-stage progress (see below and `CLAUDE.md` §7). It can be `null` if the initial `landingpage_generations` insert itself failed (a `supabaseError` will be present in that case too) — the UI should skip polling when it's null. This response returns as soon as the create/update bridge call and the row update finish; the actual Replit build keeps running in the background and is tracked separately via the stage-progress endpoints, not by this response.
 
-`status` is `"success"` or `"error"` depending on whether the **create/update** bridge call succeeded — independent of `supabaseError`/`warnings`. "Succeeded" means HTTP 2xx **and** the JSON body doesn't have `"isError": true`. `bridgeResponse` is always the raw JSON (or `{ raw: "<text>" }` if the bridge didn't return JSON, or `{ error: "<message>" }` if the request itself failed) — the UI should not assume a fixed shape beyond that. If the bridge call for a new project succeeds but the `lpb_projects` insert fails, `project` is still populated (id, repl_id, company_name) from the bridge result and the client-generated id — it just wasn't persisted — so the replId is never lost from the response even when the DB write fails. `warnings` is only present when non-empty — currently populated by a failed website scrape; that never fails the request itself.
+`status` is `"success"` or `"error"` depending on whether the **create/update** bridge call succeeded — independent of `supabaseError`/`warnings`. "Succeeded" means HTTP 2xx **and** the JSON body doesn't have `"isError": true`. `bridgeResponse` is always the raw JSON (or `{ raw: "<text>" }` if the bridge didn't return JSON, or `{ error: "<message>" }` if the request itself failed) — the UI should not assume a fixed shape beyond that. If the bridge call for a new project succeeds but the `landingpage_projects` insert fails, `project` is still populated (id, repl_id, company_name) from the bridge result and the client-generated id — it just wasn't persisted — so the replId is never lost from the response even when the DB write fails. `warnings` is only present when non-empty — currently populated by a failed website scrape; that never fails the request itself.
 
 **New-project instruction pipeline** (see `docs/PROMPTS.md` for the full detail): scrape `websiteUrl` if given → Claude compiles `prompt` + `companyData` + scraped text into a `COMPANY_DATA` block → `theme` maps to a `USER_PREFERENCES` instruction → both get filled into `CREATE_PROMPT` (along with `companyName` as `{{COMPANY}}`) → that whole text is sent as `create_app_from_prompt`'s `appDescription`.
 
@@ -71,12 +71,12 @@ For `mode="update"`, the backend calls `update_app_using_prompt` with `{ replId,
 
 Note that a `200` response with `status: "error"` is also possible and common — that means the Anthropic call succeeded but the bridge call didn't (see the `isError`/HTTP-200 gotcha in `CLAUDE.md` §5). If `bridge_response`/`bridgeResponse` looks like a raw connection error rather than a real bridge payload, see the troubleshooting steps in `CLAUDE.md` §5 (check the bridge's `/api/health`, then `systemctl status replit-mcp-bridge` and `journalctl -u replit-mcp-bridge -f` on the VPS).
 
-Every call (success or failure past the Anthropic step) is logged to the `lpb_generations` table with the final instruction sent to Claude and the raw bridge response, plus (new-project mode) the scraped text and theme. If a Supabase insert fails, the response includes a `supabaseError` field (string) alongside the fields above — the UI should surface it rather than hide it.
+Every call (success or failure past the Anthropic step) is logged to the `landingpage_generations` table with the final instruction sent to Claude and the raw bridge response, plus (new-project mode) the scraped text and theme. If a Supabase insert fails, the response includes a `supabaseError` field (string) alongside the fields above — the UI should surface it rather than hide it.
 
 Note: for new projects, the bridge's `create_app_from_prompt` call also receives `userSpecifiedAppName` (the `companyName` field) so the Replit app gets a readable title.
 
 ## `GET /api/replit-apps`
-**Not called from the redesigned UI** (`CLAUDE.md` §5.5) — kept reachable for direct/admin use only, since there's no per-user ownership boundary over the one shared Replit account. Calls the bridge's `list_apps` tool and returns whatever it reports — a recovery tool for apps that exist on Replit but aren't (or no longer are) in `lpb_projects`.
+**Not called from the redesigned UI** (`CLAUDE.md` §5.5) — kept reachable for direct/admin use only, since there's no per-user ownership boundary over the one shared Replit account. Calls the bridge's `list_apps` tool and returns whatever it reports — a recovery tool for apps that exist on Replit but aren't (or no longer are) in `landingpage_projects`.
 
 **Query params:** `query` (string, optional — forwarded to the bridge as a search filter), `limit` (number, optional).
 
@@ -88,7 +88,7 @@ Note: for new projects, the bridge's `create_app_from_prompt` call also receives
 **Response `502`** — the bridge call itself failed: `{ "error": "Failed to list apps from bridge", "bridgeResponse": { ... } }`.
 
 ## `POST /api/replit-apps/import`
-Imports one app returned by `GET /api/replit-apps` into `lpb_projects`, if it isn't already there.
+Imports one app returned by `GET /api/replit-apps` into `landingpage_projects`, if it isn't already there.
 
 **JSON body:** `{ "replId": "abc123", "title": "Acme Corp" }`
 
@@ -96,7 +96,7 @@ Imports one app returned by `GET /api/replit-apps` into `lpb_projects`, if it is
 ```json
 { "project": { "id": "acme-corp-x7f2", "repl_id": "abc123", "company_name": "Acme Corp", "created_at": "..." } }
 ```
-If a row for that `replId` already exists in `lpb_projects`, the existing row is returned unchanged with `alreadyExists: true` added — no duplicate is created.
+If a row for that `replId` already exists in `landingpage_projects`, the existing row is returned unchanged with `alreadyExists: true` added — no duplicate is created.
 
 **Error responses**
 - `400` — missing `replId`
@@ -129,7 +129,7 @@ The single-row progress snapshot the UI polls every 5s after a `POST /api/genera
     { "id": "hero-poster", "prompt": "...", "aspect": "16:9", "width": 1920, "height": 1080, "section": "hero", "path": "public/images/hero-poster.png" }
   ],
   "generatedImages": [
-    { "id": "hero-poster", "path": "public/images/hero-poster.webp", "storage_url": "https://xyz.supabase.co/storage/v1/object/public/lpb-images/<generationId>/hero-poster.webp", "status": "uploaded" },
+    { "id": "hero-poster", "path": "public/images/hero-poster.webp", "storage_url": "https://xyz.supabase.co/storage/v1/object/public/landingpage-images/<generationId>/hero-poster.webp", "status": "uploaded" },
     { "id": "service-1", "path": "public/images/service-1.webp", "storage_url": null, "status": "failed", "error": "429 RESOURCE_EXHAUSTED: quota exceeded for generate_content_free_tier_requests" }
   ],
   "githubRepo": "motm-websites/client-acme-corp-x7f2",
@@ -157,9 +157,9 @@ The single-row progress snapshot the UI polls every 5s after a `POST /api/genera
 
 `generatedImages` is the row's `generated_images` column — `null` until `image_generation` starts, then an array with one entry per manifest entry, updated incrementally as generation/upload progresses. `status` per entry: `failed` (Gemini generation failed after its retry), `generated` (made + optimized, not yet uploaded — a brief transient state), `uploaded` (has a real `storage_url`), or `upload_failed` (generated fine, but the Supabase Storage upload failed). `failed` entries also carry an `error` field — the real, unwrapped Gemini error message (see `CLAUDE.md` §11 for a confirmed real cause: a `429`/`limit: 0` free-tier quota block, not a code bug).
 
-`githubRepo`/`liveUrl` aren't columns on `lpb_generations` at all — both come from one on-demand lookup against `lpb_projects` for this row's `project_id`. `githubRepo` is `null` until `github_sync` has completed successfully at least once for that project; once set, it's `"<org>/<repo>"` — build a link as `https://github.com/<githubRepo>`. `liveUrl` is `null` until the `live` stage reaches `done` — note that's a stricter condition than the `deployment` stage merely succeeding: `deployment` can be `done` while `live` is `failed`, if the deploy provider reported success but the site didn't actually respond when checked (see `CLAUDE.md` §7's `checkLive()`). `liveUrl` only gets set once that check passes.
+`githubRepo`/`liveUrl` aren't columns on `landingpage_generations` at all — both come from one on-demand lookup against `landingpage_projects` for this row's `project_id`. `githubRepo` is `null` until `github_sync` has completed successfully at least once for that project; once set, it's `"<org>/<repo>"` — build a link as `https://github.com/<githubRepo>`. `liveUrl` is `null` until the `live` stage reaches `done` — note that's a stricter condition than the `deployment` stage merely succeeding: `deployment` can be `done` while `live` is `failed`, if the deploy provider reported success but the site didn't actually respond when checked (see `CLAUDE.md` §7's `checkLive()`). `liveUrl` only gets set once that check passes.
 
-`validationResult` is the row's `validation_result` column — `null` until the `validation` stage runs, which only happens after a confirmed `github_sync`. `passed` is `true` only if every entry in `checks` has `pass: true`; a failed check carries a `detail` string explaining what's wrong, a passed one omits it. `checks` always has exactly 4 entries in this order: `commit_confirmed`, `required_files`, `build_script`, `no_leaked_secrets`. `appDir` is the subdirectory within the repo where `required_files`/`build_script` actually looked (`""` for repo root) — the Agent pushes its entire pnpm monorepo workspace, not just the site, so this is rarely `""` in practice; `null` only if no `vite.config.*` could be found anywhere in the repo. Also persisted to `lpb_projects.app_dir` so `deployment` (and a resumed `deployment`/`validation`) reuse the same detected directory. See `CLAUDE.md` §7 for the detection algorithm.
+`validationResult` is the row's `validation_result` column — `null` until the `validation` stage runs, which only happens after a confirmed `github_sync`. `passed` is `true` only if every entry in `checks` has `pass: true`; a failed check carries a `detail` string explaining what's wrong, a passed one omits it. `checks` always has exactly 4 entries in this order: `commit_confirmed`, `required_files`, `build_script`, `no_leaked_secrets`. `appDir` is the subdirectory within the repo where `required_files`/`build_script` actually looked (`""` for repo root) — the Agent pushes its entire pnpm monorepo workspace, not just the site, so this is rarely `""` in practice; `null` only if no `vite.config.*` could be found anywhere in the repo. Also persisted to `landingpage_projects.app_dir` so `deployment` (and a resumed `deployment`/`validation`) reuse the same detected directory. See `CLAUDE.md` §7 for the detection algorithm.
 
 `projectId`/`createdAt`/`updatedAt`/`bridgeResponse`/`deployResult` are the row's `project_id`/`created_at`/`updated_at`/`bridge_response`/`deploy_result` columns, returned as-is (the last two raw, not reshaped) — added to back the UI's elapsed-time display and its "Show raw stage data" debug toggle. `deployResult` is `{ provider, ok, liveUrl?, detail? }`, `null` until the `deployment` stage runs.
 

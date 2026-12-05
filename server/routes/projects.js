@@ -29,13 +29,13 @@ const GA_ID_RE = /^G-[A-Z0-9]+$/;
 // lookup).
 router.get('/', async (req, res) => {
   const { data: projects, error: projectsError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('user_id', req.user.id)
     .order('created_at', { ascending: false });
 
   if (projectsError) {
-    console.error('Supabase select from lpb_projects failed:', projectsError);
+    console.error('Supabase select from landingpage_projects failed:', projectsError);
     return res.status(500).json({ error: projectsError.message, supabaseError: projectsError.message });
   }
 
@@ -44,7 +44,7 @@ router.get('/', async (req, res) => {
   }
 
   const { data: generations, error: generationsError } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('id, project_id, stage, stage_status, image_manifest, generated_images, created_at')
     .in(
       'project_id',
@@ -53,7 +53,7 @@ router.get('/', async (req, res) => {
     .order('created_at', { ascending: false });
 
   if (generationsError) {
-    console.error('Supabase select from lpb_generations failed:', generationsError);
+    console.error('Supabase select from landingpage_generations failed:', generationsError);
     return res.status(500).json({ error: generationsError.message, supabaseError: generationsError.message });
   }
 
@@ -97,14 +97,14 @@ router.patch('/:id', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .update({ ga_measurement_id: value })
     .eq('id', req.params.id)
     .eq('user_id', req.user.id)
     .select('ga_measurement_id')
     .maybeSingle();
   if (error) {
-    console.error('Supabase update to lpb_projects (ga_measurement_id) failed:', error);
+    console.error('Supabase update to landingpage_projects (ga_measurement_id) failed:', error);
     return res.status(500).json({ error: error.message });
   }
   if (!data) return res.status(404).json({ error: 'project not found' });

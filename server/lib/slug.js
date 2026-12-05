@@ -24,11 +24,11 @@ function slugifyBase(companyName) {
 }
 
 // Builds a clean, human-readable project id from the company name — no
-// random hash suffix. lpb_projects.id doubles as this project's subdomain
+// random hash suffix. landingpage_projects.id doubles as this project's subdomain
 // (<id>.<platform domain>, lib/deploy.js/lib/platformDomain.js) and GitHub repo name suffix
 // (client-<id>, lib/githubSync.js), so it must be globally unique across
 // EVERY user's project, not just readable — checked directly against
-// lpb_projects (a global table, not scoped by user_id, since a subdomain is
+// landingpage_projects (a global table, not scoped by user_id, since a subdomain is
 // a global namespace regardless of who owns which project). Collisions get
 // a short numeric suffix (motm-2, motm-3, ...), never a random one — the
 // whole point of this rewrite.
@@ -41,7 +41,7 @@ export async function makeProjectId(companyName) {
   // ever checks exact-string membership (`${base}-2`, `${base}-3`, ...), so
   // an unrelated slug that merely shares the prefix (e.g. "motm-solutions"
   // when base is "motm") gets fetched but never mistaken for a collision.
-  const { data: existing, error } = await supabase.from('lpb_projects').select('id').like('id', `${base}%`);
+  const { data: existing, error } = await supabase.from('landingpage_projects').select('id').like('id', `${base}%`);
   if (error) {
     // Same "don't let a Supabase hiccup block project creation" posture as
     // the rest of this codebase (e.g. generate.js's own insert-failure
@@ -49,7 +49,7 @@ export async function makeProjectId(companyName) {
     // actual silent id collision (two projects, one subdomain), so this
     // falls back to the OLD random-suffix behavior instead, which is at
     // least still safe even though it's no longer clean.
-    console.error('[slug] Supabase select from lpb_projects failed — falling back to a random suffix:', error);
+    console.error('[slug] Supabase select from landingpage_projects failed — falling back to a random suffix:', error);
     return `${base}-${Math.random().toString(36).slice(2, 6)}`;
   }
 

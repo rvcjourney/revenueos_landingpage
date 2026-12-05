@@ -15,7 +15,7 @@ export const INTENT_PRESETS = [
   { value: 'other', label: 'Other' },
 ];
 
-// Read-only lookup for displaying a saved lpb_projects.intent value (e.g. on
+// Read-only lookup for displaying a saved landingpage_projects.intent value (e.g. on
 // a project card) — 'other' and an unrecognized/legacy/null value both
 // render as nothing rather than a confusing label.
 export function intentLabel(value) {

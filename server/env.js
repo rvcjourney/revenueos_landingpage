@@ -7,16 +7,25 @@ import { fileURLToPath } from 'node:url';
 // `npm run dev --prefix server`.
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
 
-const REQUIRED_ENV_VARS = [
-  'ANTHROPIC_API_KEY',
-  'MCP_BRIDGE_URL',
-  'MCP_BRIDGE_TOKEN',
-  'SUPABASE_URL',
-  'SUPABASE_KEY',
-  'GITHUB_TOKEN',
-  'GITHUB_ORG',
-  'SERPAPI_API_KEY',
-];
+// LOCAL_MODE=true is the local test mode (docker-compose.yml, profile "app"):
+// only what a build + preview needs — Supabase (auth + DB) and one AI key.
+// The bridge, GitHub, SerpAPI and deploy service are only used by the
+// Replit path, publishing and PSEO, none of which run in local mode.
+const LOCAL_MODE = process.env.LOCAL_MODE === 'true';
+const AI_KEY = (process.env.AI_PROVIDER || '').toLowerCase() === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
+
+const REQUIRED_ENV_VARS = LOCAL_MODE
+  ? [AI_KEY, 'SUPABASE_URL', 'SUPABASE_KEY']
+  : [
+      AI_KEY,
+      'MCP_BRIDGE_URL',
+      'MCP_BRIDGE_TOKEN',
+      'SUPABASE_URL',
+      'SUPABASE_KEY',
+      'GITHUB_TOKEN',
+      'GITHUB_ORG',
+      'SERPAPI_API_KEY',
+    ];
 
 const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);
 if (missing.length) {
@@ -30,7 +39,7 @@ if (missing.length) {
 // DEPLOY_SERVICE_URL/DEPLOY_SERVICE_TOKEN are only required when the active
 // deploy provider actually needs them — today that's just 'vps_service'
 // (the default). See CLAUDE.md §4.
-if ((process.env.DEPLOY_PROVIDER || 'vps_service') === 'vps_service') {
+if (!LOCAL_MODE && (process.env.DEPLOY_PROVIDER || 'vps_service') === 'vps_service') {
   const missingDeploy = ['DEPLOY_SERVICE_URL', 'DEPLOY_SERVICE_TOKEN'].filter((key) => !process.env[key]);
   if (missingDeploy.length) {
     console.error(

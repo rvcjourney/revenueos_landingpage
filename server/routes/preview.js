@@ -34,7 +34,7 @@ const router = createRouter();
 
 router.get('/:projectId', async (req, res) => {
   const { data: project, error } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id')
     .eq('id', req.params.projectId)
     .eq('user_id', req.user.id)

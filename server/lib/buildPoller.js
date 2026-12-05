@@ -23,10 +23,10 @@ function delay(ms) {
 // brand-new generation has nothing pushed yet, so this simply returns
 // { ok: false } there and the normal failure path below is unchanged.
 async function fetchManifestFromGithub(generationId) {
-  const { data: gen } = await supabase.from('lpb_generations').select('project_id').eq('id', generationId).single();
+  const { data: gen } = await supabase.from('landingpage_generations').select('project_id').eq('id', generationId).single();
   if (!gen?.project_id) return { ok: false, error: 'no project_id on this generation' };
   const { data: project } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('github_repo, app_dir, last_pushed_commit')
     .eq('id', gen.project_id)
     .single();
@@ -86,7 +86,7 @@ export async function storeImageManifest(generationId, replId) {
     return;
   }
   const { error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .update({ image_manifest: result.manifest })
     .eq('id', generationId);
   if (error) {
@@ -210,7 +210,7 @@ export function cancelBuildPoll(generationId) {
 // any that already ran out the clock while the server was down.
 export async function resumeInterruptedPolls() {
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('id, updated_at, bridge_response, mode')
     .in('stage', ['replit_building', 'site_building'])
     .eq('stage_status', 'running');

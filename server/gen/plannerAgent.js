@@ -8,11 +8,11 @@
 // (server/pseo/plannerAgent.js, server/pseo/pagePlanner.js): a plain
 // non-streaming call hangs once the response gets long enough.
 
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from '../lib/llmClient.js';
 import { validate as validateIntent } from './intentSchema.js';
 import { recordUsage } from '../lib/usage.js';
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 const SYSTEM_PROMPT = `You are the planning stage of an automated website generation pipeline. Your job is to produce a structural site plan — pages and their sections — NOT written content. A later, separate content stage writes the actual copy from this plan.
 

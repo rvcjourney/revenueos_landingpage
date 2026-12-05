@@ -12,7 +12,7 @@
 // server/gen/scaffold/README.md.
 
 export const siteConfig = {
-  // The generated project's own slug (matches lpb_projects.id in the live
+  // The generated project's own slug (matches landingpage_projects.id in the live
   // pipeline's schema) — a build-time constant baked in per site, read by
   // components/LeadForm.jsx as the `projectId` field the leads endpoint
   // expects.

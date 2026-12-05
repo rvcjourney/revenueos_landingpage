@@ -50,7 +50,7 @@ Fill in `VITE_SUPABASE_ANON_KEY` from your Supabase dashboard (Settings → API 
 
 **Enable Google sign-in** (optional, but the app supports it): in the Supabase dashboard, Authentication → Providers → Google, and register a Google OAuth client in Google Cloud Console with the Supabase callback URL added as an authorized redirect URI. No code changes needed either way — this is entirely dashboard/console configuration.
 
-**One-time legacy-data step**: `lpb_projects`/`lpb_generations` rows created before auth existed have `user_id is null`. After signing up your own account through the app once, assign existing rows to it in the SQL editor: `update lpb_projects set user_id = '<your-user-id>' where user_id is null;` (and the same for `lpb_generations`). Not needed on a brand-new database with no pre-existing rows.
+**One-time legacy-data step**: `landingpage_projects`/`landingpage_generations` rows created before auth existed have `user_id is null`. After signing up your own account through the app once, assign existing rows to it in the SQL editor: `update landingpage_projects set user_id = '<your-user-id>' where user_id is null;` (and the same for `landingpage_generations`). Not needed on a brand-new database with no pre-existing rows.
 
 ## 4. Run in development
 From the repo root:

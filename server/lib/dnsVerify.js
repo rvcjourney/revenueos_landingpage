@@ -12,7 +12,7 @@ function stripTrailingDot(name) {
   return name.toLowerCase().replace(/\.$/, '');
 }
 
-// Real DNS lookup against a lpb_custom_domains row — apex domains must
+// Real DNS lookup against a landingpage_custom_domains row — apex domains must
 // resolve (A) to the VPS IP; subdomains are expected to CNAME to
 // <slug>.<platform domain> (lib/platformDomain.js's BASE_DOMAIN — the
 // record's own dns_target already carries the right value, computed by

@@ -91,7 +91,7 @@ export async function githubWebhookHandler(req, res) {
     }
 
     const { data: project, error } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .select('id, app_dir, is_static, lead_email')
       .eq('github_repo', repoFullName)
       .maybeSingle();
@@ -99,7 +99,7 @@ export async function githubWebhookHandler(req, res) {
       // Same "log clearly, still 200" principle as a deploy-call failure
       // below — a transient DB error here is our own problem to see and
       // fix, not something retrying THIS webhook delivery would help.
-      logger.error(`[webhook:github] lpb_projects lookup failed for repo=${repoFullName}: ${error.message}`);
+      logger.error(`[webhook:github] landingpage_projects lookup failed for repo=${repoFullName}: ${error.message}`);
       return res.status(200).json({ ok: true, error: 'lookup failed, logged' });
     }
     if (!project) {
@@ -146,7 +146,7 @@ export async function githubWebhookHandler(req, res) {
         // nothing left to block, and a health-check failure here must never
         // affect a deploy that already completed successfully. Uses
         // result.liveUrl (the URL the deploy service just confirmed
-        // success for) rather than re-selecting lpb_projects.live_url —
+        // success for) rather than re-selecting landingpage_projects.live_url —
         // that's a fresher, already-in-hand value at this exact point, not
         // a second DB round-trip for something we already have.
         // checkOneSite()/sendAlert() (server/lib/leadHealthCheck.js) are

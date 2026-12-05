@@ -1,4 +1,4 @@
-// One-off check for routes/leads.js's lpb_leads persistence — run with
+// One-off check for routes/leads.js's landingpage_leads persistence — run with
 // `node test-leads-persistence.js`. Monkey-patches the real, already-
 // constructed `supabase`/`resend` objects imported from this app's own
 // modules (same object references handleLeadSubmission() itself uses —
@@ -46,7 +46,7 @@ function installFakeSupabase({ projectRow, projectError = null, insertThrows = f
   const updates = [];
   const original = supabase.from;
   supabase.from = (table) => {
-    if (table === 'lpb_projects') {
+    if (table === 'landingpage_projects') {
       return {
         select() {
           return {
@@ -57,7 +57,7 @@ function installFakeSupabase({ projectRow, projectError = null, insertThrows = f
         },
       };
     }
-    if (table === 'lpb_leads') {
+    if (table === 'landingpage_leads') {
       return {
         insert(fields) {
           inserts.push(fields);
@@ -118,7 +118,7 @@ async function main() {
     const statusUpdates = fake.updates.filter((u) => u.status);
     assert(statusUpdates.length === 1 && statusUpdates[0].status === 'rejected' && statusUpdates[0].error === 'unknown projectId', 'rejected: row updated to status "rejected", error "unknown projectId"', statusUpdates);
     assert(alertArgs?.subject === 'Lead REJECTED on Leapworth-technologies-pvt-ltd', 'rejected: alert subject uses "Lead REJECTED on <raw_project_id>"', alertArgs?.subject);
-    assert(alertArgs?.text.includes('Recover the lead from lpb_leads in Supabase.') && !alertArgs.text.includes('Live URL: null'), 'rejected: alert body has the recovery line, not the health-check default wording', alertArgs?.text);
+    assert(alertArgs?.text.includes('Recover the lead from landingpage_leads in Supabase.') && !alertArgs.text.includes('Live URL: null'), 'rejected: alert body has the recovery line, not the health-check default wording', alertArgs?.text);
     fake.restore();
   }
 

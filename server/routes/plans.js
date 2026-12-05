@@ -9,16 +9,16 @@ import { wrapHandler } from '../lib/asyncHandler.js';
 // to work without a session either way.
 //
 // Only active plans, sorted for display. No pricing is ever hardcoded —
-// this table (supabase/schema.sql's lpb_plans) is the single source of
+// this table (supabase/schema.sql's landingpage_plans) is the single source of
 // truth an admin can edit directly.
 export const getPlansHandler = wrapHandler(async (req, res) => {
   const { data, error } = await supabase
-    .from('lpb_plans')
+    .from('landingpage_plans')
     .select('id, name, price_inr, monthly_credits, includes_seo, sort_order')
     .eq('active', true)
     .order('sort_order', { ascending: true });
   if (error) {
-    console.error('Supabase select from lpb_plans failed:', error);
+    console.error('Supabase select from landingpage_plans failed:', error);
     return res.status(500).json({ error: error.message });
   }
   res.json({ plans: data || [] });

@@ -67,7 +67,7 @@ async function checkOneDomain(row) {
     updates.verified_at = now;
   }
 
-  const { error } = await supabase.from('lpb_custom_domains').update(updates).eq('id', row.id);
+  const { error } = await supabase.from('landingpage_custom_domains').update(updates).eq('id', row.id);
   if (error) {
     logger.error(`${LOG} domain=${row.domain} — failed to save check result: ${error.message}`);
   } else if (isNewlyVerified) {
@@ -102,11 +102,11 @@ export async function runDomainVerificationSweep() {
   logger.info(`${LOG} sweep starting`);
 
   const { data: domains, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('landingpage_custom_domains')
     .select('*')
     .in('status', ['pending', 'dns_verified', 'active']);
   if (error) {
-    logger.error(`${LOG} Supabase select from lpb_custom_domains failed — aborting this sweep: ${error.message}`);
+    logger.error(`${LOG} Supabase select from landingpage_custom_domains failed — aborting this sweep: ${error.message}`);
     return;
   }
   if (!domains?.length) {

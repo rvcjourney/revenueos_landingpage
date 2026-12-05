@@ -39,7 +39,7 @@ async function hasIndexHtml(dir) {
 // Resolves the directory a project's files actually live in on disk.
 //
 // PRIMARY: SITES_ROOT/<slug>[/<appDir>] — the project's own deploy
-// directory, read directly from lpb_projects.app_dir. This is correct
+// directory, read directly from landingpage_projects.app_dir. This is correct
 // independent of whatever that project's OWN subdomain Caddy snippet
 // currently says, which is the actual bug this replaces: once a custom
 // domain goes live, deployViaVpsService/triggerCaddyRegen (server/lib/
@@ -59,8 +59,8 @@ async function hasIndexHtml(dir) {
 // detectServeDir()-resolved subdirectory (e.g. dist/ or dist/public/),
 // which this function deliberately does not re-implement a second copy of.
 export async function getSlugServeDir(slug) {
-  const { data: project, error: projectError } = await supabase.from('lpb_projects').select('app_dir').eq('id', slug).maybeSingle();
-  if (projectError) logger.warn(`[domain:mapping] could not read lpb_projects.app_dir for slug=${slug}: ${projectError.message}`);
+  const { data: project, error: projectError } = await supabase.from('landingpage_projects').select('app_dir').eq('id', slug).maybeSingle();
+  if (projectError) logger.warn(`[domain:mapping] could not read landingpage_projects.app_dir for slug=${slug}: ${projectError.message}`);
 
   const primary = path.join(SITES_ROOT, slug, project?.app_dir || '');
   if (await hasIndexHtml(primary)) {
@@ -96,7 +96,7 @@ export async function isMappingHealthy(domain) {
   return hasIndexHtml(path.join(CUSTOM_DOMAINS_ROOT, domain));
 }
 
-// Saves (or clears, with value=null) lpb_custom_domains.last_error for one
+// Saves (or clears, with value=null) landingpage_custom_domains.last_error for one
 // row — a STANDALONE update, deliberately never combined with any other
 // field in the same payload: supabase/schema.sql's `last_error` column
 // must exist before this code is deployed in order, but the two aren't
@@ -108,7 +108,7 @@ export async function isMappingHealthy(domain) {
 // -> active status flip) that happens to be caught in the same net. Never
 // throws — every caller treats a last_error save as best-effort.
 export async function saveLastError(id, value) {
-  const { error } = await supabase.from('lpb_custom_domains').update({ last_error: value }).eq('id', id);
+  const { error } = await supabase.from('landingpage_custom_domains').update({ last_error: value }).eq('id', id);
   if (error) logger.warn(`[domain:mapping] could not save last_error for id=${id} (column missing? schema.sql not yet applied?): ${error.message}`);
 }
 
@@ -189,7 +189,7 @@ export async function removeDomainMapping(domain) {
 // have drifted from the DB.
 export async function reconcileAllMappings(supabase) {
   const { data: domains, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('landingpage_custom_domains')
     .select('domain, project_id, status')
     .in('status', ['dns_verified', 'active']);
   if (error) {

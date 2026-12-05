@@ -35,7 +35,7 @@ const ENTRY_EDITABLE_FIELDS = ['keyword', 'topic', 'page_type', 'seo_notes', 'ge
 // POST /api/pseo/plans — body { projectId }
 // Generates the next monthly PSEO plan for a project: pulls stored company
 // context + prior months' keywords, calls the planner agent, and persists
-// one lpb_pseo_plans row plus its lpb_pseo_entries rows. Phase 1 scaffold
+// one landingpage_pseo_plans row plus its landingpage_pseo_entries rows. Phase 1 scaffold
 // only — no scheduling/publish logic here yet, see CLAUDE.md §14.
 router.post('/plans', async (req, res) => {
   const { projectId } = req.body;
@@ -50,7 +50,7 @@ router.post('/plans', async (req, res) => {
     // 404s exactly like a nonexistent one, same convention as generate.js's
     // update-mode project lookup.
     const { data: project, error: projectError } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .select('*')
       .eq('id', projectId)
       .eq('user_id', req.user.id)
@@ -62,14 +62,14 @@ router.post('/plans', async (req, res) => {
       return res.status(404).json({ error: 'project not found' });
     }
 
-    // company_data/scraped_text live on lpb_generations, not lpb_projects —
+    // company_data/scraped_text live on landingpage_generations, not landingpage_projects —
     // pull them from this project's most recent generation, the same
     // plain-queries-plus-merge pattern projects.js already uses for
     // stage/thumbnail. Not scoped to mode="new" specifically — an update-mode
     // generation's company_data (raw free text) is still better context than
     // nothing if that's all that exists for this project.
     const { data: latestGeneration } = await supabase
-      .from('lpb_generations')
+      .from('landingpage_generations')
       .select('company_data, scraped_text')
       .eq('project_id', projectId)
       .order('created_at', { ascending: false })
@@ -77,14 +77,14 @@ router.post('/plans', async (req, res) => {
       .maybeSingle();
 
     const { data: latestPlan, error: latestPlanError } = await supabase
-      .from('lpb_pseo_plans')
+      .from('landingpage_pseo_plans')
       .select('month_index')
       .eq('project_id', projectId)
       .order('month_index', { ascending: false })
       .limit(1)
       .maybeSingle();
     if (latestPlanError) {
-      console.error('Supabase select from lpb_pseo_plans failed:', latestPlanError);
+      console.error('Supabase select from landingpage_pseo_plans failed:', latestPlanError);
       return res.status(500).json({ error: latestPlanError.message });
     }
     const monthIndex = (latestPlan?.month_index || 0) + 1;
@@ -93,11 +93,11 @@ router.post('/plans', async (req, res) => {
     // fetch — reads state fresh from the DB rather than trusting anything held
     // in memory across requests.
     const { data: priorEntries, error: priorEntriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('landingpage_pseo_entries')
       .select('keyword')
       .eq('project_id', projectId);
     if (priorEntriesError) {
-      console.error('Supabase select from lpb_pseo_entries failed:', priorEntriesError);
+      console.error('Supabase select from landingpage_pseo_entries failed:', priorEntriesError);
       return res.status(500).json({ error: priorEntriesError.message });
     }
     const existingKeywords = (priorEntries || []).map((e) => e.keyword).filter(Boolean);
@@ -124,20 +124,20 @@ router.post('/plans', async (req, res) => {
       return res.status(502).json({ error: `Planner agent failed: ${err.message}` });
     }
 
-    console.log(`[pseo:plans] inserting lpb_pseo_plans row — monthIndex=${monthIndex}`);
+    console.log(`[pseo:plans] inserting landingpage_pseo_plans row — monthIndex=${monthIndex}`);
     const { data: plan, error: planError } = await supabase
-      .from('lpb_pseo_plans')
+      .from('landingpage_pseo_plans')
       .insert({ project_id: projectId, user_id: req.user.id, month_index: monthIndex, status: 'draft' })
       .select()
       .single();
     if (planError) {
-      console.error('Supabase insert into lpb_pseo_plans failed:', planError);
+      console.error('Supabase insert into landingpage_pseo_plans failed:', planError);
       return res.status(500).json({ error: planError.message });
     }
     console.log(`[pseo:plans] plan inserted — planId=${plan.id}, inserting ${entries.length} entries`);
 
     const { data: insertedEntries, error: entriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('landingpage_pseo_entries')
       .insert(
         entries.map((entry) => ({
           plan_id: plan.id,
@@ -154,7 +154,7 @@ router.post('/plans', async (req, res) => {
       )
       .select();
     if (entriesError) {
-      console.error('Supabase insert into lpb_pseo_entries failed:', entriesError);
+      console.error('Supabase insert into landingpage_pseo_entries failed:', entriesError);
       return res.status(500).json({ error: entriesError.message, plan });
     }
     console.log(`[pseo:plans] entries inserted — count=${insertedEntries.length}, responding 200`);
@@ -179,13 +179,13 @@ router.get('/plans/:projectId', async (req, res) => {
   const { projectId } = req.params;
 
   const { data: plans, error: plansError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('landingpage_pseo_plans')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .order('month_index', { ascending: true });
   if (plansError) {
-    console.error('Supabase select from lpb_pseo_plans failed:', plansError);
+    console.error('Supabase select from landingpage_pseo_plans failed:', plansError);
     return res.status(500).json({ error: plansError.message });
   }
 
@@ -194,7 +194,7 @@ router.get('/plans/:projectId', async (req, res) => {
   }
 
   const { data: entries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .in(
       'plan_id',
@@ -203,7 +203,7 @@ router.get('/plans/:projectId', async (req, res) => {
     .eq('user_id', req.user.id)
     .order('created_at', { ascending: true });
   if (entriesError) {
-    console.error('Supabase select from lpb_pseo_entries failed:', entriesError);
+    console.error('Supabase select from landingpage_pseo_entries failed:', entriesError);
     return res.status(500).json({ error: entriesError.message });
   }
 
@@ -229,7 +229,7 @@ router.get('/published-pages/:projectId', async (req, res) => {
   // Same ownership check as every other route above — an id belonging to
   // another user 404s exactly like a nonexistent one.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -239,13 +239,13 @@ router.get('/published-pages/:projectId', async (req, res) => {
   }
 
   const { data: entries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .in('status', ['published', 'scheduled']);
   if (entriesError) {
-    console.error('[pseo:published-pages] Supabase select from lpb_pseo_entries failed:', entriesError);
+    console.error('[pseo:published-pages] Supabase select from landingpage_pseo_entries failed:', entriesError);
     return res.status(500).json({ error: entriesError.message });
   }
 
@@ -254,16 +254,16 @@ router.get('/published-pages/:projectId', async (req, res) => {
     return res.json({ pages: [], total: 0 });
   }
 
-  // month_index lives on lpb_pseo_plans, not the entry itself — one extra
+  // month_index lives on landingpage_pseo_plans, not the entry itself — one extra
   // query plus a Map lookup, same pattern as GET /plans/:projectId's own
   // entries-by-plan merge above, not a join.
   const planIds = [...new Set(entries.map((e) => e.plan_id).filter(Boolean))];
   const { data: plans, error: plansError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('landingpage_pseo_plans')
     .select('id, month_index')
     .in('id', planIds);
   if (plansError) {
-    console.error('[pseo:published-pages] Supabase select from lpb_pseo_plans failed:', plansError);
+    console.error('[pseo:published-pages] Supabase select from landingpage_pseo_plans failed:', plansError);
     return res.status(500).json({ error: plansError.message });
   }
   const monthIndexByPlanId = new Map((plans || []).map((p) => [p.id, p.month_index]));
@@ -315,7 +315,7 @@ function serializeSchedule(row, projectId) {
 
 // POST /api/pseo/schedule — body { projectId, autoPublishEnabled,
 // pagesPerDay, publishHour?, timezone? }. Upserts this project's auto-publish
-// schedule (one row per project — see schema.sql's lpb_pseo_schedule and
+// schedule (one row per project — see schema.sql's landingpage_pseo_schedule and
 // CLAUDE.md §14 for why per-project rather than per-plan). User+project
 // scoped like every other route above.
 router.post('/schedule', async (req, res) => {
@@ -323,7 +323,7 @@ router.post('/schedule', async (req, res) => {
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -346,7 +346,7 @@ router.post('/schedule', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_pseo_schedule')
+    .from('landingpage_pseo_schedule')
     .upsert(
       {
         project_id: projectId,
@@ -361,7 +361,7 @@ router.post('/schedule', async (req, res) => {
     .select()
     .single();
   if (error) {
-    console.error('[pseo:schedule] Supabase upsert into lpb_pseo_schedule failed:', error);
+    console.error('[pseo:schedule] Supabase upsert into landingpage_pseo_schedule failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -378,7 +378,7 @@ router.get('/schedule/:projectId', async (req, res) => {
   const { projectId } = req.params;
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -388,13 +388,13 @@ router.get('/schedule/:projectId', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_pseo_schedule')
+    .from('landingpage_pseo_schedule')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .maybeSingle();
   if (error) {
-    console.error('[pseo:schedule] Supabase select from lpb_pseo_schedule failed:', error);
+    console.error('[pseo:schedule] Supabase select from landingpage_pseo_schedule failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -439,7 +439,7 @@ router.post('/read-site', async (req, res) => {
   // Same ownership check as POST /plans above — an id belonging to another
   // user 404s exactly like a nonexistent one.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -498,7 +498,7 @@ router.post('/plan-page', async (req, res) => {
   // Scoped to the caller's own project — same convention as every other
   // route above.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -511,7 +511,7 @@ router.post('/plan-page', async (req, res) => {
   // id that's real but belongs to a different project than projectId still
   // 404s, same don't-leak-which-part-was-wrong principle as elsewhere.
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -521,10 +521,10 @@ router.post('/plan-page', async (req, res) => {
     return res.status(404).json({ error: 'entry not found' });
   }
 
-  // company_data lives on lpb_generations, not lpb_projects — same lookup as
+  // company_data lives on landingpage_generations, not landingpage_projects — same lookup as
   // POST /plans above.
   const { data: latestGeneration } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('company_data')
     .eq('project_id', projectId)
     .order('created_at', { ascending: false })
@@ -570,7 +570,7 @@ router.post('/write-content', async (req, res) => {
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -580,7 +580,7 @@ router.post('/write-content', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -623,7 +623,7 @@ router.post('/render-page', async (req, res) => {
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -633,7 +633,7 @@ router.post('/render-page', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -689,7 +689,7 @@ router.post('/publish', async (req, res) => {
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -699,7 +699,7 @@ router.post('/publish', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -746,7 +746,7 @@ router.post('/publish-batch', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -771,7 +771,7 @@ router.post('/publish-batch', async (req, res) => {
     // it per-entry keeps this loop's shape identical to POST /publish's own
     // lookup, so the two can never drift.
     const { data: entry, error: entryError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('landingpage_pseo_entries')
       .select('*')
       .eq('id', entryId)
       .eq('project_id', projectId)
@@ -814,7 +814,7 @@ router.post('/rerender', async (req, res) => {
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -824,7 +824,7 @@ router.post('/rerender', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -878,7 +878,7 @@ router.get('/entry-content/:entryId', async (req, res) => {
   const { entryId } = req.params;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -893,7 +893,7 @@ router.get('/entry-content/:entryId', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', entry.project_id)
     .eq('user_id', req.user.id)
@@ -974,7 +974,7 @@ router.patch('/entry-content/:entryId', async (req, res) => {
   const { content } = req.body;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('id')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -989,7 +989,7 @@ router.patch('/entry-content/:entryId', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .update({ generated_content: content })
     .eq('id', entryId)
     .select('generated_content')
@@ -1045,7 +1045,7 @@ router.post('/regenerate-section', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -1058,7 +1058,7 @@ router.post('/regenerate-section', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', entry.project_id)
     .eq('user_id', req.user.id)
@@ -1108,7 +1108,7 @@ router.post('/regenerate-section', async (req, res) => {
     }
 
     const { error: updateError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('landingpage_pseo_entries')
       .update({ generated_content: updatedContent })
       .eq('id', entryId);
     if (updateError) {
@@ -1147,7 +1147,7 @@ router.post('/redeploy', async (req, res) => {
   // Same ownership check as every other route above — an id belonging to
   // another user 404s exactly like a nonexistent one.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id, github_repo, subdomain, app_dir')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1259,7 +1259,7 @@ function extractCandidateEntries(rows, warnings) {
       }
       const topic = topicIdx !== -1 ? String(row[topicIdx] ?? '').trim() : '';
       const pageType = pageTypeIdx !== -1 ? String(row[pageTypeIdx] ?? '').trim() : '';
-      // industry/city have no dedicated lpb_pseo_entries columns — folded
+      // industry/city have no dedicated landingpage_pseo_entries columns — folded
       // into `topic` (the closest existing free-text descriptive field)
       // rather than inventing new schema for two optional columns.
       const industry = industryIdx !== -1 ? String(row[industryIdx] ?? '').trim() : '';
@@ -1282,21 +1282,21 @@ function extractCandidateEntries(rows, warnings) {
 // shell to attach entries to, not AI-generated ones.
 async function getOrCreateLatestPlan(projectId, userId) {
   const { data: latestPlan, error } = await supabase
-    .from('lpb_pseo_plans')
+    .from('landingpage_pseo_plans')
     .select('*')
     .eq('project_id', projectId)
     .order('month_index', { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (error) throw new Error(`Supabase select from lpb_pseo_plans failed: ${error.message}`);
+  if (error) throw new Error(`Supabase select from landingpage_pseo_plans failed: ${error.message}`);
   if (latestPlan) return latestPlan;
 
   const { data: newPlan, error: insertError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('landingpage_pseo_plans')
     .insert({ project_id: projectId, user_id: userId, month_index: 1, status: 'draft' })
     .select()
     .single();
-  if (insertError) throw new Error(`Supabase insert into lpb_pseo_plans failed: ${insertError.message}`);
+  if (insertError) throw new Error(`Supabase insert into landingpage_pseo_plans failed: ${insertError.message}`);
   return newPlan;
 }
 
@@ -1319,7 +1319,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'file is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1352,11 +1352,11 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
   );
 
   const { data: existingEntries, error: existingError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .select('keyword')
     .eq('project_id', projectId);
   if (existingError) {
-    console.error('[pseo:upload] Supabase select from lpb_pseo_entries failed:', existingError);
+    console.error('[pseo:upload] Supabase select from landingpage_pseo_entries failed:', existingError);
     return res.status(500).json({ error: existingError.message });
   }
   const existingKeywords = new Set((existingEntries || []).map((e) => (e.keyword || '').trim().toLowerCase()));
@@ -1389,7 +1389,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
   console.log(`[pseo:upload] attaching to plan — planId=${plan.id} monthIndex=${plan.month_index}`);
 
   const { data: inserted, error: insertError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .insert(
       toInsert.map((c) => ({
         plan_id: plan.id,
@@ -1403,7 +1403,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
     )
     .select();
   if (insertError) {
-    console.error('[pseo:upload] Supabase insert into lpb_pseo_entries failed:', insertError);
+    console.error('[pseo:upload] Supabase insert into landingpage_pseo_entries failed:', insertError);
     return res.status(500).json({ error: insertError.message });
   }
 
@@ -1568,7 +1568,7 @@ router.post('/build-insights-hub', async (req, res) => {
 
   // Same ownership check as every other route above.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1588,13 +1588,13 @@ router.post('/build-insights-hub', async (req, res) => {
     }
 
     const { data: publishedEntries, error: entriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('landingpage_pseo_entries')
       .select('keyword, page_path, live_url')
       .eq('project_id', projectId)
       .eq('user_id', req.user.id)
       .eq('status', 'published');
     if (entriesError) {
-      console.error('[pseo:insights-hub] Supabase select from lpb_pseo_entries failed:', entriesError);
+      console.error('[pseo:insights-hub] Supabase select from landingpage_pseo_entries failed:', entriesError);
       return res.status(500).json({ error: entriesError.message });
     }
     const entries = publishedEntries || [];
@@ -1697,13 +1697,13 @@ router.patch('/entries/bulk', async (req, res) => {
   // erroring, same "matching rows only" semantics as every other user-scoped
   // update in this codebase.
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .update({ status })
     .in('id', ids)
     .eq('user_id', req.user.id)
     .select();
   if (error) {
-    console.error('Supabase bulk update to lpb_pseo_entries failed:', error);
+    console.error('Supabase bulk update to landingpage_pseo_entries failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -1735,7 +1735,7 @@ router.patch('/entries/:id', async (req, res) => {
   // exactly like a nonexistent one, same convention used everywhere else in
   // this codebase (generate.js's project lookup, POST /plans above).
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('landingpage_pseo_entries')
     .update(updates)
     .eq('id', id)
     .eq('user_id', req.user.id)

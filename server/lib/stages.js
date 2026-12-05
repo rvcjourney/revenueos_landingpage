@@ -30,7 +30,7 @@ export const STAGES = [
 export async function setStage(generationId, stage, status, errorMessage = null) {
   if (!generationId) return;
   const { error } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .update({ stage, stage_status: status, error_message: errorMessage, updated_at: new Date().toISOString() })
     .eq('id', generationId);
   if (error) console.error(`Supabase setStage(${stage}, ${status}) failed:`, error);

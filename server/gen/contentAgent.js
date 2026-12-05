@@ -6,10 +6,10 @@
 // lesson dataAgent.js/plannerAgent.js already follow: a plain non-streaming
 // call hangs once the response gets long enough.
 
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from '../lib/llmClient.js';
 import { recordUsage } from '../lib/usage.js';
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 // ==== writePageContent ====
 

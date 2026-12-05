@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from './hooks/useAuth.js';
+import { CREDITS_ENABLED, PSEO_ENABLED } from './api.js';
 import AppLayout from './components/layout/AppLayout.jsx';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
@@ -12,7 +13,6 @@ import Billing from './pages/Billing.jsx';
 import HelpSupport from './pages/HelpSupport.jsx';
 import PseoPlan from './pages/PseoPlan.jsx';
 import PseoPages from './pages/PseoPages.jsx';
-import Home from './pages/Home.jsx';
 import PseoPageEditor from './pages/PseoPageEditor.jsx';
 
 
@@ -28,10 +28,11 @@ function RequireAuth({ children }) {
   return user ? children : <Navigate to="/login" replace />;
 }
 
-// "/" is public — signed-out visitors get the marketing Home page, signed-in
-// users get their Dashboard (inside the shared authenticated shell). Same
-// loading treatment as RequireAuth above so neither flashes before the
-// session is known.
+// "/" — signed-in users get their Dashboard (inside the shared authenticated
+// shell); signed-out visitors go straight to /login. The public marketing
+// page (pages/Home.jsx) is no longer shown for this tool. Same loading
+// treatment as RequireAuth above so neither flashes before the session is
+// known.
 function RootRoute() {
   const { user, loading } = useAuth();
   if (loading) {
@@ -46,7 +47,7 @@ function RootRoute() {
       <Dashboard />
     </AppLayout>
   ) : (
-    <Home />
+    <Navigate to="/login" replace />
   );
 }
 
@@ -89,25 +90,37 @@ export default function App() {
         <Route
           path="/projects/:id/pseo"
           element={
-            <RequireAuth>
-              <PseoPlan />
-            </RequireAuth>
+            PSEO_ENABLED ? (
+              <RequireAuth>
+                <PseoPlan />
+              </RequireAuth>
+            ) : (
+              <Navigate to="/" replace />
+            )
           }
         />
         <Route
           path="/projects/:id/pseo/pages"
           element={
-            <RequireAuth>
-              <PseoPages />
-            </RequireAuth>
+            PSEO_ENABLED ? (
+              <RequireAuth>
+                <PseoPages />
+              </RequireAuth>
+            ) : (
+              <Navigate to="/" replace />
+            )
           }
         />
         <Route
           path="/projects/:id/pseo/edit/:entryId"
           element={
-            <RequireAuth>
-              <PseoPageEditor />
-            </RequireAuth>
+            PSEO_ENABLED ? (
+              <RequireAuth>
+                <PseoPageEditor />
+              </RequireAuth>
+            ) : (
+              <Navigate to="/" replace />
+            )
           }
         />
         <Route
@@ -123,11 +136,15 @@ export default function App() {
         <Route
           path="/billing"
           element={
-            <RequireAuth>
-              <AppLayout>
-                <Billing />
-              </AppLayout>
-            </RequireAuth>
+            CREDITS_ENABLED ? (
+              <RequireAuth>
+                <AppLayout>
+                  <Billing />
+                </AppLayout>
+              </RequireAuth>
+            ) : (
+              <Navigate to="/" replace />
+            )
           }
         />
         <Route

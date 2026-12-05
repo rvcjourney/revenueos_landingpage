@@ -126,7 +126,7 @@ export default function Billing() {
 
 // Admin-only manual plan assignment — no payment gateway yet, so this is
 // how a plan actually gets attached to a user today (inserts
-// lpb_user_plans + grants that plan's monthly_credits for real, via the
+// landingpage_user_plans + grants that plan's monthly_credits for real, via the
 // backend's own credit_grant call).
 function AdminAssignPlan() {
   const [allPlans, setAllPlans] = useState([]);

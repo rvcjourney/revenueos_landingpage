@@ -31,7 +31,7 @@
 # here to match what's actually deployed and stop this regressing on every
 # future deploy. The `ask` check itself is still the real gate — Caddy will
 # only even ATTEMPT issuance for a hostname askHandler approves (already
-# `dns_verified`/`active` in lpb_custom_domains), so an unknown/unverified
+# `dns_verified`/`active` in landingpage_custom_domains), so an unknown/unverified
 # hostname still can't trigger any issuance attempt at all; what's gone is
 # only the extra numeric cap on how many *legitimately-approved* issuances
 # can happen per time window. If that numeric guard is wanted back, check

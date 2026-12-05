@@ -94,7 +94,7 @@ Then commit and push these changes so they go live: run this exact single shell 
 // Exported for routes/generations.js's resume dispatch (?from=image_verification).
 export async function ensureImagesPresent(generationId) {
   const { data: gen, error: genError } = await supabase
-    .from('lpb_generations')
+    .from('landingpage_generations')
     .select('image_manifest, generated_images, project_id')
     .eq('id', generationId)
     .single();
@@ -129,7 +129,7 @@ export async function ensureImagesPresent(generationId) {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('landingpage_projects')
     .select('github_repo, app_dir, last_pushed_commit, repl_id')
     .eq('id', gen.project_id)
     .single();
@@ -196,7 +196,7 @@ export async function ensureImagesPresent(generationId) {
       } else {
         const newSha = await waitForNewPush(org, repoName, baselineSha);
         if (newSha) {
-          await supabase.from('lpb_projects').update({ last_pushed_commit: newSha }).eq('id', gen.project_id);
+          await supabase.from('landingpage_projects').update({ last_pushed_commit: newSha }).eq('id', gen.project_id);
         } else {
           console.error(`[image-verify:${generationId}] attempt ${attempt + 1}: timed out waiting for the self-heal push to land`);
         }

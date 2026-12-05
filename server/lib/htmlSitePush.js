@@ -190,10 +190,10 @@ export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir
     }
 
     const { error: repoUpdateError } = await supabase
-      .from('lpb_projects')
+      .from('landingpage_projects')
       .update({ github_repo: `${org}/${repoName}`, last_pushed_commit: sha })
       .eq('id', projectId);
-    if (repoUpdateError) console.error('Supabase update to lpb_projects (github fields) failed:', repoUpdateError);
+    if (repoUpdateError) console.error('Supabase update to landingpage_projects (github fields) failed:', repoUpdateError);
 
     // What was just pushed IS what's on disk (siteDir is literally the
     // source of `files` above) — record that, so the very next

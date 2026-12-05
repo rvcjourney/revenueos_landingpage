@@ -8,7 +8,7 @@ const router = createRouter();
 // JS, not a PostgREST embedded join — same "plain queries plus merge"
 // convention this codebase already uses elsewhere (e.g. pseoRoutes.js's
 // published-pages endpoint) — also sidesteps relying on PostgREST's
-// schema-cache having already picked up the lpb_user_plans -> lpb_plans
+// schema-cache having already picked up the landingpage_user_plans -> landingpage_plans
 // foreign key right after a fresh migration.
 router.get('/me', async (req, res) => {
   const userId = req.user.id;
@@ -30,7 +30,7 @@ router.get('/me', async (req, res) => {
   const reserved = Number(account?.reserved) || 0;
 
   const { data: userPlan, error: planAssignError } = await supabase
-    .from('lpb_user_plans')
+    .from('landingpage_user_plans')
     .select('plan_id, status, assigned_at, period_end')
     .eq('user_id', userId)
     .eq('status', 'active')
@@ -38,18 +38,18 @@ router.get('/me', async (req, res) => {
     .limit(1)
     .maybeSingle();
   if (planAssignError) {
-    console.error('Supabase select from lpb_user_plans failed:', planAssignError);
+    console.error('Supabase select from landingpage_user_plans failed:', planAssignError);
     return res.status(500).json({ error: planAssignError.message });
   }
 
   let plan = null;
   if (userPlan) {
     const { data: planRow, error: planError } = await supabase
-      .from('lpb_plans')
+      .from('landingpage_plans')
       .select('id, name, price_inr, monthly_credits, includes_seo')
       .eq('id', userPlan.plan_id)
       .single();
-    if (planError) console.error('Supabase select from lpb_plans failed:', planError);
+    if (planError) console.error('Supabase select from landingpage_plans failed:', planError);
     plan = planRow || null;
   }
 

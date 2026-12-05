@@ -21,7 +21,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
+import { createLlmClient } from '../lib/llmClient.js';
 import * as cheerio from 'cheerio';
 import { loadSkillText, extractFencedBlocks } from './designAgent.js';
 import { detectThemeFromCrawl, firstSaturatedColor, isUsableAccentColor } from './assembleSite.js';
@@ -29,7 +29,7 @@ import { slugToHtmlFileName } from './generateSite.js';
 import { recordUsage } from '../lib/usage.js';
 import { LEADS_ENDPOINT, BASE_DOMAIN } from '../lib/platformDomain.js';
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const anthropic = createLlmClient();
 
 // ==== system prompt ====
 

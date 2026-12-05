@@ -22,7 +22,9 @@ dotenv.config({ path: path.join(__dirname, '..', '.env') });
 // the whole module just for running the crawler would be wrong. dataAgent.js
 // will get its own clear error from the Anthropic SDK if this is missing and
 // a call is actually attempted.
-const REQUIRED_FOR_GEN = ['ANTHROPIC_API_KEY'];
+// AI_PROVIDER=openai (local testing, see server/lib/llmClient.js) swaps
+// the key the agents need.
+const REQUIRED_FOR_GEN = [(process.env.AI_PROVIDER || '').toLowerCase() === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'];
 const missingForGen = REQUIRED_FOR_GEN.filter((key) => !process.env[key]);
 if (missingForGen.length) {
   console.warn(

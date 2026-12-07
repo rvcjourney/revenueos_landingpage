@@ -20,17 +20,20 @@ dotenv.config({ path: path.join(serverDir, '..', '.env') });
 const LOCAL_MODE = process.env.LOCAL_MODE === 'true';
 const AI_KEY = (process.env.AI_PROVIDER || '').toLowerCase() === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
 
+// Outside local mode, the Replit bridge is only needed when the HTML-gen
+// engine is off (USE_HTML_GEN), and SerpAPI only when PSEO is on — with
+// this tool's defaults (HTML-gen on, PSEO off) neither is ever called, so
+// neither should block the server from starting.
 const REQUIRED_ENV_VARS = LOCAL_MODE
   ? [AI_KEY, 'SUPABASE_URL', 'SUPABASE_KEY']
   : [
       AI_KEY,
-      'MCP_BRIDGE_URL',
-      'MCP_BRIDGE_TOKEN',
       'SUPABASE_URL',
       'SUPABASE_KEY',
       'GITHUB_TOKEN',
       'GITHUB_ORG',
-      'SERPAPI_API_KEY',
+      ...(process.env.USE_HTML_GEN === 'true' ? [] : ['MCP_BRIDGE_URL', 'MCP_BRIDGE_TOKEN']),
+      ...(process.env.PSEO_ENABLED === 'true' ? ['SERPAPI_API_KEY'] : []),
     ];
 
 const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);

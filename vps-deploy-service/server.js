@@ -381,7 +381,14 @@ const writeLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, standardHeaders: 
 app.get('/health', async (req, res) => {
   let caddyAdminOk = false;
   try {
-    const r = await fetch(`${CADDY_ADMIN_URL}/config/`, { signal: AbortSignal.timeout(3000) });
+    // Origin header required, same as caddyReload.js's /load call: Node's
+    // fetch sends Sec-Fetch-Mode, so Caddy's admin API enforces an origin
+    // check and answers 403 "not allowed to access from origin ''" without
+    // it — which made this report caddyAdmin:false while reloads worked.
+    const r = await fetch(`${CADDY_ADMIN_URL}/config/`, {
+      headers: { Origin: CADDY_ADMIN_URL },
+      signal: AbortSignal.timeout(3000),
+    });
     caddyAdminOk = r.ok;
   } catch {
     caddyAdminOk = false;

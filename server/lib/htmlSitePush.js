@@ -161,6 +161,7 @@ export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir
     // this function against a genuinely empty repo in the future.
     const ensured = await ensureRepo(repoName, { autoInit: true });
     if (!ensured.ok) {
+      console.error(`[gen:${generationId}:github_sync] repo setup failed: ${ensured.error}`);
       await setStage(generationId, 'github_sync', 'failed', ensured.error);
       return;
     }
@@ -185,6 +186,7 @@ export async function pushHtmlSiteAndContinue({ generationId, projectId, siteDir
         commitFilesToRepo(org, repoName, 'main', files, `automated static build ${generationId}`)
       );
     } catch (err) {
+      console.error(`[gen:${generationId}:github_sync] commit failed: ${err.message}`);
       await setStage(generationId, 'github_sync', 'failed', err.message);
       return;
     }

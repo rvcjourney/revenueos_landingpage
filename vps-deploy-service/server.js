@@ -406,7 +406,7 @@ const inFlight = new Set();
 app.post('/deploy', writeLimiter, async (req, res) => {
   if (!isAuthorized(req)) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
-  const { repo, slug, appDir: rawAppDir, static: rawStatic, redirectTo: rawRedirectTo, noindex: rawNoindex } = req.body || {};
+  const { repo, slug, appDir: rawAppDir, static: rawStatic, redirectTo: rawRedirectTo, noindex: rawNoindex, customDomains: rawCustomDomains } = req.body || {};
   if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
     return res.status(400).json({ ok: false, error: 'invalid slug' });
   }
@@ -430,6 +430,21 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     return res.status(400).json({ ok: false, error: 'invalid redirectTo' });
   }
   const noindex = rawNoindex === true;
+  // The client's own domains to serve this site on (see buildSiteConfig()).
+  // Same bare-domain check as redirectTo, plus: never one of our own
+  // platform hostnames (a bad value could otherwise claim another site's
+  // <slug>.DOMAIN_SUFFIX address), and a small cap.
+  const customDomains = rawCustomDomains === undefined ? [] : rawCustomDomains;
+  if (
+    !Array.isArray(customDomains) ||
+    customDomains.length > 10 ||
+    customDomains.some(
+      (d) => typeof d !== 'string' || !REDIRECT_DOMAIN_RE.test(d) || d === DOMAIN_SUFFIX || d.endsWith(`.${DOMAIN_SUFFIX}`)
+    ) ||
+    new Set(customDomains).size !== customDomains.length
+  ) {
+    return res.status(400).json({ ok: false, error: 'invalid customDomains' });
+  }
 
   const siteDir = siteDirFor(slug);
   if (!siteDir) return res.status(400).json({ ok: false, error: 'invalid slug path' });
@@ -446,7 +461,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
   }
 
   inFlight.add(slug);
-  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'}${isStatic ? ', static' : ''}${redirectTo ? `, redirectTo=${redirectTo}` : ''}${noindex ? ', noindex' : ''})`);
+  log(slug, `deploy requested (repo=${repo}, appDir=${appDir || '(repo root)'}${isStatic ? ', static' : ''}${redirectTo ? `, redirectTo=${redirectTo}` : ''}${noindex ? ', noindex' : ''}${customDomains.length ? `, customDomains=${customDomains.join(',')}` : ''})`);
 
   // subdomain is always computed here from the validated slug — the request
   // body's own subdomain field (if any) is ignored entirely.
@@ -508,7 +523,7 @@ app.post('/deploy', writeLimiter, async (req, res) => {
 
     await fs.mkdir(CADDY_SITES_DIR, { recursive: true });
     log(slug, 'writing caddy config and reloading');
-    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir, static: isStatic, redirectTo, noindex }));
+    await writeSiteConfigAndReload(slug, buildSiteConfig({ slug, subdomain, distDir: serveDir, static: isStatic, redirectTo, noindex, customDomains }));
     log(slug, `deploy succeeded, live at https://${subdomain}`);
 
     res.json({ ok: true, liveUrl: `https://${subdomain}` });

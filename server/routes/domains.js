@@ -2,8 +2,8 @@ import { supabase } from '../lib/supabase.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import { validateDomain } from '../lib/domain.js';
 import { verifyDomainDns } from '../lib/dnsVerify.js';
-import { updateDomainMapping, removeDomainMapping, reconcileAllMappings, saveLastError } from '../lib/customDomainMapping.js';
-import { triggerCaddyRegen } from '../lib/deploy.js';
+import { reconcileAllMappings } from '../lib/customDomainMapping.js';
+import { triggerCaddyRegen, activateCustomDomain } from '../lib/deploy.js';
 import { isAdminUser } from '../lib/admin.js';
 import { logger } from '../lib/logger.js';
 
@@ -94,70 +94,14 @@ export async function askHandler(req, res) {
       return res.status(403).end();
     }
 
-    // Mapping is attempted FIRST, before anything else — this is also the
-    // point where the Host->folder symlink mapping (server/lib/
-    // customDomainMapping.js) gets created — Caddy's real content-serving
-    // request for this hostname only happens AFTER this same ask call
-    // approves the TLS handshake, so creating the mapping synchronously
-    // here, before responding, guarantees it already exists by the time
-    // that follow-up request arrives.
-    //
-    // ORDERING FIX (real production incident, growthtorque.com/
-    // motm-technologies): the status flip to 'active' and the redirect
-    // regen (triggerCaddyRegen — rewrites the project's OWN subdomain
-    // snippet to a pure redirect, which also happens to remove the `root
-    // *` line getSlugServeDir() used to depend on) used to run BEFORE the
-    // mapping was even attempted. A failed mapping still flipped the
-    // domain to 'active' and still redirected real traffic into it — a
-    // 404, invisible to the ask endpoint (which only cares that the
-    // domain is verified, not that it's actually being served). Now:
-    // mapping success is a hard gate for both.
-    const mappingResult = await updateDomainMapping(domain, data.project_id).catch((err) => ({
-      ok: false,
-      error: err?.message || String(err),
-    }));
-
-    if (mappingResult.ok) {
-      // Status flip is its OWN update call, deliberately never combined
-      // with last_error in one payload — see saveLastError()'s own comment
-      // below for why: this must succeed (and triggerCaddyRegen must
-      // fire) even if the last_error COLUMN doesn't exist yet on this
-      // Supabase project (schema.sql not yet applied).
-      const isNewlyVerified = data.status === 'dns_verified';
-      if (isNewlyVerified) {
-        const { error: statusError } = await supabase.from('landingpage_custom_domains').update({ status: 'active' }).eq('id', data.id);
-        if (statusError) {
-          logger.warn(`[domain:ask] approved ${domain}, mapping ok, but failed to flip status to active:`, statusError.message);
-        } else {
-          // Fire-and-forget — a full redeploy, must not block this response
-          // (Caddy's TLS handshake is waiting on it). Regenerates the
-          // project's own subdomain Caddy snippet as a redirect to this
-          // domain; see CLAUDE.md's custom-domains section. Only on the
-          // genuine dns_verified -> active transition, not every renewal
-          // ask for an already-active domain.
-          triggerCaddyRegen(data.project_id);
-        }
-      }
-      await saveLastError(data.id, null);
-    } else {
-      // Mapping failed — NEVER flip to active, NEVER trigger the redirect.
-      // The domain stays exactly as it was (dns_verified stays
-      // dns_verified, never falsely promoted); the error is saved so the
-      // dashboard can show "Setup failed" instead of a silent, invisible
-      // 404. domainVerifyJob.js's background sweep retries this
-      // automatically every ~4 minutes until it succeeds.
-      logger.warn(`[domain:ask] approved ${domain} but mapping failed — NOT flipping status or triggering redirect:`, mappingResult.error);
-      await saveLastError(data.id, mappingResult.error);
-    }
-
-    // Still a 200 regardless of mappingResult — the domain IS
-    // dns_verified/active per the DB (checked above), which is the ONLY
-    // thing Caddy's on_demand_tls cares about for issuing/RENEWING a
-    // certificate. A mapping hiccup must never turn into a 403 here, or
-    // every one of the existing working custom domains would stop
-    // renewing its cert the moment one transient mapping write failed.
-    // Mapping success only ever gates the status flip + the redirect
-    // regen above, never the cert itself.
+    // RevenueOS no longer serves custom domains through Caddy's on_demand
+    // "ask" + catch-all + symlink setup (that whole mechanism belongs to the
+    // old builder on the same VPS, and its ask endpoint never consults this
+    // app's database). Each custom domain now gets its own explicit Caddy
+    // block from the deploy service — see activateCustomDomain() in
+    // lib/deploy.js. This endpoint is kept only as a read-only yes/no answer:
+    // it must never change a domain's status or trigger a redeploy, since it
+    // is reachable without signing in.
     return res.status(200).end();
   } catch (err) {
     // Absolute last-resort safety net — see the function comment above for
@@ -274,15 +218,13 @@ router.delete('/:id', async (req, res) => {
   }
   if (!data) return res.status(404).json({ error: 'domain not found' });
 
-  // Best-effort — the DB row is already gone regardless, and a leftover
-  // symlink pointing at a still-real directory is harmless (nothing routes
-  // traffic to it anymore, since Caddy's own on_demand_tls ask gate would
-  // now deny this domain going forward) rather than dangerous; logged so a
-  // filesystem-permission problem is still visible.
-  try {
-    await removeDomainMapping(data.domain);
-  } catch (err) {
-    logger.error(`Failed to remove file mapping for deleted domain ${data.domain}:`, err?.message || err);
+  // Fire-and-forget: rewrite the project's Caddy file without this domain,
+  // so its block (and the .sites -> domain redirect, if it was active) goes
+  // away right now instead of at the next publish.
+  if (data.status === 'dns_verified' || data.status === 'active') {
+    triggerCaddyRegen(data.project_id).catch((err) =>
+      logger.error(`Caddy regen after deleting ${data.domain} failed:`, err?.message || err)
+    );
   }
 
   res.json({ ok: true });
@@ -306,8 +248,9 @@ router.post('/:id/verify', async (req, res) => {
   const result = await verifyDomainDns(record);
   const now = new Date().toISOString();
   const updates = { last_checked_at: now };
-  const isNewlyVerified = result.verified && record.status === 'pending';
-  if (result.verified) {
+  // An already-active domain stays active (status is only ever moved
+  // forward here); a pending one becomes dns_verified.
+  if (result.verified && record.status !== 'active') {
     updates.status = 'dns_verified';
     updates.verified_at = now;
   }
@@ -332,9 +275,11 @@ router.post('/:id/verify', async (req, res) => {
     return res.status(500).json({ error: updateError.message });
   }
 
-  // Fire-and-forget — only on a genuine pending->dns_verified transition, not
-  // a repeat check of an already-verified domain. See triggerCaddyRegen().
-  if (isNewlyVerified) triggerCaddyRegen(record.project_id);
+  // Fire-and-forget: DNS is right but the domain isn't live yet — add it
+  // to the web server, wait for HTTPS, then mark it active. See
+  // activateCustomDomain() in lib/deploy.js (it guards against running
+  // twice at once for the same domain).
+  if (result.verified && updated.status === 'dns_verified') activateCustomDomain(updated);
 
   res.json({ domain: updated, dnsCheck: result });
 });

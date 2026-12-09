@@ -1,6 +1,9 @@
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
-import { BASE_DOMAIN } from './platformDomain.js';
+import dns from 'node:dns/promises';
+import { BASE_DOMAIN, isPlatformHostname } from './platformDomain.js';
+import { saveLastError } from './customDomainMapping.js';
+import { logger } from './logger.js';
 const LIVE_CHECK_RETRIES = 3;
 const LIVE_CHECK_DELAY_MS = 10000; // 3 tries over ~30s, covers DNS/Caddy propagation right after reload
 // A brand-new subdomain's TLS certificate is issued on-demand, on its first
@@ -37,17 +40,58 @@ function isNoindexExempt(slug) {
 }
 
 // Which domain (if any) this project's subdomain should redirect to instead
-// of serving files itself — an active/dns_verified row in landingpage_custom_domains
-// for this project, falling back to SLUG_REDIRECT_OVERRIDES above. Prefers
-// `active` over `dns_verified` if a project somehow has both kinds connected.
+// of serving files itself — an `active` row in landingpage_custom_domains
+// for this project, falling back to SLUG_REDIRECT_OVERRIDES above. Only
+// `active`, never `dns_verified`: a domain only becomes active once
+// activateCustomDomain() below has confirmed it really serves over HTTPS
+// (real incident 2026-12-09: redirecting on dns_verified sent the .sites
+// address to a domain with no certificate, taking the site offline).
 async function resolveRedirectTarget(projectId) {
   const { data } = await supabase
     .from('landingpage_custom_domains')
-    .select('domain, status')
+    .select('domain')
+    .eq('project_id', projectId)
+    .eq('status', 'active')
+    .order('is_apex', { ascending: false });
+  if (data?.length) return data[0].domain;
+  return SLUG_REDIRECT_OVERRIDES[projectId] || null;
+}
+
+function vpsPublicIp() {
+  return process.env.VPS_PUBLIC_IP || '72.60.99.90';
+}
+
+// Does `host` resolve to this VPS? (A CNAME to the apex resolves through to
+// the apex's own A record, so this covers both ways of setting up www.)
+async function pointsAtVps(host) {
+  const addresses = await dns.resolve4(host).catch(() => []);
+  return addresses.includes(vpsPublicIp());
+}
+
+// The client domains the deploy service should serve this project's files
+// on, as explicit Caddy site blocks (vps-deploy-service/caddyConfig.js) —
+// Caddy then gets each certificate itself through normal automatic HTTPS,
+// with no on_demand "ask" endpoint and no shared catch-all block. Every
+// dns_verified/active row, plus `www.<apex>` for an apex that has no www row
+// of its own but whose www DNS already points here (the deploy service turns
+// that into a redirect to the apex). A www host that doesn't point here is
+// left out — Caddy would only fail to get a certificate for it.
+async function resolveCustomDomains(projectId) {
+  const { data } = await supabase
+    .from('landingpage_custom_domains')
+    .select('domain, is_apex')
     .eq('project_id', projectId)
     .in('status', ['active', 'dns_verified']);
-  if (data?.length) return data.find((d) => d.status === 'active')?.domain || data[0].domain;
-  return SLUG_REDIRECT_OVERRIDES[projectId] || null;
+  const domains = (data || []).map((d) => d.domain).filter((d) => !isPlatformHostname(d));
+  const listed = new Set(domains);
+  for (const row of data || []) {
+    const www = `www.${row.domain}`;
+    if (row.is_apex && !listed.has(www) && (await pointsAtVps(www))) {
+      domains.push(www);
+      listed.add(www);
+    }
+  }
+  return domains;
 }
 
 // ==== Deploy providers ====
@@ -75,6 +119,7 @@ async function resolveRedirectTarget(projectId) {
 export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir, static: isStatic }) {
   try {
     const redirectTo = await resolveRedirectTarget(slug);
+    const customDomains = await resolveCustomDomains(slug);
     // Subdomain-only (no redirect target) sites shouldn't get indexed in
     // their own right, except our own exempted marketing-site slugs above.
     const noindex = !redirectTo && !isNoindexExempt(slug);
@@ -92,6 +137,7 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
         ...(isStatic && { static: true }),
         ...(redirectTo ? { redirectTo } : {}),
         ...(noindex ? { noindex: true } : {}),
+        ...(customDomains.length ? { customDomains } : {}),
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -117,7 +163,9 @@ export async function triggerCaddyRegen(projectId) {
     .select('github_repo, app_dir, is_static')
     .eq('id', projectId)
     .single();
-  if (error || !project?.github_repo) return;
+  if (error || !project?.github_repo) {
+    return { ok: false, detail: 'This site has not been published yet — publish it first.' };
+  }
   const result = await deployViaVpsService({
     repoFullName: project.github_repo,
     slug: projectId,
@@ -126,6 +174,68 @@ export async function triggerCaddyRegen(projectId) {
     static: Boolean(project.is_static),
   });
   if (!result.ok) console.error(`[domain] Caddy regen failed for ${projectId}: ${result.detail}`);
+  return result;
+}
+
+// Takes a dns_verified custom domain live, in a fixed order so a visitor is
+// never sent somewhere that doesn't work yet:
+//   1. if https://<domain> doesn't already answer, regenerate the project's
+//      Caddy file so the domain gets its own explicit block (Caddy fetches
+//      the certificate right away) and wait for HTTPS to answer;
+//   2. only then mark the domain `active`;
+//   3. and only then regenerate again, so the .sites address redirects to it.
+// A failure leaves the domain at dns_verified with a readable last_error;
+// domainVerifyJob.js's sweep calls this again later. Regenerations for the
+// same domain are spaced at least REGEN_COOLDOWN_MS apart, so a domain
+// whose certificate keeps failing doesn't trigger a redeploy (and a fresh
+// Let's Encrypt attempt) on every sweep. Never throws.
+const ACTIVATION_LIVE_CHECK_RETRIES = 9; // ~90s for the first certificate
+const REGEN_COOLDOWN_MS = 15 * 60 * 1000;
+const activating = new Set();
+const lastRegenAt = new Map();
+
+export async function activateCustomDomain(row) {
+  if (!row?.id || activating.has(row.id)) return;
+  activating.add(row.id);
+  const tag = `[domain:activate] ${row.domain}`;
+  try {
+    const url = `https://${row.domain}/`;
+    let live = await checkLive(url, 1);
+    if (!live) {
+      const last = lastRegenAt.get(row.id) || 0;
+      if (Date.now() - last < REGEN_COOLDOWN_MS) {
+        logger.info(`${tag} — HTTPS not answering yet; waiting before trying again`);
+        return;
+      }
+      lastRegenAt.set(row.id, Date.now());
+      logger.info(`${tag} — adding the domain to the web server`);
+      const regen = await triggerCaddyRegen(row.project_id);
+      if (!regen?.ok) {
+        await saveLastError(row.id, `Could not add the domain to the web server: ${regen?.detail || 'unknown error'}`);
+        return;
+      }
+      live = await checkLive(url, ACTIVATION_LIVE_CHECK_RETRIES);
+    }
+    if (!live) {
+      logger.warn(`${tag} — HTTPS still not answering after the wait`);
+      await saveLastError(row.id, 'Waiting for the HTTPS certificate. This usually takes a few minutes; we keep retrying automatically.');
+      return;
+    }
+
+    const { error } = await supabase.from('landingpage_custom_domains').update({ status: 'active' }).eq('id', row.id);
+    if (error) {
+      logger.error(`${tag} — serves over HTTPS but could not be marked active: ${error.message}`);
+      return;
+    }
+    await saveLastError(row.id, null);
+    lastRegenAt.delete(row.id);
+    logger.info(`${tag} — live over HTTPS, marked active; switching the .sites address to redirect`);
+    await triggerCaddyRegen(row.project_id);
+  } catch (err) {
+    logger.error(`${tag} — activation failed unexpectedly: ${err?.stack || err}`);
+  } finally {
+    activating.delete(row.id);
+  }
 }
 
 // Placeholder, not built out — see CLAUDE.md §7 for how to switch

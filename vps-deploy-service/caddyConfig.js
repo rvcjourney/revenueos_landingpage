@@ -113,9 +113,31 @@ const STATIC_GENERATORS = { http01: staticHttp01SiteConfig, wildcard: wildcardSi
 // pre-existing caller passes none of them, so behavior is byte-for-byte
 // unchanged for them). `redirectTo`, if present, wins outright — distDir/
 // static/noindex are irrelevant for a pure redirect block.
-export function buildSiteConfig({ slug, subdomain, distDir, static: isStatic, redirectTo, noindex }) {
-  if (redirectTo) return redirectSiteConfig({ subdomain, redirectTo });
+//
+// `customDomains` (optional, default [] — every pre-existing caller passes
+// none, so their output is byte-for-byte unchanged): the client's own
+// domains (e.g. ['acme.com', 'www.acme.com']) to serve this site's files
+// on, as explicit Caddy site blocks in this same snippet. Because the
+// hostname is written out explicitly, Caddy obtains its certificate through
+// normal automatic HTTPS the moment the config loads — no on_demand_tls
+// "ask" endpoint and no catch-all block involved, and an explicit hostname
+// always takes priority over any catch-all elsewhere in the Caddyfile.
+// A `www.<x>` entry whose `<x>` is also in the list redirects to `<x>`
+// instead of serving a second copy of the site. Custom domains are never
+// noindex — they're the client's real address.
+export function buildSiteConfig({ slug, subdomain, distDir, static: isStatic, redirectTo, noindex, customDomains = [] }) {
   const generator = (isStatic ? STATIC_GENERATORS : GENERATORS)[TLS_MODE];
   if (!generator) throw new Error(`Unknown CADDY_TLS_MODE: ${TLS_MODE}`);
-  return generator({ slug, subdomain, distDir, noindex });
+  const subdomainBlock = redirectTo
+    ? redirectSiteConfig({ subdomain, redirectTo })
+    : generator({ slug, subdomain, distDir, noindex });
+  if (!customDomains.length) return subdomainBlock;
+
+  const listed = new Set(customDomains);
+  const wwwRedirects = customDomains.filter((d) => d.startsWith('www.') && listed.has(d.slice(4)));
+  const served = customDomains.filter((d) => !wwwRedirects.includes(d));
+  let text = subdomainBlock;
+  if (served.length) text += generator({ slug, subdomain: served.join(', '), distDir, noindex: false });
+  for (const d of wwwRedirects) text += redirectSiteConfig({ subdomain: d, redirectTo: d.slice(4) });
+  return text;
 }

@@ -147,11 +147,11 @@ function DomainRow({ row, hasOwnWww, onVerify, onRemove, verifying, removing, co
           just appending to it. Self-heals automatically within a few
           minutes (server/lib/domainVerifyJob.js); no action needed here. */}
       {(row.status === 'dns_verified' || row.status === 'active') && row.last_error && (
-        <p className="text-xs text-amber-600 mt-1.5">Setup failed — retrying automatically: {row.last_error}</p>
+        <p className="text-xs text-amber-600 mt-1.5">Still setting up — we keep retrying automatically. {row.last_error}</p>
       )}
       {row.status === 'dns_verified' && !row.last_error && (
         <p className="text-xs text-slate-400 mt-1.5">
-          DNS looks good — your site will go live and get HTTPS automatically the next time it's visited.
+          DNS looks good — we're setting up HTTPS now. This usually takes a few minutes.
         </p>
       )}
       {/* www.<apex> already works automatically (it 301-redirects to the
@@ -165,8 +165,8 @@ function DomainRow({ row, hasOwnWww, onVerify, onRemove, verifying, removing, co
         <p className="text-xs text-slate-400 mt-1.5">
           Want <span className="font-mono">www.{row.domain}</span> to work too? Add a{' '}
           <strong>CNAME</strong> record: <span className="font-mono">www</span> → <span className="font-mono">{row.domain}</span> (or an{' '}
-          <strong>A</strong> record to <span className="font-mono">{row.dns_target}</span>). It'll redirect to{' '}
-          {row.domain} automatically.
+          <strong>A</strong> record to <span className="font-mono">{row.dns_target}</span>). Once it points here, it'll
+          redirect to {row.domain} automatically (picked up within a few minutes, or the next time you publish).
         </p>
       )}
       {row.status === 'failed' && (
@@ -199,21 +199,24 @@ export default function CustomDomainsSection({ projectId }) {
 
   // Quiet background re-check — see AUTO_RECHECK_MS's own comment above.
   // Re-arms itself after every `domains` change and stops entirely once
-  // nothing is left `pending` (or the component unmounts).
+  // nothing is left `pending`/`dns_verified` (or the component unmounts).
   useEffect(() => {
     clearTimeout(pollRef.current);
-    if (!domains?.some((d) => d.status === 'pending')) return undefined;
+    if (!domains?.some((d) => d.status === 'pending' || d.status === 'dns_verified')) return undefined;
 
     pollRef.current = setTimeout(async () => {
+      // Pending rows get a real DNS re-check; dns_verified rows are only
+      // re-read — the server is already taking them live (adding the domain
+      // to the web server, waiting for HTTPS) and flips them to active
+      // itself. Errors are silent: this is a background convenience check,
+      // and the next tick (or a manual "Check now") simply tries again.
       for (const d of domains.filter((row) => row.status === 'pending')) {
-        try {
-          const result = await verifyCustomDomain(d.id);
-          setDomains((prev) => (prev ? prev.map((row) => (row.id === d.id ? result.domain : row)) : prev));
-        } catch {
-          // Silent — this is a background convenience check, not a
-          // user-initiated action. The next tick (or a manual "Check now")
-          // simply tries again.
-        }
+        await verifyCustomDomain(d.id).catch(() => {});
+      }
+      try {
+        setDomains(await fetchCustomDomains(projectId));
+      } catch {
+        setDomains((prev) => (prev ? [...prev] : prev)); // re-arm the next tick
       }
     }, AUTO_RECHECK_MS);
 

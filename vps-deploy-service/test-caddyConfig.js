@@ -34,4 +34,18 @@ function assert(cond, label) {
   assert(cfg === 'foo.b2botix.ai {\n\tredir https://example.com{uri} permanent\n}\n', 'redirect config: unchanged, no blocked-files snippet added');
 }
 
+// (d) custom domains — explicit blocks serving the same files; www.<apex>
+// redirects to the apex; the subdomain only redirects when redirectTo is set.
+{
+  const cfg = buildSiteConfig({ slug: 'foo', subdomain: 'foo.sites.example', distDir: '/srv/foo', static: true, noindex: true, customDomains: ['acme.com', 'www.acme.com'] });
+  assert(cfg.startsWith('foo.sites.example {\n\troot * /srv/foo\n\theader X-Robots-Tag "noindex"\n'), 'custom domains, no redirectTo: subdomain still serves (noindex)');
+  assert(cfg.includes('\nacme.com {\n\troot * /srv/foo\n\t@blocked_files'), 'custom domains: apex served from the same files, without noindex');
+  assert(cfg.includes('\nwww.acme.com {\n\tredir https://acme.com{uri} permanent\n}\n'), 'custom domains: www redirects to the apex');
+  const red = buildSiteConfig({ slug: 'foo', subdomain: 'foo.sites.example', distDir: '/srv/foo', static: true, redirectTo: 'acme.com', customDomains: ['acme.com'] });
+  assert(red.startsWith('foo.sites.example {\n\tredir https://acme.com{uri} permanent\n}\n'), 'with redirectTo: subdomain redirects');
+  assert(red.includes('\nacme.com {\n\troot * /srv/foo\n'), 'with redirectTo: the custom domain still serves the files');
+  const two = buildSiteConfig({ slug: 'foo', subdomain: 'foo.sites.example', distDir: '/srv/foo', customDomains: ['a.com', 'shop.b.com'] });
+  assert(two.includes('\na.com, shop.b.com {\n'), 'unrelated domains share one served block');
+}
+
 console.log(process.exitCode ? '\nSome checks FAILED.' : '\nAll checks passed.');

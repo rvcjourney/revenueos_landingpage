@@ -113,6 +113,10 @@ deploy-svc ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
 ```
 in a file under `/etc/sudoers.d/`, plus changing `reloadCaddy()` in `server.js` to shell out to `sudo systemctl reload caddy` instead of calling the admin API. This is documented here as an option, not built — the code as shipped uses the admin API.
 
+## Custom domains as explicit blocks (`customDomains`)
+
+`POST /deploy` accepts an optional `customDomains` array of bare domains (max 10; a `DOMAIN_SUFFIX` host is rejected). They are written into the same `<slug>.caddy` snippet as explicit site blocks serving the site's files, so Caddy obtains their certificates through normal automatic HTTPS — no on-demand `ask` and no catch-all needed. A `www.<x>` entry whose `<x>` is also listed becomes a redirect to `<x>`. Omitting the field produces exactly the same snippet as before. This is how the RevenueOS instance serves custom domains; the on-demand setup described below remains the old builder's.
+
 ## Custom domains (Part 2 of 4 — see the main repo's CLAUDE.md §15)
 
 **This is a one-time, manually-managed addition to the main Caddyfile — nothing in this service writes or reloads these files.** Two new snippet files live alongside this README (`custom-domains-global.caddy`, `custom-domains.caddy`) — copy them to the VPS and wire them in as follows, then validate before reloading:

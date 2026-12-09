@@ -21,7 +21,9 @@ import { isPlatformHostname } from '../lib/platformDomain.js';
 // send its own alert email, rather than constructing a second Resend
 // client from the same env var — initialization itself is unchanged.
 export const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
-export const LEADS_FROM_ADDRESS = 'hello@motm.tech';
+// Sender address for lead emails — must be on a domain verified in the
+// Resend account behind RESEND_API_KEY, or Resend refuses every send.
+export const LEADS_FROM_ADDRESS = process.env.LEADS_FROM_ADDRESS?.trim() || 'hello@motm.tech';
 
 // This route is called directly from every generated site's own domain
 // (every <slug>.<platform domain> subdomain — forgegrowth.agency now,

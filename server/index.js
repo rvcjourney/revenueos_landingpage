@@ -12,6 +12,7 @@ import { getPlansHandler } from './routes/plans.js';
 import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
 import previewTokenRouter, { servePreviewFile } from './routes/preview.js';
+import revenueosRouter from './routes/revenueos.js';
 import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
 import { githubWebhookHandler } from './routes/webhooks.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
@@ -165,6 +166,13 @@ app.get('/api/preview/:projectId/:token/*', servePreviewFile);
 // so it has to work without a session. Same registration-order-not-path
 // pattern as the two public routes above.
 app.get('/api/plans', getPlansHandler);
+
+// RevenueOS platform / Brain integration (server/routes/revenueos.js) —
+// authenticated by its OWN X-RevenueOS-Key header, not a signed-in user, so it
+// MUST be mounted before the requireAuth gate below (same registration-order
+// pattern as /api/leads, the GitHub webhook and the domains "ask" callback). It
+// runs after the global express.json() above, so its JSON bodies are parsed.
+app.use('/api/v1/integrations/revenueos', revenueosRouter);
 
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.

@@ -343,5 +343,7 @@ export async function handleLeadSubmission(req, res) {
     return res.status(500).json({ error: 'Could not send this enquiry — please try again' });
   }
 
-  res.json({ ok: true });
+  // `success` too: AI-written contact forms sometimes check data.success
+  // instead of response.ok, and showed an error for a lead that was sent.
+  res.json({ ok: true, success: true });
 }

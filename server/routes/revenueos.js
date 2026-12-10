@@ -278,6 +278,28 @@ router.get('/generations/:id', wrap(async (req, res) => {
   });
 }));
 
+// POST /generations/:id/publish — push a built (preview_ready) page live. Reuses the tool's own
+// /api/generations/:id/publish (GitHub push + deploy). Needs email + password to mint the user token,
+// same as /generate. Returns the tool's publish response (which 400s if the server is in LOCAL_MODE).
+router.post('/generations/:id/publish', wrap(async (req, res) => {
+  const ref = reqRef(req.body?.client_reference);
+  const email = text(req.body?.email, 254, 'email').toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!UUID_RE.test(req.params.id)) throw new ApiError(404, 'No such generation');
+  const acct = await resolveAccount(ref);
+  if (!password) throw new ApiError(400, 'email and password are required to publish');
+  const signed = await signIn(email, password);
+  if (!signed || signed.userId !== acct.userId) throw new ApiError(403, 'email/password did not authenticate for this account');
+
+  const r = await fetch(`${SELF_URL}/api/generations/${encodeURIComponent(req.params.id)}/publish`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  const payload = await r.json().catch(() => ({ error: 'publish did not return JSON' }));
+  res.status(r.status).json(payload);
+}));
+
 // GET /projects — the account's landing pages with their latest build stage.
 router.get('/projects', wrap(async (req, res) => {
   const ref = reqRef(req.query.client_reference);

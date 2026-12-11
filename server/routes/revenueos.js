@@ -346,6 +346,96 @@ router.get('/projects', wrap(async (req, res) => {
   res.json({ projects: await projectSummary(acct.userId) });
 }));
 
+// --- custom domains -------------------------------------------------------
+// Thin bridge to the tool's own /api/domains CRUD (routes/domains.js): add +
+// verify + delete are proxied with a minted user token (they validate the
+// domain, return DNS instructions, and trigger the Caddy activation that must
+// not be duplicated here); the list is read straight from Supabase, scoped to
+// the account, like /projects and /leads.
+
+// Sign in as the account linked to this ref and return the user token — shared
+// by the write endpoints below. Throws ApiError on any mismatch.
+async function authForWrite(ref, email, password) {
+  const acct = await resolveAccount(ref);
+  if (!password) throw new ApiError(400, 'email and password are required');
+  const signed = await signIn(email, password);
+  if (!signed || signed.userId !== acct.userId) throw new ApiError(403, 'email/password did not authenticate for this account');
+  return { acct, signed };
+}
+
+// POST /domains — connect a custom domain to a page. Returns the DNS record the
+// customer must set at their registrar. Body: client_reference, email, password,
+// projectId (the landing-page project), domain.
+router.post('/domains', wrap(async (req, res) => {
+  const ref = reqRef(req.body?.client_reference);
+  const email = text(req.body?.email, 254, 'email').toLowerCase();
+  const password = String(req.body?.password || '');
+  const projectId = text(req.body?.projectId, 200, 'projectId');
+  const domain = text(req.body?.domain, 253, 'domain').toLowerCase();
+  if (!projectId) throw new ApiError(400, 'projectId is required');
+  if (!domain) throw new ApiError(400, 'domain is required');
+  const { signed } = await authForWrite(ref, email, password);
+
+  const r = await fetch(`${SELF_URL}/api/domains`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId, domain }),
+  });
+  const payload = await r.json().catch(() => ({ error: 'domains did not return JSON' }));
+  res.status(r.status).json(payload);
+}));
+
+// GET /domains?client_reference=X&project_id=Y — custom domains for the account
+// (optionally one page), straight from Supabase.
+router.get('/domains', wrap(async (req, res) => {
+  const ref = reqRef(req.query.client_reference);
+  const acct = await resolveAccount(ref);
+  let q = supabase
+    .from('landingpage_custom_domains')
+    .select('id, project_id, domain, status, is_apex, dns_target, verified_at, last_checked_at, created_at')
+    .eq('user_id', acct.userId)
+    .order('created_at', { ascending: false });
+  const projectId = text(req.query.project_id, 200, 'project_id');
+  if (projectId) q = q.eq('project_id', projectId);
+  const { data, error } = await q;
+  if (error) throw new ApiError(500, error.message);
+  res.json({ domains: data || [] });
+}));
+
+// POST /domains/:id/verify — run an immediate DNS check; on success the tool
+// activates HTTPS and flips the domain to active. Body: client_reference, email, password.
+router.post('/domains/:id/verify', wrap(async (req, res) => {
+  const ref = reqRef(req.body?.client_reference);
+  const email = text(req.body?.email, 254, 'email').toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!UUID_RE.test(req.params.id)) throw new ApiError(404, 'No such domain');
+  const { signed } = await authForWrite(ref, email, password);
+
+  const r = await fetch(`${SELF_URL}/api/domains/${encodeURIComponent(req.params.id)}/verify`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  const payload = await r.json().catch(() => ({ error: 'verify did not return JSON' }));
+  res.status(r.status).json(payload);
+}));
+
+// DELETE /domains/:id — disconnect a custom domain. Body: client_reference, email, password.
+router.delete('/domains/:id', wrap(async (req, res) => {
+  const ref = reqRef(req.body?.client_reference);
+  const email = text(req.body?.email, 254, 'email').toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!UUID_RE.test(req.params.id)) throw new ApiError(404, 'No such domain');
+  const { signed } = await authForWrite(ref, email, password);
+
+  const r = await fetch(`${SELF_URL}/api/domains/${encodeURIComponent(req.params.id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
+  });
+  const payload = await r.json().catch(() => ({ error: 'delete did not return JSON' }));
+  res.status(r.status).json(payload);
+}));
+
 // GET /leads — contact-form leads captured by the account's live landing pages.
 router.get('/leads', wrap(async (req, res) => {
   const ref = reqRef(req.query.client_reference);

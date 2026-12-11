@@ -456,54 +456,6 @@ router.get('/leads', wrap(async (req, res) => {
   res.json({ leads: leads || [] });
 }));
 
-// --- SEO pages (pSEO) -----------------------------------------------------
-// Bridge the tool's own /api/pseo pipeline (server/pseo/pseoRoutes.js), which
-// builds SEO pages INTO the project's existing generated site (the same
-// client-<projectId> repo) and redeploys it. Scoped by the same user_id as
-// everything else, so the account the Landing Page tab already created is
-// reused as-is. Only the two write steps need the tool (plan + publish); reads
-// (plans, entries, published pages) go straight to Supabase from the platform.
-
-// POST /pseo/plan — generate a content plan (a batch of keyword entries) for one
-// landing-page project. Body: client_reference, email, password, projectId.
-router.post('/pseo/plan', wrap(async (req, res) => {
-  const ref = reqRef(req.body?.client_reference);
-  const email = text(req.body?.email, 254, 'email').toLowerCase();
-  const password = String(req.body?.password || '');
-  const projectId = text(req.body?.projectId, 200, 'projectId');
-  if (!projectId) throw new ApiError(400, 'projectId is required');
-  const { signed } = await authForWrite(ref, email, password);
-
-  const r = await fetch(`${SELF_URL}/api/pseo/plans`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectId }),
-  });
-  const payload = await r.json().catch(() => ({ error: 'plan did not return JSON' }));
-  res.status(r.status).json(payload);
-}));
-
-// POST /pseo/publish — generate + publish one planned entry live (LLM + GitHub
-// push + redeploy). Body: client_reference, email, password, projectId, entryId,
-// optional regenerate. Long-running: it returns when the page is live.
-router.post('/pseo/publish', wrap(async (req, res) => {
-  const ref = reqRef(req.body?.client_reference);
-  const email = text(req.body?.email, 254, 'email').toLowerCase();
-  const password = String(req.body?.password || '');
-  const projectId = text(req.body?.projectId, 200, 'projectId');
-  const entryId = text(req.body?.entryId, 200, 'entryId');
-  if (!projectId || !entryId) throw new ApiError(400, 'projectId and entryId are required');
-  const { signed } = await authForWrite(ref, email, password);
-
-  const r = await fetch(`${SELF_URL}/api/pseo/publish`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectId, entryId, regenerate: req.body?.regenerate === true }),
-  });
-  const payload = await r.json().catch(() => ({ error: 'publish did not return JSON' }));
-  res.status(r.status).json(payload);
-}));
-
 router.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
 export default router;

@@ -17,9 +17,13 @@
  * the scrape -> compile -> HTML-gen -> images -> publish pipeline, and no change to its code.
  */
 import crypto from 'crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase.js';
+import { issuePreviewToken } from '../lib/previewTokens.js';
+import genConfig from '../gen/config.js';
 
 const router = express.Router();
 
@@ -298,6 +302,41 @@ router.post('/generations/:id/publish', wrap(async (req, res) => {
   });
   const payload = await r.json().catch(() => ({ error: 'publish did not return JSON' }));
   res.status(r.status).json(payload);
+}));
+
+// GET /projects/:projectId/preview — a short-lived, token-gated preview URL for a built
+// (preview_ready+) page, served straight off the tool server's disk BEFORE it is published.
+// The platform opens `${TOOL_URL}${path}` in the browser. Mirrors the tool's own
+// /api/preview-token/:projectId (routes/preview.js), scoped here to the account's user_id.
+router.get('/projects/:projectId/preview', wrap(async (req, res) => {
+  const ref = reqRef(req.query.client_reference);
+  const acct = await resolveAccount(ref);
+  const projectId = req.params.projectId;
+  if (!PROJECT_KEY.test(projectId)) throw new ApiError(404, 'No such project');
+  const { data: project } = await supabase
+    .from('landingpage_projects')
+    .select('id')
+    .eq('id', projectId)
+    .eq('user_id', acct.userId)
+    .maybeSingle();
+  if (!project) throw new ApiError(404, 'No such project');
+
+  const { token, expiresAt } = issuePreviewToken(projectId, acct.userId);
+  // Whether this server actually holds the built site on disk — false when the page was
+  // built on another machine, or a rebuild is mid-flight. Lets the platform explain that
+  // instead of opening a bare 404 in a new tab.
+  let available = true;
+  try {
+    await fs.access(path.join(genConfig.runDir(projectId), 'html-site', 'index.html'));
+  } catch {
+    available = false;
+  }
+  res.json({
+    token,
+    expiresAt,
+    available,
+    path: `/api/preview/${encodeURIComponent(projectId)}/${encodeURIComponent(token)}/`,
+  });
 }));
 
 // GET /projects — the account's landing pages with their latest build stage.

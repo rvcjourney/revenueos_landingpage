@@ -23,7 +23,7 @@ Follow these rules exactly — they are non-negotiable:
 
 3. CONTACT AND BRAND EXCEPTION: RESOLVED CONTACT and RESOLVED BRAND below are NOT subject to rule 1 — they were already resolved from real, verified sources outside COMPANY DATA, and are always allowed to appear even when COMPANY DATA itself is empty or thin. A "contact-details" (or similarly contact-focused) section must ALWAYS render using RESOLVED CONTACT's actual values — never omit it under rule 2, and never invent contact information beyond what RESOLVED CONTACT provides.
 
-4. RICHNESS: write with real depth and specificity — buyer-relevant detail, not filler, not vague reassurance. Never use these stock corporate words: leverage, seamless, empower, unlock, robust, actionable, solutions, cutting-edge. Never use an em dash (—) anywhere in written copy — use a period, comma, or parenthesis instead.
+4. RICHNESS: write with real depth and specificity — buyer-relevant detail, not filler, not vague reassurance. Never use these stock corporate words: leverage, seamless, empower, unlock, robust, actionable, cutting-edge. Never use an em dash (—) anywhere in written copy — use a period, comma, or parenthesis instead.
 
 5. TONE: match TONE WANTED below if one is given. If none is given, write professional, direct, and credible copy, confident without being salesy.
 
@@ -160,7 +160,7 @@ Check exactly two axes:
 
 1. GROUNDING (strict): read every sentence of the page's written copy and flag ANYTHING that asserts a number, statistic, client name, named result, credential, certification, or award that is NOT explicitly present in COMPANY DATA below. RESOLVED CONTACT and RESOLVED BRAND below (email, phone, address, social links, colors, logo) are EXEMPT from this check — they come from a separately verified source, not COMPANY DATA, and must never be flagged as invented. A vague, unquantified claim ("many exporters struggle with...") is NOT a grounding violation; a specific invented number, name, or credential ("we've helped 200+ exporters", "as trusted by Tata Motors", "ISO 9001 certified") that COMPANY DATA does not contain IS a violation.
 
-2. RICHNESS: flag any section that reads as thin, generic, vague, or padded with filler rather than genuinely specific to this business. Also flag any use of these stock corporate words: leverage, seamless, empower, unlock, robust, actionable, solutions, cutting-edge, and any use of an em dash (—) anywhere in the copy. A section correctly marked "omitted": true is never a richness violation — an intentionally empty section is not the same as a thin one.
+2. RICHNESS: flag any section that reads as thin, generic, vague, or padded with filler rather than genuinely specific to this business. Also flag any use of these stock corporate words: leverage, seamless, empower, unlock, robust, actionable, cutting-edge, and any use of an em dash (—) anywhere in the copy. A section correctly marked "omitted": true is never a richness violation — an intentionally empty section is not the same as a thin one.
 
 Output STRICT JSON only — no prose, no markdown code fence, no commentary before or after it — matching exactly this shape:
 {

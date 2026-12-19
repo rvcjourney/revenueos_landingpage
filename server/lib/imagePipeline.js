@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 // Split out from buildPoller.js on purpose, despite this project's usual
 // "own file only if shared across multiple files" rule — see the Code style
 // section of CLAUDE.md for why readability won here even with one caller.
-const GEMINI_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+const GEMINI_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-3-pro-image';
 const GEMINI_IMAGE_RESOLUTION = process.env.GEMINI_IMAGE_RESOLUTION || '2K';
 const IMAGE_DELAY_MS = 3000; // small delay between Gemini calls (generation + retry) to respect rate limits
 const BUCKET = 'landingpage-images';
@@ -136,9 +136,12 @@ function snapToNearestGeminiAspect(width, height) {
 // enforced regardless of what Gemini actually returned; fit:'cover' crops
 // to fill exactly, withoutEnlargement never upscales past the source.
 export async function resizeAndOptimizeImage(buffer, width, height) {
+  // quality 90 (was 82) and NO withoutEnlargement: the file is always sized to
+  // the exact slot, so the browser never has to upscale a too-small image into
+  // blur (a real softness cause). sharp's lanczos3 upscale beats a CSS stretch.
   return sharp(buffer)
-    .resize(width, height, { fit: 'cover', withoutEnlargement: true })
-    .webp({ quality: 82 })
+    .resize(width, height, { fit: 'cover' })
+    .webp({ quality: 90 })
     .toBuffer();
 }
 

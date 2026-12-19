@@ -98,10 +98,12 @@ function formatFromFilename(filename) {
 }
 
 async function resizeAndEncode(buffer, width, height, format) {
-  const pipeline = sharp(buffer).resize(width, height, { fit: 'cover', withoutEnlargement: true });
+  // No withoutEnlargement + higher quality (webp 90, jpeg 92): always fill the
+  // exact slot so the browser never upscales a too-small image into blur.
+  const pipeline = sharp(buffer).resize(width, height, { fit: 'cover' });
   if (format === 'png') return pipeline.png({ quality: 90 }).toBuffer();
-  if (format === 'webp') return pipeline.webp({ quality: 82 }).toBuffer();
-  return pipeline.jpeg({ quality: 85 }).toBuffer();
+  if (format === 'webp') return pipeline.webp({ quality: 90 }).toBuffer();
+  return pipeline.jpeg({ quality: 92 }).toBuffer();
 }
 
 // manifest: the array shape run-design.js writes to runs/<name>/manifest.json
@@ -122,7 +124,7 @@ export async function generateImages(manifest, outDir, config, usageContext = {}
         action: usageContext.action || 'new_site',
         step: 'image',
         provider: 'google',
-        model: config?.images?.model || 'gemini-2.5-flash-image',
+        model: config?.images?.model || 'gemini-3-pro-image',
         images: 0,
         meta: { manifest_id: entry.id, page: entry.page, error: 'GEMINI_API_KEY not set — image generation skipped' },
       });
@@ -135,7 +137,7 @@ export async function generateImages(manifest, outDir, config, usageContext = {}
     }));
   }
 
-  const model = config?.images?.model || 'gemini-2.5-flash-image';
+  const model = config?.images?.model || 'gemini-3-pro-image';
   const resolution = config?.images?.resolution || '2K';
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 

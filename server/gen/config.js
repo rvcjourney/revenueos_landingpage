@@ -45,13 +45,18 @@ function runDir(name) {
 
 const config = {
   models: {
-    data: 'claude-sonnet-4-6',
-    planner: 'claude-sonnet-4-6',
-    // Sonnet for now — may move to a higher model later once real content
-    // output has been reviewed; this is the one place to change it.
-    content: 'claude-sonnet-4-6',
-    // Also sonnet for now, same reasoning as content above.
-    design: 'claude-sonnet-4-6',
+    // Claude 5 family (2026-12 quality upgrade from claude-sonnet-4-6). Each
+    // is env-overridable so a model id your Anthropic account doesn't
+    // recognize can be swapped back with no code change, and `design` (the
+    // biggest cost driver — see below) can be dialed down for cost/latency.
+    data: process.env.GEN_MODEL_DATA || 'claude-sonnet-5-5',
+    planner: process.env.GEN_MODEL_PLANNER || 'claude-opus-5-5',
+    content: process.env.GEN_MODEL_CONTENT || 'claude-sonnet-5-5',
+    // Drives buildHtmlPage()/buildSharedChrome()/edits — called once per page
+    // plus chrome, so it's the single biggest lever on visual/style quality
+    // AND the biggest spend. Opus by default; set GEN_MODEL_DESIGN to a sonnet
+    // id to trade some polish for much lower cost/latency.
+    design: process.env.GEN_MODEL_DESIGN || 'claude-opus-5-5',
   },
   crawl: {
     maxPages: 12,
@@ -67,7 +72,7 @@ const config = {
   // generateImages() returns a clear per-entry error when it's unset,
   // rather than this file warning about it at load time.
   images: {
-    model: process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image',
+    model: process.env.GEMINI_IMAGE_MODEL || 'gemini-3-pro-image',
     resolution: process.env.GEMINI_IMAGE_RESOLUTION || '2K',
   },
   runDir,

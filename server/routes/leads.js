@@ -207,10 +207,17 @@ async function alertLeadFailure({ kind, reason, rawProjectId, projectId, origin,
 // separately instead, since it only alerts when an Origin header is
 // present (filters out the bare bot/server-to-server noise that has
 // neither) but should still always be logged.
+// Alerts only when an Origin header is present: a real site's form always
+// sends one, while scripts/scanners (no Origin) could otherwise trigger an
+// email per request.
 async function reportLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId }) {
   logLeadFailure(kind, reason, rawProjectId, origin);
-  await alertLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId });
+  if (origin) await alertLeadFailure({ kind, reason, rawProjectId, projectId, origin, leadId });
 }
+
+// Same shape makeProjectId() (lib/slug.js) produces: lowercase letters,
+// digits, single hyphens. Anything else can't be a real site's id.
+const PROJECT_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 // Public — no requireAuth, mounted ahead of that gate in index.js, same
 // convention as routes/domains.js's askHandler. Payload comes straight from
@@ -267,6 +274,14 @@ export async function handleLeadSubmission(req, res) {
       user_agent: truncate(userAgent, MAX_LENGTHS.short),
       status: 'received',
     });
+  }
+
+  // Junk id (quotes, spaces, %00, ...): reject without a database lookup or
+  // an alert. The row above still keeps the submission, so nothing is lost.
+  if (projectId.length > 63 || !PROJECT_ID_RE.test(projectId)) {
+    await updateLeadRow(leadId, { status: 'rejected', error: 'invalid projectId' });
+    logLeadFailure('rejected', 'invalid projectId', projectId, origin);
+    return res.status(400).json({ error: 'This site is not configured to receive leads' });
   }
 
   const { data: project, error: projectError } = await supabase

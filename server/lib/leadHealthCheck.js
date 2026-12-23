@@ -336,7 +336,31 @@ export async function checkOneSite(project) {
 // never pass a 3rd argument, so their wording is untouched — re-verified
 // directly: test-leadHealthCheck.js's existing assertions still pass
 // unchanged.
+// Master switch for every alert email this function sends (health check,
+// lead rejections/send failures, post-deploy checks). Off unless exactly
+// "true" — the failure is still logged either way.
+const ALERTS_ENABLED = process.env.LEAD_ALERTS_ENABLED === 'true';
+
+// Overall cap across ALL projects/failure types — the per-key dedup above
+// can't stop a script that invents a new projectId on every request.
+const ALERT_CAP_PER_HOUR = 5;
+const recentAlertTimes = [];
+
+function underHourlyCap() {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  while (recentAlertTimes.length && recentAlertTimes[0] < cutoff) recentAlertTimes.shift();
+  return recentAlertTimes.length < ALERT_CAP_PER_HOUR;
+}
+
 export async function sendAlert(project, failures, overrides = {}) {
+  if (!ALERTS_ENABLED) {
+    logger.info(`${LOG} alert not sent for ${project.id} (LEAD_ALERTS_ENABLED is off): ${failures.map((f) => f.type).join(', ')}`);
+    return;
+  }
+  if (!underHourlyCap()) {
+    logger.warn(`${LOG} alert not sent for ${project.id} — hourly cap of ${ALERT_CAP_PER_HOUR} alerts reached`);
+    return;
+  }
   const dueFailures = failures.filter((f) => isAlertDue(project.id, f.type));
   if (!dueFailures.length) {
     logger.info(
@@ -370,6 +394,7 @@ export async function sendAlert(project, failures, overrides = {}) {
       logger.error(`${LOG} alert email send failed for ${project.id}: ${error.message || JSON.stringify(error)}`);
       return;
     }
+    recentAlertTimes.push(Date.now());
     logger.info(`${LOG} alert email sent for ${project.id}: ${dueFailures.map((f) => f.type).join(', ')}`);
     for (const f of dueFailures) markAlertSent(project.id, f.type);
   } catch (err) {
